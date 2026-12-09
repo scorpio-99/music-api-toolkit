@@ -20,6 +20,47 @@ describe('apple-music paging', () => {
 		expect(result.next).toBeUndefined();
 	});
 
+	it('carries sort, and every other parameter of the first page, onto a next href that dropped them', async () => {
+		const fake = fakeFetch([
+			{ body: page(albums(1, 2), '/v1/catalog/us/artists/1/albums?offset=2') },
+			{ body: page(albums(3, 2), '/v1/catalog/us/artists/1/albums?offset=4&l=en-GB') },
+			{ body: page(albums(5, 1)) },
+		]);
+		const client = testClient(fake.fetch, { language: 'en-GB' });
+		const result = await client.getArtistAlbums('1', {
+			limit: 2,
+			offset: 0,
+			sort: '-releaseDate',
+			maxPages: 5,
+		});
+		expect(fake.paths()).toEqual([
+			'/us/artists/1/albums?l=en-GB&limit=2&offset=0&sort=-releaseDate',
+			'/us/artists/1/albums?l=en-GB&limit=2&offset=2&sort=-releaseDate',
+			'/us/artists/1/albums?l=en-GB&limit=2&offset=4&sort=-releaseDate',
+		]);
+		expect(result.data.map((entry) => entry.id)).toEqual(['1', '2', '3', '4', '5']);
+	});
+
+	it('never sends a parameter twice when the next href carries it, and lets the href win', async () => {
+		const fake = fakeFetch([
+			{
+				body: page(
+					albums(1, 2),
+					'/v1/catalog/us/artists/1/music-videos?offset=2&sort=releaseDate&limit=2',
+				),
+			},
+			{ body: page([]) },
+		]);
+		await testClient(fake.fetch).getArtistMusicVideos('1', {
+			limit: 50,
+			sort: '-releaseDate',
+			maxPages: 2,
+		});
+		expect(fake.paths()[1]).toBe('/us/artists/1/music-videos?limit=2&offset=2&sort=releaseDate');
+		expect(fake.paths()[1]?.match(/sort=/g)).toHaveLength(1);
+		expect(fake.paths()[1]?.match(/limit=/g)).toHaveLength(1);
+	});
+
 	it('keeps a limit the next href does carry', async () => {
 		const fake = fakeFetch([
 			{ body: page(albums(1, 2), '/v1/catalog/us/artists/1/albums?offset=2&limit=2') },

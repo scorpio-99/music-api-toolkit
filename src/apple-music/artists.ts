@@ -36,7 +36,8 @@ const VIEW_TYPES: Readonly<
 };
 
 export interface ArtistMethods {
-	/** `/artists/{id}`, with `views` when named. `null` for an unknown id. */
+	/** `/artists/{id}`, with `views` when named. `null` for an unknown id. The entries inside
+	 *  `views` are passed through unchecked (`AppleMusicNested`). */
 	getArtist(id: AppleMusicId, options?: AppleMusicArtistOptions): Promise<AppleMusicArtistResource | null>;
 	/** `/artists?ids=`. Has no `views` option on purpose: the multi-id endpoint does not
 	 *  reliably fill the `views` bucket — most artists come back without it. Views need one
@@ -45,8 +46,9 @@ export interface ArtistMethods {
 		ids: readonly AppleMusicId[],
 		options?: AppleMusicArtistBatchOptions,
 	): Promise<AppleMusicArtistResource[]>;
-	/** One view as its own paged route, `/artists/{id}/view/{view}`. An artist without
-	 *  entries answers an empty page. */
+	/** One view as its own paged route, `/artists/{id}/view/{view}`, entries checked. An
+	 *  artist without entries answers an empty page, and so does an artist id the storefront
+	 *  does not carry (any 404 of the route; remembered for `ttl.notFoundMs`). */
 	getArtistView<V extends AppleMusicArtistViewName>(
 		id: AppleMusicId,
 		view: V,
@@ -54,12 +56,16 @@ export interface ArtistMethods {
 	): Promise<AppleMusicPage<AppleMusicArtistViewItem<V>>>;
 	/** The raw `albums` relationship: EVERY edition — deluxe, regional and pre-order variants,
 	 *  the same release under several ids, roughly ten times the `full-albums` view. The source
-	 *  for "newest releases" (with `sort: '-releaseDate'`); for "their albums" use the views. */
+	 *  for "newest releases" (with `sort: '-releaseDate'`); for "their albums" use the views.
+	 *  An artist without albums answers an empty page (404 with code 40403, remembered like
+	 *  any page), and so does an artist id the storefront does not carry (any other 404,
+	 *  remembered for `ttl.notFoundMs`): a 404 of this route never throws. */
 	getArtistAlbums(
 		id: AppleMusicId,
 		options?: AppleMusicArtistRelationshipOptions,
 	): Promise<AppleMusicPage<AppleMusicAlbumResource>>;
-	/** The `music-videos` relationship. An artist without videos answers an empty page. */
+	/** The `music-videos` relationship. An artist without videos answers an empty page; a 404
+	 *  is treated as on `getArtistAlbums`. */
 	getArtistMusicVideos(
 		id: AppleMusicId,
 		options?: AppleMusicArtistRelationshipOptions,
@@ -76,7 +82,7 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 			resource: 'artists',
 			query: { views: options?.views, include: options?.include, extend: options?.extend },
 			options,
-			ttlMs: withViews ? transport.ttl.artistViews : transport.ttl.artist,
+			ttlMs: withViews ? transport.ttl.artistViewsMs : transport.ttl.artistMs,
 		});
 	}
 
@@ -88,7 +94,7 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 			resource: 'artists',
 			query: { include: options?.include, extend: options?.extend },
 			options,
-			ttlMs: transport.ttl.artist,
+			ttlMs: transport.ttl.artistMs,
 			chunkSize: options?.chunkSize,
 		});
 	}
@@ -104,7 +110,7 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 		const page = await collectPages<{ type: string }>(transport, {
 			path: `/artists/${idSegment(id)}/view/${view}`,
 			options,
-			ttlMs: transport.ttl.artistRelationship,
+			ttlMs: transport.ttl.artistRelationshipMs,
 			type,
 		});
 		return page as AppleMusicPage<AppleMusicArtistViewItem<V>>;
@@ -118,7 +124,7 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 			path: `/artists/${idSegment(id)}/albums`,
 			query: { sort: options?.sort },
 			options,
-			ttlMs: transport.ttl.artistRelationship,
+			ttlMs: transport.ttl.artistRelationshipMs,
 			type: 'albums',
 		});
 	}
@@ -131,7 +137,7 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 			path: `/artists/${idSegment(id)}/music-videos`,
 			query: { sort: options?.sort },
 			options,
-			ttlMs: transport.ttl.artistRelationship,
+			ttlMs: transport.ttl.artistRelationshipMs,
 			type: 'music-videos',
 		});
 	}

@@ -30,7 +30,9 @@ export interface AppleMusicRetryPolicy {
 	/** First back-off when the response has no usable `Retry-After`; doubles per attempt.
 	 *  Default 500. */
 	baseDelayMs: number;
-	/** Ceiling for the computed delay AND for a `Retry-After`. Default 10 000. */
+	/** Ceiling for the computed delay, and the longest `Retry-After` that is waited out: a
+	 *  response that asks for a longer pause is NOT retried — the error (`RateLimitError` for
+	 *  a 429) surfaces at once with its `retryAfterMs`. Default 10 000. */
 	maxDelayMs: number;
 	/** Uniform random 0..jitterMs added after the ceiling, so a burst that was throttled
 	 *  together does not come back together. Default 500. */
@@ -40,30 +42,31 @@ export interface AppleMusicRetryPolicy {
 /** Time to live per resource family, in ms. */
 export interface AppleMusicTtlConfig {
 	/** `/search` and `/search/suggestions`. Default 60 s. */
-	search: number;
+	searchMs: number;
 	/** Default 30 min. */
-	charts: number;
+	chartsMs: number;
 	/** An artist without views. Default 6 h. */
-	artist: number;
+	artistMs: number;
 	/** A single artist WITH views (latest release, top songs). Default 30 min. */
-	artistViews: number;
+	artistViewsMs: number;
 	/** An artist's relationship and view pages. Default 3 h. */
-	artistRelationship: number;
+	artistRelationshipMs: number;
 	/** Default 6 h. */
-	album: number;
+	albumMs: number;
 	/** Default 24 h. */
-	song: number;
+	songMs: number;
 	/** Default 24 h. */
-	musicVideo: number;
+	musicVideoMs: number;
 	/** Default 6 h. */
-	playlist: number;
+	playlistMs: number;
 	/** Default 24 h. */
-	genres: number;
+	genresMs: number;
 	/** Default 24 h. */
-	storefronts: number;
-	/** A remembered miss (a single resource that answered 404). Default 10 min: a
-	 *  pre-release id appears later. */
-	notFound: number;
+	storefrontsMs: number;
+	/** A remembered miss: a single resource that answered 404, and a relationship or view
+	 *  route that answered a 404 other than code 40403. Default 10 min: a pre-release id
+	 *  appears later. */
+	notFoundMs: number;
 }
 
 const MINUTE = 60_000;
@@ -71,18 +74,18 @@ const HOUR = 60 * MINUTE;
 
 /** No default above 24 h: catalog content is not held longer without the consumer saying so. */
 export const APPLE_MUSIC_DEFAULT_TTL: Readonly<AppleMusicTtlConfig> = Object.freeze({
-	search: MINUTE,
-	charts: 30 * MINUTE,
-	artist: 6 * HOUR,
-	artistViews: 30 * MINUTE,
-	artistRelationship: 3 * HOUR,
-	album: 6 * HOUR,
-	song: 24 * HOUR,
-	musicVideo: 24 * HOUR,
-	playlist: 6 * HOUR,
-	genres: 24 * HOUR,
-	storefronts: 24 * HOUR,
-	notFound: 10 * MINUTE,
+	searchMs: MINUTE,
+	chartsMs: 30 * MINUTE,
+	artistMs: 6 * HOUR,
+	artistViewsMs: 30 * MINUTE,
+	artistRelationshipMs: 3 * HOUR,
+	albumMs: 6 * HOUR,
+	songMs: 24 * HOUR,
+	musicVideoMs: 24 * HOUR,
+	playlistMs: 6 * HOUR,
+	genresMs: 24 * HOUR,
+	storefrontsMs: 24 * HOUR,
+	notFoundMs: 10 * MINUTE,
 });
 
 export const APPLE_MUSIC_DEFAULT_RETRY: Readonly<AppleMusicRetryPolicy> = Object.freeze({
@@ -121,7 +124,11 @@ export interface AppleMusicClientConfig {
 	/** A static developer token. Exactly one of `token` / `getToken` is required. */
 	token?: string;
 	/** Supplies the developer token. Called when none is held, when the held one nears its
-	 *  `exp`, and once per 401 — never per request. Must resolve with a signed token. */
+	 *  `exp`, and once per 401 — never per request: concurrent requests share one call, and
+	 *  while the held token stays inside `tokenRefreshMarginSeconds` (a device clock running
+	 *  fast, a supplier that vends its stored copy or a short lifetime) the `expiring` ask is
+	 *  repeated at most once a minute. Must resolve with a signed token. A call that does not
+	 *  settle within `tokenTimeoutMs` counts as failed. */
 	getToken?: (request: AppleMusicTokenRequest) => string | Promise<string>;
 	/** Told about a 401, once per rejected token, after the renewal was tried. An observer,
 	 *  not a renewal mechanism: that is `getToken`. */
@@ -133,7 +140,16 @@ export interface AppleMusicClientConfig {
 	/** Default `l=` language tag (`'en-GB'`, `'de-DE'`). Default: none, which is the
 	 *  storefront's own default language. A tag the storefront does not support is silently
 	 *  IGNORED by the API (no error, the default comes back): check
-	 *  `getStorefront(id).attributes.supportedLanguageTags`. */
+	 *  `getStorefront(id).attributes.supportedLanguageTags`.
+	 *
+	 *  The supported list is short and differs per storefront, which makes "English
+	 *  everywhere" a per-storefront choice (observed against the live API, not stated in
+	 *  Apple's documentation): the European storefronts (`de`, `fr`, `it`, `es`, …) accept
+	 *  their own language plus `en-GB`, so `en-US` is ignored there and the text comes back in
+	 *  the storefront's language; `us` and `jp` do not accept `en-GB` and fall back to their
+	 *  default, which was English in both when observed. The one tag that yields English in
+	 *  all of these is therefore `en-GB`, not `en-US`. The language changes text only (names,
+	 *  genre names, editorial notes): availability and charts follow the storefront. */
 	language?: string;
 
 	/** Default: the platform `fetch`. */
@@ -148,8 +164,14 @@ export interface AppleMusicClientConfig {
 	/** Concurrent requests of this client. Default 6. Apple documents no rate limit; a 429 is
 	 *  the only signal. Two clients do not share the budget: create one per token. */
 	concurrency?: number;
-	/** Per attempt, body read included. Default 15 000. */
+	/** Per attempt, body read included. Greater than 0. Default 15 000. */
 	timeoutMs?: number;
+	/** The deadline of one `getToken` call, greater than 0. Default: `timeoutMs`. The call
+	 *  runs before the request takes a place in the queue, so a supplier that hangs holds up
+	 *  only the requests waiting for it; at the deadline each of them rejects with
+	 *  `TimeoutError` (a request that still holds a token inside the refresh margin goes out
+	 *  with that one instead) and the next request asks again. */
+	tokenTimeoutMs?: number;
 	retry?: Partial<AppleMusicRetryPolicy>;
 	/** `getToken` is asked again once the held token's `exp` is closer than this. Default 300. */
 	tokenRefreshMarginSeconds?: number;
@@ -179,7 +201,13 @@ export interface AppleMusicPageOptions {
 
 export interface AppleMusicCollectOptions extends AppleMusicPageOptions {
 	/** Pages to follow through `next`. Default 1, the first page only: a catalog anomaly must
-	 *  not turn one call into an unbounded crawl. */
+	 *  not turn one call into an unbounded crawl.
+	 *
+	 *  A follow-up request carries every query parameter of the first one that Apple's `next`
+	 *  href does not name itself (`limit`, `sort`, `include`, `extend`, the language), each
+	 *  once; `offset` always comes from `next`. `next` is known to drop `limit`. Whether it
+	 *  keeps `sort` is unverified against the live API: re-sending it is what keeps the pages
+	 *  of one ordering if it does not. */
 	maxPages?: number;
 }
 
@@ -210,13 +238,22 @@ export interface AppleMusicSuggestionsOptions extends AppleMusicRequestOptions {
 export type AppleMusicChartType = 'songs' | 'albums' | 'music-videos' | 'playlists';
 
 export interface AppleMusicChartsOptions extends AppleMusicRequestOptions, AppleMusicPageOptions {
-	/** Required, not empty. There is no artist chart. */
+	/** Required, not empty. There is no artist chart: `types=artists` answers 400. */
 	types: readonly AppleMusicChartType[];
 	/** A genre ID (not a name) from `getGenres` of the SAME storefront: a genre the
-	 *  storefront does not carry answers 400. */
+	 *  storefront does not carry answers 400. Genre ids are the same in every storefront, the
+	 *  set a storefront carries is not — see `getGenres` for taking names from one storefront
+	 *  and ids from another. */
 	genre?: string;
-	/** Default: Apple's own, `most-played` — popularity without momentum. */
+	/** Default: Apple's own, `most-played` — popularity without momentum (old hits stay in
+	 *  the top rows; a song's `releaseDate` is the only recency signal in the answer).
+	 *  Observed against the live API: `daily-global-top` returns the same rows as
+	 *  `most-played`, `most-recent` answers 400. */
 	chart?: string;
+	/** Rows per chart. Apple's default is 20. Observed against the live API, above what
+	 *  Apple's documentation states: song and album charts answer up to 200; a chart narrowed
+	 *  by `genre` is stable up to 100 and answers an intermittent 500 at 200. */
+	limit?: number;
 	with?: readonly ('dailyGlobalTopCharts' | 'cityCharts')[];
 }
 
@@ -259,7 +296,8 @@ export interface AppleMusicArtistOptions extends AppleMusicRequestOptions {
 export interface AppleMusicArtistRelationshipOptions
 	extends AppleMusicRequestOptions, AppleMusicCollectOptions {
 	/** Undocumented by Apple but honoured on `albums` and `music-videos`. Without it a limited
-	 *  page may miss the newest entries; sort client-side as well. */
+	 *  page may miss the newest entries; sort client-side as well. With `maxPages` above 1 it
+	 *  is sent again with every follow-up page (see `maxPages`). */
 	sort?: '-releaseDate' | 'releaseDate';
 }
 
@@ -283,5 +321,6 @@ export interface AppleMusicMusicVideoOptions extends AppleMusicRequestOptions {
 export type AppleMusicQueryValue = string | number | readonly string[] | undefined;
 
 export interface AppleMusicRawRequestOptions extends AppleMusicRequestOptions {
+	/** Added to what the path carries; a name given here wins over the same name in the path. */
 	query?: Record<string, AppleMusicQueryValue>;
 }

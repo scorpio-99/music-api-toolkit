@@ -67,6 +67,6 @@ describe('apple-music albums', () => {
 
 	it('keeps an album for six hours by default', async () => {
 		const { APPLE_MUSIC_DEFAULT_TTL } = await import('../../src/apple-music/index');
-		expect(APPLE_MUSIC_DEFAULT_TTL.album).toBe(6 * 60 * 60 * 1000);
+		expect(APPLE_MUSIC_DEFAULT_TTL.albumMs).toBe(6 * 60 * 60 * 1000);
 	});
 });

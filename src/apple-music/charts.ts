@@ -16,6 +16,10 @@ export interface ChartsMethods {
 	 * songs, pass their ids to `getSongs`. Album charts mix in singles. An answer in which
 	 * every requested type is empty is returned but not stored: a top-N without rows is a
 	 * partial answer, not a state of the chart.
+	 *
+	 * The requests the API refuses with 400 (thrown as `AppleMusicError`): `types=artists`,
+	 * `chart=most-recent`, and a `genre` the storefront does not carry. How deep `limit` may
+	 * go is on `AppleMusicChartsOptions.limit`.
 	 */
 	getCharts(options: AppleMusicChartsOptions): Promise<AppleMusicChartResults>;
 }
@@ -63,7 +67,7 @@ export function createChartsMethods(transport: Transport): ChartsMethods {
 				offset: options.offset,
 			},
 			options,
-			ttlMs: transport.ttl.charts,
+			ttlMs: transport.ttl.chartsMs,
 			shouldStore: (answer) =>
 				requested.some((type) =>
 					bucketsOf(answer, type).some(

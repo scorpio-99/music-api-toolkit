@@ -17,7 +17,7 @@ export interface ByIdRequest {
 }
 
 /**
- * One resource by id. `null` for a 404 (remembered for `ttl.notFound`) and for an ok answer
+ * One resource by id. `null` for a 404 (remembered for `ttl.notFoundMs`) and for an ok answer
  * without an entry: an id missing from a storefront is not an error state of the id.
  */
 export async function fetchById<T extends { id: string; type: string }>(
@@ -43,7 +43,8 @@ export async function fetchById<T extends { id: string; type: string }>(
 /**
  * Resources by a list of ids. The ids are de-duplicated and SORTED before they are cut into
  * chunks, so the cache entries do not depend on the caller's order; the result is put back
- * into the caller's order (first occurrence), without the ids Apple did not return.
+ * into the caller's order (first occurrence), without the ids Apple did not return and without
+ * entries under an id that was not asked for.
  *
  * One failed chunk rejects the whole call: a partial list must never pass as the answer for
  * the full id set. The chunks that succeeded stay cached, so the repeat is cheap.
@@ -108,6 +109,14 @@ export async function fetchByIds<T extends { id: string; type: string }>(
 	for (const id of ordered) {
 		const entry = byId.get(id);
 		if (entry !== undefined) result.push(entry);
+	}
+	// The result holds only what was asked for. An entry under another id (Apple answering an
+	// id with its replacement; unverified against the live API) is left out, not silently.
+	if (byId.size > result.length) {
+		transport.logger.debug('apple-music: entries under ids that were not requested', {
+			resource,
+			count: byId.size - result.length,
+		});
 	}
 	return result;
 }

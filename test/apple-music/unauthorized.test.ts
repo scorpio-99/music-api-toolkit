@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppleMusicError } from '../../src/apple-music/index';
+import { TimeoutError } from '../../src/core/index';
+import { deferred, fakeResponse, flush, heldFetch } from '../core/helpers';
 import type { AppleMusicTokenRequest } from '../../src/apple-music/index';
 import { album, fakeFetch, page, testClient, unsignedToken } from './fixtures';
 
@@ -209,6 +211,360 @@ describe('apple-music 401 lane', () => {
 		await expect(staticClient.getAlbum('2')).rejects.toMatchObject({ status: 401 });
 		expect(stuck.mock.calls).toEqual([
 			[{ rejectedToken: 'token-static', path: '/albums/1', renewed: false }],
+		]);
+	});
+});
+
+describe('apple-music token: pacing of the expiring ask', () => {
+	it('asks at most once a minute while the supplier keeps answering with an in-margin token', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const now = Math.floor(Date.now() / 1000);
+		// The supplier's own stored copy: 200 s left, inside the default margin of 300 s.
+		const stored = unsignedToken({ iat: now, exp: now + 200 });
+		const fake = fakeFetch([OK]);
+		const getToken = vi.fn(async (_request: AppleMusicTokenRequest) => stored);
+		const client = testClient(fake.fetch, { getToken });
+		for (const id of ['1', '2', '3', '4']) await client.getAlbum(id);
+		expect(getToken.mock.calls).toEqual([[{ reason: 'initial' }], [{ reason: 'expiring' }]]);
+		vi.setSystemTime(Date.now() + 59_999);
+		await client.getAlbum('5');
+		expect(getToken).toHaveBeenCalledTimes(2);
+		vi.setSystemTime(Date.now() + 1);
+		await client.getAlbum('6');
+		await client.getAlbum('7');
+		expect(getToken).toHaveBeenCalledTimes(3);
+		expect(fake.calls.map(bearer)).toEqual(Array(7).fill(`Bearer ${stored}`));
+	});
+
+	it('paces a token whose exp reads as past (a device clock running fast) the same way', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const now = Math.floor(Date.now() / 1000);
+		const expired = unsignedToken({ iat: now - 7200, exp: now - 3600 });
+		const fake = fakeFetch([OK]);
+		const getToken = vi.fn(async (_request: AppleMusicTokenRequest) => expired);
+		const client = testClient(fake.fetch, { getToken });
+		for (let id = 1; id <= 10; id++) await client.getAlbum(String(id));
+		expect(getToken).toHaveBeenCalledTimes(2);
+	});
+
+	it('shares one expiring ask between concurrent requests', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const now = Math.floor(Date.now() / 1000);
+		const old = unsignedToken({ iat: now, exp: now + 200 }, 'old');
+		const fresh = unsignedToken({ iat: now, exp: now + 100_000 }, 'fresh');
+		const gate = deferred<string>();
+		const fake = fakeFetch([OK]);
+		const getToken = vi.fn((request: AppleMusicTokenRequest) =>
+			request.reason === 'initial' ? old : gate.promise,
+		);
+		const client = testClient(fake.fetch, { getToken });
+		await client.getAlbum('1');
+		const three = Promise.all(['2', '3', '4'].map((id) => client.getAlbum(id)));
+		await flush();
+		expect(fake.calls).toHaveLength(1);
+		gate.resolve(fresh);
+		await three;
+		expect(getToken.mock.calls).toEqual([[{ reason: 'initial' }], [{ reason: 'expiring' }]]);
+		expect(fake.calls.slice(1).map(bearer)).toEqual(Array(3).fill(`Bearer ${fresh}`));
+	});
+
+	it('is not held back for longer than the interval by a clock that was set back', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const now = Math.floor(Date.now() / 1000);
+		const stored = unsignedToken({ iat: now - 90_000, exp: now - 86_400 });
+		const fake = fakeFetch([OK]);
+		const getToken = vi.fn(async (_request: AppleMusicTokenRequest) => stored);
+		const client = testClient(fake.fetch, { getToken });
+		await client.getAlbum('1');
+		await client.getAlbum('2');
+		expect(getToken).toHaveBeenCalledTimes(2);
+		vi.setSystemTime(Date.now() - 3_600_000);
+		await client.getAlbum('3');
+		expect(getToken).toHaveBeenCalledTimes(3);
+	});
+});
+
+describe('apple-music token: a supplier that does not settle', () => {
+	it('rejects every waiting request with TimeoutError, holds no slot, and asks again for the next', async () => {
+		vi.useFakeTimers();
+		const fake = fakeFetch([OK]);
+		let hang = true;
+		const getToken = vi.fn((_request: AppleMusicTokenRequest): string | Promise<string> =>
+			hang ? new Promise<string>(() => {}) : 'token-a',
+		);
+		const client = testClient(fake.fetch, { getToken, timeoutMs: 1000, concurrency: 2 });
+		const settled: unknown[] = [];
+		for (const id of ['1', '2', '3', '4']) {
+			client.getAlbum(id).then(
+				() => settled.push('ok'),
+				(error: unknown) => settled.push(error),
+			);
+		}
+		await vi.advanceTimersByTimeAsync(999);
+		expect(settled).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(settled).toHaveLength(4);
+		for (const error of settled) {
+			expect(error).toBeInstanceOf(TimeoutError);
+			expect(error).toMatchObject({ provider: 'apple-music', timeoutMs: 1000 });
+			expect((error as Error).message).toContain('getToken');
+		}
+		// One supplier call for the four of them, and nothing was sent.
+		expect(getToken).toHaveBeenCalledTimes(1);
+		expect(fake.calls).toHaveLength(0);
+
+		hang = false;
+		await expect(client.getAlbum('5')).resolves.toMatchObject({ id: '5001' });
+		expect(getToken.mock.calls).toEqual([[{ reason: 'initial' }], [{ reason: 'initial' }]]);
+	});
+
+	it('sends the held token when an expiring ask hangs until its deadline', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const now = Math.floor(Date.now() / 1000);
+		const old = unsignedToken({ iat: now, exp: now + 200 }, 'old');
+		const fake = fakeFetch([OK]);
+		const getToken = vi.fn((request: AppleMusicTokenRequest): string | Promise<string> =>
+			request.reason === 'initial' ? old : new Promise<string>(() => {}),
+		);
+		const client = testClient(fake.fetch, { getToken, tokenTimeoutMs: 5000 });
+		await client.getAlbum('1');
+		const waiting = client.getAlbum('2');
+		await vi.advanceTimersByTimeAsync(4999);
+		expect(fake.calls).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		// Still the best there is: Apple decides whether it has run out.
+		await expect(waiting).resolves.toMatchObject({ id: '5001' });
+		expect(fake.calls.map(bearer)).toEqual([`Bearer ${old}`, `Bearer ${old}`]);
+		// Paced like any other expiring ask: the next request does not wait again.
+		await client.getAlbum('3');
+		expect(getToken).toHaveBeenCalledTimes(2);
+	});
+
+	it('takes tokenTimeoutMs from the request timeout by default and from the option when given', async () => {
+		vi.useFakeTimers();
+		const getToken = (): Promise<string> => new Promise<string>(() => {});
+		const byDefault = testClient(fakeFetch([OK]).fetch, { getToken, timeoutMs: 300 })
+			.getAlbum('1')
+			.catch((error: unknown) => error);
+		const byOption = testClient(fakeFetch([OK]).fetch, { getToken, timeoutMs: 300, tokenTimeoutMs: 50 })
+			.getAlbum('1')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(50);
+		await expect(byOption).resolves.toMatchObject({ name: 'TimeoutError', timeoutMs: 50 });
+		await vi.advanceTimersByTimeAsync(250);
+		await expect(byDefault).resolves.toMatchObject({ name: 'TimeoutError', timeoutMs: 300 });
+	});
+
+	it('does not hold a slot while the supplier is asked', async () => {
+		const held = heldFetch();
+		const gate = deferred<string>();
+		const slow = testClient(held.fetch, { getToken: () => gate.promise, concurrency: 1 });
+		const first = slow.getAlbum('1');
+		const second = slow.getAlbum('2');
+		await flush();
+		expect(held.calls).toHaveLength(0);
+		gate.resolve('token-a');
+		await flush();
+		// Both waited for the token; only then did the first take the single slot.
+		expect(held.calls).toHaveLength(1);
+		held.calls[0]?.respond(fakeResponse({ body: page([album()]) }));
+		await flush();
+		held.calls[1]?.respond(fakeResponse({ body: page([album()]) }));
+		await Promise.all([first, second]);
+		expect(held.calls.map((call) => call.init?.headers?.Authorization)).toEqual([
+			'Bearer token-a',
+			'Bearer token-a',
+		]);
+	});
+
+	it('surfaces the 401 when the supplier hangs during a renewal', async () => {
+		vi.useFakeTimers();
+		const fake = fakeFetch([{ status: 401, repeat: true }]);
+		const getToken = (request: AppleMusicTokenRequest): string | Promise<string> =>
+			request.reason === 'unauthorized' ? new Promise<string>(() => {}) : 'token-old';
+		const failure = testClient(fake.fetch, { getToken, timeoutMs: 1000 })
+			.getAlbum('1')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(1000);
+		await expect(failure).resolves.toMatchObject({ name: 'AppleMusicError', status: 401 });
+		expect(fake.calls).toHaveLength(1);
+	});
+
+	it('passes the supplier own failure through unchanged', async () => {
+		const boom = new TimeoutError('the signing service timed out', { timeoutMs: 7 });
+		const client = testClient(fakeFetch([OK]).fetch, {
+			getToken: () => {
+				throw boom;
+			},
+		});
+		await expect(client.getAlbum('1')).rejects.toBe(boom);
+	});
+});
+
+describe('apple-music token: the rejected token and the two renewal races', () => {
+	it('drops a rejected token when no replacement arrives: the next request asks anew', async () => {
+		const fake = fakeFetch([{ status: 401 }, OK]);
+		let vended = 0;
+		const getToken = vi.fn(async (request: AppleMusicTokenRequest) => {
+			if (request.reason === 'unauthorized') throw new Error('signing service down');
+			return ++vended === 1 ? 'token-old' : 'token-b';
+		});
+		const client = testClient(fake.fetch, { getToken });
+		await expect(client.getAlbum('1')).rejects.toMatchObject({ status: 401 });
+		// Its `exp` does not say it was rejected: kept, it would go out again here.
+		await expect(client.getAlbum('2')).resolves.toMatchObject({ id: '5001' });
+		expect(getToken.mock.calls.map(([request]) => request.reason)).toEqual([
+			'initial',
+			'unauthorized',
+			'initial',
+		]);
+		expect(fake.calls.map(bearer)).toEqual(['Bearer token-old', 'Bearer token-b']);
+	});
+
+	it('drops it as well when the supplier hands the rejected token back', async () => {
+		const fake = fakeFetch([{ status: 401 }, OK]);
+		let asked = 0;
+		const getToken = vi.fn(async (_request: AppleMusicTokenRequest) =>
+			++asked <= 2 ? 'token-old' : 'token-b',
+		);
+		const client = testClient(fake.fetch, { getToken });
+		await expect(client.getAlbum('1')).rejects.toMatchObject({ status: 401 });
+		await expect(client.getAlbum('2')).resolves.not.toBeNull();
+		expect(fake.calls.map(bearer)).toEqual(['Bearer token-old', 'Bearer token-b']);
+	});
+
+	it('repeats a late 401 for an already replaced token with the new one, without a second renewal', async () => {
+		const held = heldFetch();
+		const getToken = vi.fn(async (request: AppleMusicTokenRequest) =>
+			request.reason === 'unauthorized' ? 'token-new' : 'token-old',
+		);
+		const client = testClient(held.fetch, { getToken, concurrency: 2 });
+		const first = client.getAlbum('1');
+		const second = client.getAlbum('2');
+		await flush();
+		expect(held.calls).toHaveLength(2);
+		// The first 401 is renewed and its repeat answered before the second 401 arrives.
+		held.calls[0]?.respond(fakeResponse({ status: 401 }));
+		await flush();
+		await flush();
+		expect(held.calls).toHaveLength(3);
+		held.calls[2]?.respond(fakeResponse({ body: page([album()]) }));
+		await first;
+		held.calls[1]?.respond(fakeResponse({ status: 401 }));
+		await flush();
+		await flush();
+		expect(held.calls).toHaveLength(4);
+		held.calls[3]?.respond(fakeResponse({ body: page([album()]) }));
+		await second;
+		expect(getToken.mock.calls.map(([request]) => request.reason)).toEqual(['initial', 'unauthorized']);
+		expect(held.calls.map((call) => call.init?.headers?.Authorization)).toEqual([
+			'Bearer token-old',
+			'Bearer token-old',
+			'Bearer token-new',
+			'Bearer token-new',
+		]);
+	});
+
+	it('sends a request that waited for its slot with the token held by then, not the one it queued with', async () => {
+		const held = heldFetch();
+		const getToken = vi.fn(async (request: AppleMusicTokenRequest) =>
+			request.reason === 'unauthorized' ? 'token-new' : 'token-old',
+		);
+		const client = testClient(held.fetch, { getToken, concurrency: 1 });
+		const all = Promise.all(['1', '2', '3'].map((id) => client.getAlbum(id)));
+		await flush();
+		expect(held.calls).toHaveLength(1);
+		// The first is rejected; its slot goes to the second before the renewal has an answer.
+		held.calls[0]?.respond(fakeResponse({ status: 401 }));
+		await flush();
+		await flush();
+		expect(held.calls).toHaveLength(2);
+		// The third queued with the old token as well. By the time its slot comes the renewal
+		// is done, and it must not spend a request on a token known to be rejected.
+		held.calls[1]?.respond(fakeResponse({ body: page([album()]) }));
+		await flush();
+		expect(held.calls).toHaveLength(3);
+		expect(held.calls[2]?.url).toContain('/albums/3');
+		expect(held.calls[2]?.init?.headers?.Authorization).toBe('Bearer token-new');
+		held.calls[2]?.respond(fakeResponse({ body: page([album()]) }));
+		await flush();
+		held.calls[3]?.respond(fakeResponse({ body: page([album()]) }));
+		await all;
+		expect(held.calls).toHaveLength(4);
+		expect(getToken).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not send a queued request with a token whose renewal is under way, and holds no slot while it waits', async () => {
+		const held = heldFetch();
+		const gate = deferred<string>();
+		const getToken = vi.fn((request: AppleMusicTokenRequest): string | Promise<string> =>
+			request.reason === 'unauthorized' ? gate.promise : 'token-old',
+		);
+		const client = testClient(held.fetch, { getToken, concurrency: 1 });
+		const all = Promise.all(['1', '2', '3'].map((id) => client.getAlbum(id)));
+		await flush();
+		held.calls[0]?.respond(fakeResponse({ status: 401 }));
+		await flush();
+		await flush();
+		// The second had its slot before the renewal began; it is rejected as well.
+		expect(held.calls).toHaveLength(2);
+		held.calls[1]?.respond(fakeResponse({ status: 401 }));
+		await flush();
+		await flush();
+		// The third reaches its slot while the supplier is still asked: nothing goes out.
+		expect(held.calls).toHaveLength(2);
+		// The slot is free meanwhile: a client-independent request would not be needed to
+		// show it, the three repeats below each get it in turn.
+		gate.resolve('token-new');
+		for (let index = 2; index < 5; index++) {
+			await flush();
+			await flush();
+			expect(held.calls).toHaveLength(index + 1);
+			held.calls[index]?.respond(fakeResponse({ body: page([album()]) }));
+		}
+		await all;
+		expect(held.calls.map((call) => call.init?.headers?.Authorization)).toEqual([
+			'Bearer token-old',
+			'Bearer token-old',
+			'Bearer token-new',
+			'Bearer token-new',
+			'Bearer token-new',
+		]);
+		expect(getToken.mock.calls.map(([request]) => request.reason)).toEqual(['initial', 'unauthorized']);
+	});
+
+	it('makes a request that starts during a renewal wait for it instead of asking the supplier itself', async () => {
+		const held = heldFetch();
+		const gate = deferred<string>();
+		const getToken = vi.fn((request: AppleMusicTokenRequest): string | Promise<string> =>
+			request.reason === 'unauthorized' ? gate.promise : 'token-old',
+		);
+		const client = testClient(held.fetch, { getToken, concurrency: 2 });
+		const first = client.getAlbum('1');
+		await flush();
+		held.calls[0]?.respond(fakeResponse({ status: 401 }));
+		await flush();
+		await flush();
+		// The renewal is under way and no token is held.
+		const second = client.getAlbum('2');
+		await flush();
+		expect(held.calls).toHaveLength(1);
+		expect(getToken.mock.calls.map(([request]) => request.reason)).toEqual(['initial', 'unauthorized']);
+		gate.resolve('token-new');
+		await flush();
+		await flush();
+		expect(held.calls).toHaveLength(3);
+		for (const call of held.calls.slice(1)) call.respond(fakeResponse({ body: page([album()]) }));
+		await Promise.all([first, second]);
+		expect(getToken.mock.calls.map(([request]) => request.reason)).toEqual(['initial', 'unauthorized']);
+		expect(held.calls.slice(1).map((call) => call.init?.headers?.Authorization)).toEqual([
+			'Bearer token-new',
+			'Bearer token-new',
 		]);
 	});
 });

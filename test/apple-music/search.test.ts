@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { createMemoryCache } from '../../src/core/index';
+import type { Cache } from '../../src/core/index';
 import { album, artist, fakeFetch, musicVideo, playlist, song, testClient, withoutType } from './fixtures';
 
 describe('apple-music search', () => {
@@ -136,5 +138,32 @@ describe('apple-music search suggestions', () => {
 			{ kind: 'topResults', content: artist() },
 			{ kind: 'topResults', content: playlist() },
 		]);
+	});
+});
+
+describe('apple-music search: storage', () => {
+	it('keeps typed terms out of durable storage (persist: false), unlike a resource', async () => {
+		const inner = createMemoryCache();
+		const seen: { key: string; persist: boolean | undefined }[] = [];
+		const cache: Cache = {
+			wrap: (key, ttlMs, fetcher, options) => {
+				seen.push({ key, persist: options?.persist });
+				return inner.wrap(key, ttlMs, fetcher, options);
+			},
+			peek: (key) => inner.peek(key),
+			clear: (prefixes) => inner.clear(prefixes),
+		};
+		const fake = fakeFetch([
+			{ match: '/search/suggestions', body: { results: { suggestions: [] } } },
+			{ match: '/search', body: { results: {} } },
+			{ body: { data: [album()] } },
+		]);
+		const client = testClient(fake.fetch, { cache });
+		await client.search('test');
+		await client.searchSuggestions('te');
+		await client.getAlbum('5001');
+		expect(seen.map((entry) => entry.persist)).toEqual([false, false, undefined]);
+		expect(seen[0]?.key).toContain('/search?');
+		expect(seen[1]?.key).toContain('/search/suggestions?');
 	});
 });

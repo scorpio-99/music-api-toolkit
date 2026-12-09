@@ -4,7 +4,9 @@ import type { Query, Transport, TransportRequest } from './transport';
 import type { AppleMusicPage } from './types';
 
 export interface ParsedHref {
-	/** What follows the storefront, without the query. */
+	/** `catalog`: `path` follows `/v1/catalog/{storefront}`. `global`: it follows `/v1`. */
+	root: 'catalog' | 'global';
+	/** Without the query. */
 	path: string;
 	query: Record<string, string>;
 }
@@ -18,7 +20,7 @@ function decodeComponent(text: string): string {
 }
 
 /** Splits `path?query` into its parts. */
-export function splitPathAndQuery(pathWithQuery: string): ParsedHref {
+export function splitPathAndQuery(pathWithQuery: string): Omit<ParsedHref, 'root'> {
 	const fragment = pathWithQuery.indexOf('#');
 	const text = fragment === -1 ? pathWithQuery : pathWithQuery.slice(0, fragment);
 	const mark = text.indexOf('?');
@@ -36,11 +38,13 @@ export function splitPathAndQuery(pathWithQuery: string): ParsedHref {
 }
 
 /**
- * A catalog path as the transport wants it, from either form a caller holds: the path after
- * the storefront (`/albums/123`), or a `next` href exactly as Apple returned it
- * (`/v1/catalog/de/artists/1/albums?offset=25`). An href is server-relative and names its
+ * A path as the transport wants it, from any form a caller holds: the path after the
+ * storefront (`/albums/123`), a `next` href exactly as Apple returned it
+ * (`/v1/catalog/de/artists/1/albums?offset=25`), or a route outside the catalog written from
+ * the API root (`/v1/storefronts`). A catalog href is server-relative and names its
  * storefront; one that names ANOTHER storefront than the request's throws, because following
- * it would file one country's page under another's cache key.
+ * it would file one country's page under another's cache key. A path that starts with `/v1/`
+ * and is not a catalog href is sent as it stands, never appended to the storefront.
  */
 export function parseCatalogHref(href: string, storefront: string): ParsedHref {
 	if (typeof href !== 'string' || href === '') {
@@ -50,6 +54,7 @@ export function parseCatalogHref(href: string, storefront: string): ParsedHref {
 	const relative = href.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '');
 	const prefixed = /^\/v1\/catalog\/([^/?#]+)(.*)$/.exec(relative);
 	let rest = relative;
+	let root: ParsedHref['root'] = 'catalog';
 	if (prefixed) {
 		if (prefixed[1] !== storefront) {
 			throw new TypeError(
@@ -57,11 +62,14 @@ export function parseCatalogHref(href: string, storefront: string): ParsedHref {
 			);
 		}
 		rest = prefixed[2] as string;
+	} else if (/^\/v1\/[^/?#]/.test(relative)) {
+		root = 'global';
+		rest = relative.slice('/v1'.length);
 	}
 	if (!rest.startsWith('/')) {
 		throw new TypeError(`apple-music: a path starts with '/', got ${JSON.stringify(href)}.`);
 	}
-	return splitPathAndQuery(rest);
+	return { root, ...splitPathAndQuery(rest) };
 }
 
 /** The top-level entries the types can promise something about: an `attributes` object with a
@@ -138,10 +146,11 @@ export async function collectPages<T extends { type: string }>(
 		miss: 'relationship',
 	};
 	const data: T[] = [];
+	const first: Query = { ...request.query, limit };
 	let page: unknown = await transport.get({
 		...base,
 		path: request.path,
-		query: { ...request.query, limit, offset: options?.offset },
+		query: { ...first, offset: options?.offset },
 	});
 	for (let fetched = 1; ; fetched++) {
 		const entries = stampList<T>(
@@ -158,9 +167,15 @@ export async function collectPages<T extends { type: string }>(
 		const href = parseCatalogHref(next, storefront);
 		// Apple's `next` drops the `limit` the first page was asked with (and may drop `l`,
 		// which the transport re-appends): without it the follow-up falls back to the default
-		// page size.
-		const query: Query = { ...href.query };
-		if (limit !== undefined && query.limit === undefined) query.limit = limit;
-		page = await transport.get({ ...base, path: href.path, query });
+		// page size. Whether it keeps `sort` is unverified against the live API, and a page
+		// from another ordering means duplicates and holes. So everything the first page was
+		// asked with travels along unless `next` names it; a query is a record, so no
+		// parameter can appear twice. `offset` is the one parameter only `next` decides.
+		page = await transport.get({
+			...base,
+			root: href.root,
+			path: href.path,
+			query: { ...first, ...href.query },
+		});
 	}
 }

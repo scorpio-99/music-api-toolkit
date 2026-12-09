@@ -12,8 +12,10 @@ export interface AlbumMethods {
 		ids: readonly AppleMusicId[],
 		options?: AppleMusicAlbumOptions & AppleMusicBatchOptions,
 	): Promise<AppleMusicAlbumResource[]>;
-	/** The album's `tracks` relationship: songs AND music videos, told apart by `type`. `[]`
-	 *  for an unknown album. Shares the cache entry of `getAlbum(id, { include: ['tracks'] })`. */
+	/** The album's `tracks` relationship: songs AND music videos, told apart by `type`, each
+	 *  entry checked (a name, a `type`). `[]` for an unknown album. Shares the cache entry of
+	 *  `getAlbum(id, { include: ['tracks'] })`. Only what the album answer carries: a `next`
+	 *  of the relationship (an album of several hundred tracks) is not followed. */
 	getAlbumTracks(id: AppleMusicId, options?: AppleMusicRequestOptions): Promise<AppleMusicTrackResource[]>;
 }
 
@@ -44,7 +46,7 @@ export function createAlbumMethods(transport: Transport): AlbumMethods {
 			resource: 'albums',
 			query: { include: options?.include, extend: options?.extend },
 			options,
-			ttlMs: transport.ttl.album,
+			ttlMs: transport.ttl.albumMs,
 		});
 	}
 
@@ -56,7 +58,7 @@ export function createAlbumMethods(transport: Transport): AlbumMethods {
 			resource: 'albums',
 			query: { include: options?.include, extend: options?.extend },
 			options,
-			ttlMs: transport.ttl.album,
+			ttlMs: transport.ttl.albumMs,
 			chunkSize: options?.chunkSize,
 		});
 	}
@@ -69,7 +71,7 @@ export function createAlbumMethods(transport: Transport): AlbumMethods {
 			resource: 'albums',
 			query: { include: ['tracks'] },
 			options,
-			ttlMs: transport.ttl.album,
+			ttlMs: transport.ttl.albumMs,
 		});
 		return tracksOf(album, transport);
 	}

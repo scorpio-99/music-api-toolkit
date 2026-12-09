@@ -134,3 +134,16 @@ describe('apple-music id batching', () => {
 		await expect(testClient(fake.fetch).getArtists(['1'])).rejects.toMatchObject({ status: 404 });
 	});
 });
+
+describe('apple-music id batching: entries that were not asked for', () => {
+	it('leaves out an entry under an unrequested id and says so at debug', async () => {
+		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const fake = fakeFetch([{ body: page([artist({ id: '4' }), artist({ id: '777' })]) }]);
+		const result = await testClient(fake.fetch, { logger }).getArtists(['30', '4']);
+		expect(result.map((entry) => entry.id)).toEqual(['4']);
+		expect(logger.debug).toHaveBeenCalledWith('apple-music: entries under ids that were not requested', {
+			resource: 'artists',
+			count: 1,
+		});
+	});
+});

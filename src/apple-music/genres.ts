@@ -7,9 +7,19 @@ import type { AppleMusicGenreResource } from './types';
 export const ROOT_MUSIC_GENRE_ID = '34';
 
 export interface GenreMethods {
-	/** The storefront's genre list, root node included (`ROOT_MUSIC_GENRE_ID`). An empty list
-	 *  is returned but not stored: no storefront is without genres, so it is a partial answer
-	 *  that a long time to live would turn into a day of empty menus. */
+	/**
+	 * The storefront's genre list, root node included (`ROOT_MUSIC_GENRE_ID`). An empty list
+	 * is returned but not stored: no storefront is without genres, so it is a partial answer
+	 * that a long time to live would turn into a day of empty menus.
+	 *
+	 * A genre id means the same genre in every storefront; the SET differs (a storefront adds
+	 * its regional genres and lacks others), and `getCharts({ genre })` answers 400 for an id
+	 * the request's storefront does not carry. A genre menu with one storefront's names (say
+	 * the `us` list) over another storefront's charts therefore needs both lists: take the
+	 * names from `getGenres({ storefront: 'us' })` and keep only the ids that
+	 * `getGenres()` of the chart's storefront lists as well. Never pass an id to
+	 * `getCharts` that came from another storefront's list unfiltered.
+	 */
 	getGenres(options?: AppleMusicRequestOptions): Promise<AppleMusicGenreResource[]>;
 }
 
@@ -18,7 +28,7 @@ export function createGenreMethods(transport: Transport): GenreMethods {
 		const envelope = await transport.get({
 			path: '/genres',
 			options,
-			ttlMs: transport.ttl.genres,
+			ttlMs: transport.ttl.genresMs,
 			shouldStore: (answer) => {
 				const data = (answer as { data?: unknown } | null)?.data;
 				return Array.isArray(data) && data.length > 0;

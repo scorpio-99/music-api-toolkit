@@ -1,7 +1,8 @@
-import { createSemaphore, resolveCache, resolveFetch, silentLogger } from '../core/index';
+import { ConfigError, createSemaphore, resolveCache, resolveFetch, silentLogger } from '../core/index';
 import { createAlbumMethods, type AlbumMethods } from './albums';
 import { createArtistMethods, type ArtistMethods } from './artists';
 import { createChartsMethods, type ChartsMethods } from './charts';
+import { APPLE_MUSIC_PROVIDER } from './errors';
 import { createGenreMethods, type GenreMethods } from './genres';
 import { createMusicVideoMethods, type MusicVideoMethods } from './music-videos';
 import {
@@ -43,24 +44,53 @@ export interface AppleMusicClient
 		StorefrontMethods,
 		PreviewMethods {
 	/**
-	 * Any catalog GET through the same pipeline (token, queue, retries, 401 renewal, errors).
-	 * `path` is what follows the storefront (`'/albums/123'`), or a `next` href exactly as
-	 * Apple returned it. Not cached unless `cache: { ttlMs }` is passed. Resolves with the
-	 * parsed envelope untouched; every non-ok answer throws (see `isEmptyRelationship`).
+	 * Any GET through the same pipeline (token, queue, retries, 401 renewal, errors). `path` is
+	 * what follows the storefront (`'/albums/123'`), a `next` href exactly as Apple returned
+	 * it, or a route outside the catalog written from the API root (`'/v1/storefronts'`): a
+	 * path that starts with `/v1/` is never appended to the storefront.
+	 *
+	 * Resolves with the parsed document untouched; every non-ok answer throws, a 404 included
+	 * (see `isEmptyRelationship`). Not cached unless `cache: { ttlMs }` is passed, and then
+	 * under an entry of its own: it never reads what a typed method stored for the same route
+	 * (a remembered miss, an empty page standing in for a 404), and the typed methods do not
+	 * read its entries.
 	 */
 	request<T = unknown>(path: string, options?: AppleMusicRawRequestOptions): Promise<T>;
 }
 
+function configError(message: string): ConfigError {
+	return new ConfigError(message, { provider: APPLE_MUSIC_PROVIDER });
+}
+
+/** Runs a check that is shared with the per-call options, where it throws `TypeError`: for a
+ *  value of the configuration the same finding is a `ConfigError`. */
+function asConfig(check: () => void): void {
+	try {
+		check();
+	} catch (error) {
+		if (error instanceof TypeError) throw configError(error.message);
+		throw error;
+	}
+}
+
 function positiveInteger(name: string, value: number): number {
 	if (!Number.isInteger(value) || value < 1) {
-		throw new RangeError(`apple-music: \`${name}\` must be an integer >= 1, got ${String(value)}.`);
+		throw configError(`apple-music: \`${name}\` must be an integer >= 1, got ${String(value)}.`);
 	}
 	return value;
 }
 
 function nonNegative(name: string, value: number): number {
 	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-		throw new RangeError(`apple-music: \`${name}\` must be a number >= 0, got ${String(value)}.`);
+		throw configError(`apple-music: \`${name}\` must be a number >= 0, got ${String(value)}.`);
+	}
+	return value;
+}
+
+/** A deadline of 0 is not "none": against a real `fetch` it fails every request at once. */
+function positive(name: string, value: number): number {
+	if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+		throw configError(`apple-music: \`${name}\` must be a number > 0, got ${String(value)}.`);
 	}
 	return value;
 }
@@ -72,14 +102,20 @@ function resolveRetry(retry: Partial<AppleMusicRetryPolicy> | undefined): AppleM
 	nonNegative('retry.maxDelayMs', policy.maxDelayMs);
 	nonNegative('retry.jitterMs', policy.jitterMs);
 	if (!Array.isArray(policy.retryStatuses)) {
-		throw new TypeError('apple-music: `retry.retryStatuses` must be an array of status codes.');
+		throw configError('apple-music: `retry.retryStatuses` must be an array of status codes.');
 	}
 	return policy;
 }
 
 function resolveTtl(ttl: Partial<AppleMusicTtlConfig> | undefined): AppleMusicTtlConfig {
 	const resolved = { ...APPLE_MUSIC_DEFAULT_TTL, ...ttl };
-	for (const [name, value] of Object.entries(resolved)) nonNegative(`ttl.${name}`, value);
+	for (const [name, value] of Object.entries(resolved)) {
+		// A misspelt field would otherwise leave its default in force without a word.
+		if (!Object.prototype.hasOwnProperty.call(APPLE_MUSIC_DEFAULT_TTL, name)) {
+			throw configError(`apple-music: unknown \`ttl\` field ${JSON.stringify(name)}.`);
+		}
+		nonNegative(`ttl.${name}`, value);
+	}
 	return resolved;
 }
 
@@ -88,36 +124,39 @@ function resolveTtl(ttl: Partial<AppleMusicTtlConfig> | undefined): AppleMusicTt
  * flight, the default cache — belongs to the returned object: two clients share nothing.
  * Create one per token.
  *
- * Throws synchronously for an invalid configuration (`TypeError` / `RangeError`). The library
- * ships no token and reads no environment: pass `token` or `getToken`.
+ * Throws `ConfigError` synchronously for an invalid configuration. (An invalid argument of a
+ * method call is a `TypeError` or `RangeError` instead.) The library ships no token and reads
+ * no environment: pass `token` or `getToken`.
  */
 export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMusicClient {
 	if (typeof config !== 'object' || config === null) {
-		throw new TypeError('apple-music: a configuration object is required.');
+		throw configError('apple-music: a configuration object is required.');
 	}
 	const hasToken = config.token !== undefined;
 	const hasSupplier = config.getToken !== undefined;
 	if (hasToken === hasSupplier) {
-		throw new TypeError('apple-music: pass exactly one of `token` and `getToken`.');
+		throw configError('apple-music: pass exactly one of `token` and `getToken`.');
 	}
 	if (hasToken && (typeof config.token !== 'string' || config.token.trim() === '')) {
-		throw new TypeError('apple-music: `token` must be a non-empty string.');
+		throw configError('apple-music: `token` must be a non-empty string.');
 	}
 	if (hasSupplier && typeof config.getToken !== 'function') {
-		throw new TypeError('apple-music: `getToken` must be a function.');
+		throw configError('apple-music: `getToken` must be a function.');
 	}
 
 	const storefront = config.storefront ?? DEFAULT_STOREFRONT;
-	assertStorefront(storefront);
-	if (config.language !== undefined) assertLanguage(config.language);
+	asConfig(() => assertStorefront(storefront));
+	if (config.language !== undefined) asConfig(() => assertLanguage(config.language));
 	const concurrency = positiveInteger('concurrency', config.concurrency ?? DEFAULT_CONCURRENCY);
-	const timeoutMs = nonNegative('timeoutMs', config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+	const timeoutMs = positive('timeoutMs', config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+	const tokenTimeoutMs = positive('tokenTimeoutMs', config.tokenTimeoutMs ?? timeoutMs);
 	const refreshMarginSeconds = nonNegative(
 		'tokenRefreshMarginSeconds',
 		config.tokenRefreshMarginSeconds ?? DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS,
 	);
-	const baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
-	if (baseUrl === '') throw new TypeError('apple-music: `baseUrl` must not be empty.');
+	const givenBaseUrl = config.baseUrl ?? DEFAULT_BASE_URL;
+	const baseUrl = typeof givenBaseUrl === 'string' ? givenBaseUrl.replace(/\/+$/, '') : '';
+	if (baseUrl === '') throw configError('apple-music: `baseUrl` must be a non-empty string.');
 	const logger = config.logger ?? silentLogger;
 
 	const transport = createTransport({
@@ -130,6 +169,7 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 			getToken: config.getToken,
 			onUnauthorized: config.onUnauthorized,
 			refreshMarginSeconds,
+			timeoutMs: tokenTimeoutMs,
 			logger,
 		}),
 		baseUrl,
@@ -143,11 +183,13 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 	async function request<T = unknown>(path: string, options?: AppleMusicRawRequestOptions): Promise<T> {
 		const href = parseCatalogHref(path, transport.storefrontOf(options));
 		const envelope = await transport.get({
+			root: href.root,
 			path: href.path,
 			// What the caller names wins over what the path carries.
 			query: { ...href.query, ...options?.query },
 			options,
 			ttlMs: null,
+			raw: true,
 		});
 		return envelope as T;
 	}

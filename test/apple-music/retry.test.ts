@@ -50,8 +50,33 @@ describe('apple-music retry lane', () => {
 		expect(fake.calls).toHaveLength(3);
 	});
 
-	it('caps a long Retry-After at maxDelayMs', async () => {
-		const fake = fakeFetch([{ status: 429, headers: { 'Retry-After': '120' } }, OK]);
+	it('does not retry a 429 whose Retry-After exceeds maxDelayMs: RateLimitError with retryAfterMs at once', async () => {
+		const fake = fakeFetch([{ status: 429, headers: { 'Retry-After': '120' }, repeat: true }]);
+		const failure = testClient(fake.fetch)
+			.getAlbum('5001')
+			.catch((error: unknown) => error);
+		// No timer has to run: nothing is waited out.
+		await vi.advanceTimersByTimeAsync(0);
+		const error = (await failure) as RateLimitError;
+		expect(error).toBeInstanceOf(RateLimitError);
+		expect(error).toMatchObject({ status: 429, retryAfterMs: 120_000, provider: 'apple-music' });
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(fake.calls).toHaveLength(1);
+	});
+
+	it('does not retry a 503 whose Retry-After exceeds maxDelayMs either', async () => {
+		const fake = fakeFetch([{ status: 503, headers: { 'Retry-After': '11' }, repeat: true }]);
+		const failure = testClient(fake.fetch)
+			.getAlbum('5001')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await failure).toMatchObject({ name: 'AppleMusicError', status: 503, retryAfterMs: 11_000 });
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(fake.calls).toHaveLength(1);
+	});
+
+	it('waits out a Retry-After of exactly maxDelayMs', async () => {
+		const fake = fakeFetch([{ status: 429, headers: { 'Retry-After': '10' } }, OK]);
 		const result = testClient(fake.fetch).getAlbum('5001');
 		await vi.advanceTimersByTimeAsync(9999);
 		expect(fake.calls).toHaveLength(1);
@@ -126,6 +151,27 @@ describe('apple-music retry lane', () => {
 		await expect(second).resolves.toMatchObject({ id: '2' });
 		expect(fake.calls).toHaveLength(2);
 		await vi.advanceTimersByTimeAsync(500);
+		await expect(first).resolves.not.toBeNull();
+		expect(fake.calls).toHaveLength(3);
+	});
+
+	it('lets a request that arrives during the back-off through at once', async () => {
+		const fake = fakeFetch([
+			{ match: '/albums/1', status: 503 },
+			{ match: '/albums/2', body: page([album({ id: '2' })]) },
+			OK,
+		]);
+		const client = testClient(fake.fetch, { concurrency: 1 });
+		const first = client.getAlbum('1');
+		await vi.advanceTimersByTimeAsync(100);
+		expect(fake.calls).toHaveLength(1);
+		// The first request sleeps for 500 ms and holds no slot while it does: neither the
+		// one of its failed attempt nor a new one taken for the sleep.
+		const second = client.getAlbum('2');
+		await vi.advanceTimersByTimeAsync(0);
+		await expect(second).resolves.toMatchObject({ id: '2' });
+		expect(fake.calls).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(400);
 		await expect(first).resolves.not.toBeNull();
 		expect(fake.calls).toHaveLength(3);
 	});
