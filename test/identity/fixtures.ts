@@ -201,7 +201,7 @@ export function createWorld(routes: Routes, options: WorldOptions = {}): World {
 		userAgent: 'example-app/1.0 (https://example.org/contact)',
 		limits: { minIntervalMs: 0, requestsPerSecond: 1_000 },
 		slowRequest: false,
-		backoff: { baseMs: 1, maxMs: 1 },
+		retry: { baseDelayMs: 1, maxDelayMs: 1 },
 		fetch: async (url) => {
 			const query = new URL(url).searchParams;
 			const kind = kindOf(query);

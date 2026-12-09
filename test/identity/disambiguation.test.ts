@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { disambiguateSameNameWith } from '../../src/identity/index';
-import type { WikidataExternalIdMatch } from '../../src/wikidata/index';
+import { createIdentityBridge, disambiguateIdentitySameNameWith } from '../../src/identity/index';
+import type { WikidataClient, WikidataExternalIdMatch } from '../../src/wikidata/index';
 import { createWorld, errorBody, searchHit, searchNone } from './fixtures';
 
 interface Entry {
@@ -21,11 +21,11 @@ function entry(appleArtistId: string, name = 'Nova', artworkUrl?: string): Entry
 	return { name, appleArtistId, artworkUrl };
 }
 
-describe('disambiguateSameNameWith', () => {
+describe('disambiguateIdentitySameNameWith', () => {
 	it('returns the same array instance for unique names, without a lookup', async () => {
 		const lookup = lookupOf({});
 		const artists = [entry('1', 'Nova'), entry('2', 'Vega'), entry('3', 'Lyra')];
-		expect(await disambiguateSameNameWith(artists, lookup)).toBe(artists);
+		expect(await disambiguateIdentitySameNameWith(artists, lookup)).toBe(artists);
 		expect(lookup).not.toHaveBeenCalled();
 	});
 
@@ -44,7 +44,7 @@ describe('disambiguateSameNameWith', () => {
 			entry('4', 'Nova'),
 			entry('5', 'Nova'),
 		];
-		const result = await disambiguateSameNameWith(artists, lookup);
+		const result = await disambiguateIdentitySameNameWith(artists, lookup);
 		// Ties (2 and 5) keep the input order; the other names stay where they were.
 		expect(result.map((artist) => artist.appleArtistId)).toEqual(['4', '9', '2', '5', '8', '1', '3']);
 		expect(artists.map((artist) => artist.appleArtistId)).toEqual(['1', '9', '2', '3', '8', '4', '5']);
@@ -56,7 +56,7 @@ describe('disambiguateSameNameWith', () => {
 			'2': { qid: 'Q9000001', sitelinkCount: 10 },
 			'3': { qid: 'Q9000003', sitelinkCount: 2 },
 		});
-		const result = await disambiguateSameNameWith([entry('1'), entry('2'), entry('3')], lookup);
+		const result = await disambiguateIdentitySameNameWith([entry('1'), entry('2'), entry('3')], lookup);
 		expect(result.map((artist) => artist.appleArtistId)).toEqual(['1', '3']);
 	});
 
@@ -71,33 +71,35 @@ describe('disambiguateSameNameWith', () => {
 		}
 
 		const identified = lookupOf({ '3': { qid: 'Q9000003', sitelinkCount: 9 } });
-		const dropped = await disambiguateSameNameWith(artists, identified, {
+		const dropped = await disambiguateIdentitySameNameWith(artists, identified, {
 			dropUnresolved: withoutArtwork,
 		});
 		expect(dropped.map((artist) => artist.appleArtistId)).toEqual(['3', '1']);
 
 		// Nothing identified (an outage looks the same): nobody is hidden.
-		const none = await disambiguateSameNameWith(artists, lookupOf({}), {
+		const none = await disambiguateIdentitySameNameWith(artists, lookupOf({}), {
 			dropUnresolved: withoutArtwork,
 		});
 		expect(none.map((artist) => artist.appleArtistId)).toEqual(['1', '2', '3']);
 
 		// Without the option nothing is ever dropped for being unidentified.
-		const kept = await disambiguateSameNameWith(artists, identified);
+		const kept = await disambiguateIdentitySameNameWith(artists, identified);
 		expect(kept.map((artist) => artist.appleArtistId)).toEqual(['3', '1', '2']);
 	});
 
 	it('counts a lookup that throws as unidentified and hides nobody', async () => {
 		const lookup = lookupOf({ '1': new Error('throttled'), '2': new Error('throttled') });
 		const artists = [entry('1'), entry('2')];
-		const result = await disambiguateSameNameWith(artists, lookup, { dropUnresolved: () => true });
+		const result = await disambiguateIdentitySameNameWith(artists, lookup, {
+			dropUnresolved: () => true,
+		});
 		expect(result.map((artist) => artist.appleArtistId)).toEqual(['1', '2']);
 	});
 
 	it('never looks up an entry without an Apple id', async () => {
 		const lookup = lookupOf({ '2': { qid: 'Q9000002', sitelinkCount: 1 } });
 		const artists: Entry[] = [{ name: 'Nova' }, entry('2'), { name: 'Nova', appleArtistId: '' }];
-		const result = await disambiguateSameNameWith(artists, lookup);
+		const result = await disambiguateIdentitySameNameWith(artists, lookup);
 		expect(lookup.mock.calls).toEqual([['2']]);
 		expect(result).toEqual([artists[1], artists[0], artists[2]]);
 	});
@@ -112,7 +114,7 @@ describe('disambiguateSameNameWith', () => {
 			running--;
 			return null;
 		}
-		await disambiguateSameNameWith(
+		await disambiguateIdentitySameNameWith(
 			Array.from({ length: 8 }, (_, index) => entry(String(index + 1))),
 			lookup,
 		);
@@ -120,7 +122,54 @@ describe('disambiguateSameNameWith', () => {
 	});
 });
 
+describe('a `dropUnresolved` that throws', () => {
+	it('drops nothing and does not fail the cleanup', async () => {
+		const lookup = lookupOf({ '1': { qid: 'Q9000001', sitelinkCount: 3 } });
+		const artists = [entry('1'), entry('2'), entry('3')];
+		const result = await disambiguateIdentitySameNameWith(artists, lookup, {
+			dropUnresolved: (artist) => {
+				if (artist.appleArtistId === '2') throw new Error('synthetic');
+				return true;
+			},
+		});
+		expect(result.map((artist) => artist.appleArtistId)).toEqual(['1', '2']);
+	});
+});
+
 describe('disambiguateSameName on the bridge', () => {
+	it("hands the call's priority and refresh to every Apple id search", async () => {
+		const calls: unknown[][] = [];
+		const wikidata = {
+			findEntityByExternalId: async (...args: unknown[]) => {
+				calls.push(args);
+				return null;
+			},
+		} as unknown as WikidataClient;
+		const bridge = createIdentityBridge({ wikidata });
+		const artists = [entry('1000000001'), entry('1000000002')];
+		await bridge.disambiguateSameName(artists, { priority: 'low', refresh: true });
+		await bridge.disambiguateSameName(artists);
+		expect(calls).toEqual([
+			['P2850', '1000000001', { priority: 'low', refresh: true }],
+			['P2850', '1000000002', { priority: 'low', refresh: true }],
+			['P2850', '1000000001', { priority: undefined, refresh: false }],
+			['P2850', '1000000002', { priority: undefined, refresh: false }],
+		]);
+	});
+
+	it('asks the searches again with `refresh`', async () => {
+		const world = createWorld({
+			'search:P2850=1000000001': searchHit('Q9000001', 3),
+			'search:P2850=1000000002': searchHit('Q9000002', 80),
+		});
+		const artists = [entry('1000000001'), entry('1000000002')];
+		await world.bridge.disambiguateSameName(artists);
+		await world.bridge.disambiguateSameName(artists);
+		expect(world.sent).toHaveLength(2);
+		await world.bridge.disambiguateSameName(artists, { refresh: true });
+		expect(world.sent).toHaveLength(4);
+	});
+
 	it('ranks through the cached Apple id search, Wikidata only, and survives a failed lookup', async () => {
 		const world = createWorld({
 			'search:P2850=1000000001': searchHit('Q9000001', 3),

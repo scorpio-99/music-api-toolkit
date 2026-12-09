@@ -1,4 +1,4 @@
-import { ConfigError, resolveCache, silentLogger } from '../core/index';
+import { ConfigError, resolveCache, safeLogger } from '../core/index';
 import { getClaims } from './claims';
 import type { WikidataContext } from './context';
 import { getLabels, getSitelinks } from './entities';
@@ -12,20 +12,23 @@ const DEFAULT_READS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export function createWikidataClient(config: WikidataClientConfig): WikidataClient {
 	const wikimedia = config?.wikimedia;
 	if (typeof wikimedia?.action !== 'function') {
-		throw new ConfigError('`wikimedia` is required: pass the client from `createWikimediaClient`.', {
-			provider: 'wikidata',
-		});
+		throw new ConfigError(
+			'wikidata: `wikimedia` is required: pass the client from `createWikimediaClient`.',
+			{
+				provider: 'wikidata',
+			},
+		);
 	}
 	const ttlMs = config.ttl?.readsMs ?? DEFAULT_READS_TTL_MS;
 	if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
-		throw new ConfigError(`\`ttl.readsMs\` must be a positive number, got ${String(ttlMs)}.`, {
+		throw new ConfigError(`wikidata: \`ttl.readsMs\` must be a positive number, got ${String(ttlMs)}.`, {
 			provider: 'wikidata',
 		});
 	}
 	const context: WikidataContext = {
 		wikimedia,
 		cache: resolveCache(config.cache),
-		logger: config.logger ?? silentLogger,
+		logger: safeLogger(config.logger),
 		ttlMs,
 	};
 

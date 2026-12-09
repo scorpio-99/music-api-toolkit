@@ -1,5 +1,5 @@
 import { foldName, neverStale } from '../core/index';
-import { isQid, stringOf, type WikidataReadOptions } from '../wikidata/index';
+import { isWikidataQid, wikidataStringOf, type WikidataReadOptions } from '../wikidata/index';
 import {
 	APPLE_ARTIST_ID_PROPERTY,
 	MUSICBRAINZ_ARTIST_ID_PROPERTY,
@@ -14,7 +14,7 @@ import {
 } from './context';
 import { readEntityDetails } from './entity-details';
 import { nameMatchKey } from './keys';
-import type { ArtistLinks, ArtistLinksResult } from './types';
+import type { IdentityArtistLinks, IdentityArtistLinksResult } from './types';
 
 const NAME_SEARCH_LIMIT = 7;
 /** Exact-name candidates whose claims are read. More of them and the name is too common to
@@ -30,7 +30,7 @@ async function claimStrings(
 	const claims = await context.wikidata.getClaims(qid, property, read);
 	const values: string[] = [];
 	for (const claim of claims) {
-		const value = stringOf(claim.value);
+		const value = wikidataStringOf(claim.value);
 		if (value !== null) values.push(value);
 	}
 	return values;
@@ -49,7 +49,7 @@ async function claimStrings(
  * is no verdict. The claims reads reject on a failure whatever the Wikidata cache holds, so
  * the guard never passes on a remembered "no such statement".
  */
-export async function findNameMatchedQid(
+async function findNameMatchedQid(
 	context: IdentityContext,
 	appleArtistId: string,
 	name: string,
@@ -64,7 +64,7 @@ export async function findNameMatchedQid(
 	});
 	const candidates: string[] = [];
 	for (const candidate of found) {
-		if (!isQid(candidate.qid) || candidates.includes(candidate.qid)) continue;
+		if (!isWikidataQid(candidate.qid) || candidates.includes(candidate.qid)) continue;
 		const texts = [candidate.label, candidate.matchedText, ...candidate.aliases];
 		if (texts.some((text) => typeof text === 'string' && foldName(text) === wanted)) {
 			candidates.push(candidate.qid);
@@ -97,9 +97,9 @@ export async function resolveByName(
 	appleArtistId: string,
 	name: string,
 	read: WikidataReadOptions,
-): Promise<ArtistLinksResult | null> {
+): Promise<IdentityArtistLinksResult | null> {
 	try {
-		const links = await context.cache.wrap<ArtistLinks | null>(
+		const links = await context.cache.wrap<IdentityArtistLinks | null>(
 			nameMatchKey(context.configTag, appleArtistId, foldName(name)),
 			context.nameMatchTtlMs,
 			async () => {
@@ -111,7 +111,7 @@ export async function resolveByName(
 				});
 				const entity = await readEntityDetails(context, qid, read, false);
 				if (entity.details === null) return null;
-				const matched: ArtistLinks = { ...entity.details, mbid: null, matchedBy: 'name' };
+				const matched: IdentityArtistLinks = { ...entity.details, mbid: null, matchedBy: 'name' };
 				if (!entity.complete) throw partialSignal(matched, entity.error);
 				return matched;
 			},
@@ -136,10 +136,14 @@ export async function hasFreshNameMatch(
 	name: string,
 ): Promise<boolean> {
 	try {
-		const stored = await context.cache.peek<ArtistLinks | null>(
+		const stored = await context.cache.peek<IdentityArtistLinks | null>(
 			nameMatchKey(context.configTag, appleArtistId, foldName(name)),
 		);
-		return stored !== null && stored.ageMs < context.nameMatchTtlMs && isQid(stored.value?.wikidataQid);
+		return (
+			stored !== null &&
+			stored.ageMs < context.nameMatchTtlMs &&
+			isWikidataQid(stored.value?.wikidataQid)
+		);
 	} catch {
 		return false;
 	}

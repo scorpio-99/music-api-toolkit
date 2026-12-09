@@ -1,7 +1,7 @@
 import { MusicApiError, type Cache, type Logger } from '../core/index';
 import type { MusicBrainzClient } from '../musicbrainz/index';
 import type { WikidataClient, WikidataReadOptions } from '../wikidata/index';
-import type { ArtistLinks, ArtistLinksResult, IdentityReadOptions } from './types';
+import type { IdentityArtistLinks, IdentityArtistLinksResult, IdentityReadOptions } from './types';
 
 /** What every part of one bridge works with. */
 export interface IdentityContext {
@@ -30,7 +30,7 @@ export const APPLE_ARTIST_ID_PROPERTY = 'P2850';
 export const MUSICBRAINZ_ARTIST_ID_PROPERTY = 'P434';
 
 /** A new object per call: cached values are shared between callers and must stay untouched. */
-export function emptyLinks(): ArtistLinks {
+export function emptyLinks(): IdentityArtistLinks {
 	return {
 		wikidataQid: null,
 		mbid: null,
@@ -48,10 +48,10 @@ export function emptyLinks(): ArtistLinks {
  * kept that the entry's lifetime would then serve as the complete answer.
  */
 export class PartialLinksSignal extends MusicApiError {
-	readonly links: ArtistLinks;
+	readonly links: IdentityArtistLinks;
 	readonly reason: unknown;
 
-	constructor(message: string, options: { links: ArtistLinks; reason: unknown }) {
+	constructor(message: string, options: { links: IdentityArtistLinks; reason: unknown }) {
 		super(message, { provider: 'identity', cause: options.reason });
 		this.name = 'PartialLinksSignal';
 		this.links = options.links;
@@ -59,7 +59,7 @@ export class PartialLinksSignal extends MusicApiError {
 	}
 }
 
-export function partialSignal(links: ArtistLinks, reason: unknown): PartialLinksSignal {
+export function partialSignal(links: IdentityArtistLinks, reason: unknown): PartialLinksSignal {
 	return new PartialLinksSignal('identity: an optional read failed', { links, reason });
 }
 
@@ -96,19 +96,23 @@ export function messageOfError(error: unknown): string {
 }
 
 /** `found` or `none`, by whether an item stands behind the links. */
-export function answeredResult(links: ArtistLinks): ArtistLinksResult {
+export function answeredResult(links: IdentityArtistLinks): IdentityArtistLinksResult {
 	return { status: links.wikidataQid === null ? 'none' : 'found', links, partial: false };
 }
 
-export function partialResult(signal: PartialLinksSignal): ArtistLinksResult {
+export function partialResult(signal: PartialLinksSignal): IdentityArtistLinksResult {
 	return { status: 'found', links: signal.links, partial: true, error: signal.reason };
 }
 
 /** The last complete copy, answering a lookup that failed or came back partial. */
-export function staleResult(links: ArtistLinks, staleAgeMs: number, error: unknown): ArtistLinksResult {
+export function staleResult(
+	links: IdentityArtistLinks,
+	staleAgeMs: number,
+	error: unknown,
+): IdentityArtistLinksResult {
 	return { status: 'found', links, partial: false, stale: true, staleAgeMs, error };
 }
 
-export function failedResult(error: unknown): ArtistLinksResult {
+export function failedResult(error: unknown): IdentityArtistLinksResult {
 	return { status: 'failed', links: emptyLinks(), partial: false, error };
 }

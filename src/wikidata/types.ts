@@ -8,9 +8,10 @@ export interface WikidataClientConfig {
 	/** Default: an in-memory cache of this client's own. `false`: nothing is stored, only
 	 *  concurrent identical reads are still joined. */
 	cache?: Cache | false;
-	/** Default: silent. */
+	/** Default: silent. A logger that throws or rejects never fails a read. */
 	logger?: Logger;
-	/** Lifetimes of the cached reads; every field is optional. */
+	/** Lifetimes of the cached reads; every field is optional and falls back to its default.
+	 *  A value that is not a positive number is a `ConfigError`. */
 	ttl?: Partial<WikidataTtlConfig>;
 }
 
@@ -94,7 +95,8 @@ export interface WikidataClient {
 	/**
 	 * Wikipedia titles for any number of items, fetched in batches of 50 and cached per item,
 	 * so a call only requests the ids it lacks. `languages`: the editions to keep, as edition
-	 * subdomains, or `'all'`. The result is keyed by the ids as asked. Per id: `null` = the item
+	 * subdomains, or `'all'`; `be-x-old` is read as `be-tarask` and `nb` as `no`, the subdomains
+	 * the titles are keyed by. The result is keyed by the ids as asked. Per id: `null` = the item
 	 * does not exist (cached). An id the answer does not mention rejects the call (never cached).
 	 */
 	getSitelinks(

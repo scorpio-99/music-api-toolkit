@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, type CachePeek } from '../../src/core/index';
+import { ConfigError, MusicApiError, type CachePeek } from '../../src/core/index';
 import {
-	DEFAULT_APPLE_STOREFRONTS,
-	DEFAULT_HOME_WIKI_BY_COUNTRY,
+	DEFAULT_IDENTITY_APPLE_STOREFRONTS,
+	DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY,
+	IdentityResponseError,
 	createIdentityBridge,
-	type ArtistLinks,
+	type IdentityArtistLinks,
 	type IdentityBridgeConfig,
 } from '../../src/identity/index';
 import { entities, sitelinksOf } from '../wikidata/helpers';
@@ -258,7 +259,7 @@ describe('resolveArtistLinks: the MusicBrainz route', () => {
 		await world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainz: 'when-unbridged' });
 		expect(world.musicbrainz.lookups).toHaveLength(1);
 		const urls = world.musicbrainz.lookups[0] ?? [];
-		expect(urls).toHaveLength(DEFAULT_APPLE_STOREFRONTS.length + 1);
+		expect(urls).toHaveLength(DEFAULT_IDENTITY_APPLE_STOREFRONTS.length + 1);
 		expect(urls).toContain(`https://music.apple.com/ie/artist/${APPLE_ID}`);
 		expect(urls).toContain(`https://music.apple.com/us/artist/${APPLE_ID}`);
 		expect(urls).toContain(`https://itunes.apple.com/us/artist/id${APPLE_ID}`);
@@ -270,6 +271,76 @@ describe('resolveArtistLinks: the MusicBrainz route', () => {
 				`https://music.apple.com/jp/artist/${APPLE_ID}`,
 				`https://itunes.apple.com/us/artist/id${APPLE_ID}`,
 			],
+		]);
+	});
+
+	it('extends the default storefronts by spreading them', async () => {
+		const world = createWorld(
+			{ [SEARCH]: searchNone() },
+			{ bridge: { appleStorefronts: [...DEFAULT_IDENTITY_APPLE_STOREFRONTS, 'mx'] } },
+		);
+		await world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainz: 'when-unbridged' });
+		const urls = world.musicbrainz.lookups[0] ?? [];
+		expect(urls).toHaveLength(DEFAULT_IDENTITY_APPLE_STOREFRONTS.length + 2);
+		expect(urls).toContain(`https://music.apple.com/mx/artist/${APPLE_ID}`);
+		expect(urls).toContain(`https://music.apple.com/us/artist/${APPLE_ID}`);
+	});
+
+	it('fails with its own error class when the sitelinks read gives no answer for the item', async () => {
+		const warnings: string[] = [];
+		const wikidata = {
+			findEntityByExternalId: async () => ({ qid: Q1, sitelinkCount: 3 }),
+			getSitelinks: async () => ({}),
+		} as unknown as IdentityBridgeConfig['wikidata'];
+		const bridge = createIdentityBridge({
+			wikidata,
+			logger: { debug: () => {}, warn: (message) => warnings.push(message) },
+		});
+		const result = await bridge.resolveEntityLinks(Q1);
+		expect(result.status).toBe('failed');
+		expect(result.error).toBeInstanceOf(IdentityResponseError);
+		expect(result.error).toBeInstanceOf(MusicApiError);
+		expect(result.error).toMatchObject({
+			name: 'IdentityResponseError',
+			provider: 'identity',
+			host: 'www.wikidata.org',
+			message: `identity: the sitelinks read gave no answer for ${Q1}`,
+		});
+		expect(warnings.join('\n')).toContain('www.wikidata.org');
+	});
+
+	it('a logger that throws or rejects does not turn a result into a rejection', async () => {
+		for (const report of [
+			() => {
+				throw new Error('synthetic logger');
+			},
+			() => Promise.reject(new Error('synthetic logger')) as unknown as void,
+		]) {
+			const world = createWorld(
+				{ [SEARCH]: errorBody('internal_api_error_DBQueryError') },
+				{ bridge: { logger: { debug: report, warn: report } } },
+			);
+			const result = await world.bridge.resolveArtistLinks(APPLE_ID);
+			expect(result.status).toBe('failed');
+		}
+	});
+
+	it('writes every key in the shape <module>:<scope>:v1:…', async () => {
+		const world = createWorld({
+			[SEARCH]: searchNone(),
+			'names:Example Artist': { body: { search: [], success: 1 } },
+		});
+		await world.bridge.resolveArtistLinks(APPLE_ID, {
+			musicBrainz: 'when-unbridged',
+			allowNameMatch: true,
+			artistName: 'Example Artist',
+		});
+		const scopes = new Set(world.cache.written.map((key) => key.split(':').slice(0, 3).join(':')));
+		expect([...scopes].sort()).toEqual([
+			'identity:links:v1',
+			'identity:mb-artist:v1',
+			'identity:name:v1',
+			'wikidata:ext:v1',
 		]);
 	});
 
@@ -405,7 +476,7 @@ describe('languages, titles and the home edition', () => {
 	const LANGUAGES = ['en', 'de'];
 	/** The caller-side adapter that turns the result back into two fixed titles and a home
 	 *  article outside them. */
-	function twoLanguageShape(links: ArtistLinks): {
+	function twoLanguageShape(links: IdentityArtistLinks): {
 		en: string | null;
 		de: string | null;
 		home: { lang: string; title: string } | null;
@@ -495,7 +566,7 @@ describe('languages, titles and the home edition', () => {
 			'labels:Q189': entities({ Q189: labelsOf({ en: 'Iceland' }) }),
 		});
 		const extended = createWorld(routes(), {
-			bridge: { homeWikiByCountry: { ...DEFAULT_HOME_WIKI_BY_COUNTRY, Q189: 'is' } },
+			bridge: { homeWikiByCountry: { ...DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY, Q189: 'is' } },
 		});
 		const first = await extended.bridge.resolveArtistLinks(APPLE_ID);
 		expect(first.links).toMatchObject({
@@ -525,11 +596,16 @@ describe('languages, titles and the home edition', () => {
 		expect(second.links.titles).toEqual({ de: 'Example Artist (Band)' });
 	});
 
-	it('ships a table that is complete in itself and frozen defaults', () => {
-		expect(DEFAULT_HOME_WIKI_BY_COUNTRY).toMatchObject({ Q17: 'ja', Q183: 'de', Q30: 'en', Q145: 'en' });
-		expect(Object.isFrozen(DEFAULT_HOME_WIKI_BY_COUNTRY)).toBe(true);
-		expect(Object.isFrozen(DEFAULT_APPLE_STOREFRONTS)).toBe(true);
-		expect(DEFAULT_APPLE_STOREFRONTS).toContain('ie');
+	it('ships frozen default tables', () => {
+		expect(DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY).toMatchObject({
+			Q17: 'ja',
+			Q183: 'de',
+			Q30: 'en',
+			Q145: 'en',
+		});
+		expect(Object.isFrozen(DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY)).toBe(true);
+		expect(Object.isFrozen(DEFAULT_IDENTITY_APPLE_STOREFRONTS)).toBe(true);
+		expect(DEFAULT_IDENTITY_APPLE_STOREFRONTS).toContain('ie');
 	});
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, createMemoryCache } from '../../src/core/index';
-import { WikidataResponseError, createWikidataClient, isQid } from '../../src/wikidata/index';
-import { editionOfSiteId, siteIdOfEdition } from '../../src/wikidata/ids';
+import { WikidataResponseError, createWikidataClient, isWikidataQid } from '../../src/wikidata/index';
+import { editionOfSiteId, siteIdOfEdition } from '../../src/wikidata/editions';
 import { labelKey, sitelinksKey } from '../../src/wikidata/keys';
 import { createHarness, entities, errorBody, labelsOf, rejectionOf, sitelinksOf } from './helpers';
 
@@ -13,9 +13,9 @@ function answerAll(params: URLSearchParams) {
 
 describe('ids', () => {
 	it('recognises item ids', () => {
-		expect(isQid('Q42')).toBe(true);
+		expect(isWikidataQid('Q42')).toBe(true);
 		for (const value of ['Q0', 'Q042', 'q42', 'Q42 ', 'P42', 'Q4|Q5', '', 42, null, undefined]) {
-			expect(isQid(value)).toBe(false);
+			expect(isWikidataQid(value)).toBe(false);
 		}
 	});
 
@@ -26,6 +26,10 @@ describe('ids', () => {
 		expect(siteIdOfEdition('zh-min-nan')).toBe('zh_min_nanwiki');
 		expect(siteIdOfEdition('be-tarask')).toBe('be_x_oldwiki');
 		expect(siteIdOfEdition('be-x-old')).toBe('be_x_oldwiki');
+		expect(siteIdOfEdition('nb')).toBe('nowiki');
+		expect(siteIdOfEdition('no')).toBe('nowiki');
+		expect(editionOfSiteId('nowiki')).toBe('no');
+		expect(editionOfSiteId('be_taraskwiki')).toBe('be-tarask');
 		for (const site of [
 			'commonswiki',
 			'specieswiki',
@@ -42,6 +46,18 @@ describe('ids', () => {
 });
 
 describe('getSitelinks', () => {
+	it('reads `nb` and `be-x-old` as the editions they name and keys the titles by subdomain', async () => {
+		const harness = createHarness(() =>
+			entities({ Q9000001: sitelinksOf({ nowiki: 'Norsk tittel', be_x_oldwiki: 'Прыклад' }) }),
+		);
+		const answer = await harness.wikidata.getSitelinks(['Q9000001'], { languages: ['nb', 'be-x-old'] });
+		expect(harness.requests[0]?.get('sitefilter')).toBe('be_x_oldwiki|nowiki');
+		expect(answer.Q9000001?.titles).toEqual({ no: 'Norsk tittel', 'be-tarask': 'Прыклад' });
+		// One edition under either code: the same entry, no second request.
+		await harness.wikidata.getSitelinks(['Q9000001'], { languages: ['no', 'be-tarask'] });
+		expect(harness.requests).toHaveLength(1);
+	});
+
 	it('keeps language Wikipedias only', async () => {
 		const harness = createHarness(() =>
 			entities({

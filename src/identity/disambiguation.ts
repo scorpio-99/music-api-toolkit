@@ -1,6 +1,6 @@
 import { mapWithConcurrency } from '../core/index';
 import type { WikidataExternalIdMatch } from '../wikidata/index';
-import type { SameNameCandidate, SameNameOptions } from './types';
+import type { IdentitySameNameCandidate, IdentitySameNameOptions } from './types';
 
 /** Lookups running at once inside one group: the request gate bounds the sockets anyway, this
  *  keeps a ten-way collision from queueing ahead of everything else. */
@@ -9,6 +9,16 @@ const LOOKUP_CONCURRENCY = 3;
 interface Looked {
 	index: number;
 	match: WikidataExternalIdMatch | null;
+}
+
+/** The caller's verdict on an unidentified entry. A callback that throws keeps the entry: a
+ *  caller's bug must neither fail the cleanup nor hide an artist. */
+function mayDrop<T>(options: IdentitySameNameOptions<T> | undefined, artist: T): boolean {
+	try {
+		return options?.dropUnresolved?.(artist) === true;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -25,13 +35,14 @@ interface Looked {
  *   - an unidentified entry is removed only if `dropUnresolved` says so AND a sibling was
  *     identified, so an outage (nothing resolves) can never hide an artist;
  *   - the group keeps its positions in the list.
- * A lookup that rejects counts as unidentified. A list without a repeated name is returned
+ * A lookup that rejects or throws counts as unidentified, and a `dropUnresolved` that throws
+ * drops nothing. A list without a repeated name is returned
  * as the same array instance, without a single lookup.
  */
-export async function disambiguateSameNameWith<T extends SameNameCandidate>(
+export async function disambiguateIdentitySameNameWith<T extends IdentitySameNameCandidate>(
 	artists: readonly T[],
 	lookup: (appleArtistId: string) => Promise<WikidataExternalIdMatch | null>,
-	options?: SameNameOptions<T>,
+	options?: IdentitySameNameOptions<T>,
 ): Promise<T[]> {
 	const groups = new Map<string, number[]>();
 	artists.forEach((artist, index) => {
@@ -67,7 +78,7 @@ export async function disambiguateSameNameWith<T extends SameNameCandidate>(
 				}
 				seenItems.add(entry.match.qid);
 				identified.push(entry);
-			} else if (anyIdentified && options?.dropUnresolved?.(artists[entry.index] as T) === true) {
+			} else if (anyIdentified && mayDrop(options, artists[entry.index] as T)) {
 				dropped.add(entry.index);
 			} else {
 				unidentified.push(entry);

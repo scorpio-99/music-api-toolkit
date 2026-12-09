@@ -18,6 +18,58 @@ import {
 const SEARCH = `search:P2850=${APPLE_ID}`;
 
 describe('getArticleTitles', () => {
+	it('costs 1 to 4 requests cold, by what the item has, and none warm', async () => {
+		const withHome = { en: 'Example Artist', de: 'Example Artist (Band)' };
+		const cases: [
+			string,
+			Parameters<typeof createWorld>[0],
+			Parameters<typeof createWorld>[1],
+			number,
+		][] = [
+			['no item', { [SEARCH]: searchNone() }, {}, 1],
+			['an item without any sitelink', { [SEARCH]: searchHit(Q1, 0) }, {}, 1],
+			[
+				'articles in the languages only',
+				{ [SEARCH]: searchHit(Q1, 3), [`sitelinks:${Q1}`]: sitelinks(Q1, { en: 'Example Artist' }) },
+				{},
+				2,
+			],
+			[
+				'an article in a table edition outside the languages, P495 answers',
+				{
+					[SEARCH]: searchHit(Q1, 3),
+					[`sitelinks:${Q1}`]: sitelinks(Q1, withHome),
+					[`claims:${Q1}:P495`]: claimValues('P495', { id: 'Q183' }),
+				},
+				{},
+				3,
+			],
+			[
+				'the same, P495 empty',
+				{ [SEARCH]: searchHit(Q1, 3), [`sitelinks:${Q1}`]: sitelinks(Q1, withHome) },
+				{},
+				4,
+			],
+			[
+				'the same without a table',
+				{ [SEARCH]: searchHit(Q1, 3), [`sitelinks:${Q1}`]: sitelinks(Q1, withHome) },
+				{ bridge: { homeWikiByCountry: false } },
+				2,
+			],
+		];
+		for (const [name, routes, options, cost] of cases) {
+			const world = createWorld(routes, options);
+			await world.bridge.getArticleTitles(APPLE_ID);
+			expect(world.sent, name).toHaveLength(cost);
+			await world.bridge.getArticleTitles(APPLE_ID);
+			expect(world.sent, `${name}, warm`).toHaveLength(cost);
+		}
+		// A stored item id saves the search.
+		const known = createWorld({ [`sitelinks:${Q1}`]: sitelinks(Q1, withHome) });
+		await known.bridge.getArticleTitles(APPLE_ID, { knownQid: Q1 });
+		expect(known.sent).toEqual([`sitelinks:${Q1}`, `claims:${Q1}:P495`, `claims:${Q1}:P27`]);
+	});
+
 	it('costs the search plus one sitelinks read for an artist with articles in the languages only', async () => {
 		const world = createWorld({
 			[SEARCH]: searchHit(Q1, 3),

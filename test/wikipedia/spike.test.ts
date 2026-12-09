@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	createWikipediaClient,
-	measurePageviewSpike,
+	measureWikipediaPageviewSpike,
 	type WikipediaArticle,
 	type WikipediaPageviewSeries,
 } from '../../src/wikipedia/index';
@@ -18,9 +18,9 @@ function steps(recent: number, baseline: number, article = EN): WikipediaPagevie
 	return dailySeries(article, WINDOW, (_day, back) => (back < 7 ? recent : baseline));
 }
 
-describe('measurePageviewSpike', () => {
+describe('measureWikipediaPageviewSpike', () => {
 	it('a flat series is no spike', () => {
-		expect(measurePageviewSpike([steps(100, 100)])).toEqual({
+		expect(measureWikipediaPageviewSpike([steps(100, 100)])).toEqual({
 			recentDailyAverage: 100,
 			baselineDailyAverage: 100,
 			ratio: 1,
@@ -29,7 +29,7 @@ describe('measurePageviewSpike', () => {
 	});
 
 	it('three times the baseline in the last week is a spike', () => {
-		expect(measurePageviewSpike([steps(300, 100)])).toEqual({
+		expect(measureWikipediaPageviewSpike([steps(300, 100)])).toEqual({
 			recentDailyAverage: 300,
 			baselineDailyAverage: 100,
 			ratio: 3,
@@ -38,16 +38,16 @@ describe('measurePageviewSpike', () => {
 	});
 
 	it('exactly the minimum ratio counts', () => {
-		expect(measurePageviewSpike([steps(250, 100)])?.spiking).toBe(true);
-		expect(measurePageviewSpike([steps(249, 100)])?.spiking).toBe(false);
+		expect(measureWikipediaPageviewSpike([steps(250, 100)])?.spiking).toBe(true);
+		expect(measureWikipediaPageviewSpike([steps(249, 100)])?.spiking).toBe(false);
 	});
 
 	it('three times a baseline under the floor is no spike', () => {
-		expect(measurePageviewSpike([steps(30, 10)])).toMatchObject({ ratio: 3, spiking: false });
+		expect(measureWikipediaPageviewSpike([steps(30, 10)])).toMatchObject({ ratio: 3, spiking: false });
 	});
 
 	it('a zero baseline has no ratio and is no spike', () => {
-		expect(measurePageviewSpike([steps(500, 0)])).toEqual({
+		expect(measureWikipediaPageviewSpike([steps(500, 0)])).toEqual({
 			recentDailyAverage: 500,
 			baselineDailyAverage: 0,
 			ratio: null,
@@ -59,9 +59,9 @@ describe('measurePageviewSpike', () => {
 		// The first baseline day carries data, so the article is old enough; the count decides.
 		const sparse = (days: number) =>
 			dailySeries(EN, WINDOW, (_day, back) => (back === 59 || back < days - 1 ? 500 : undefined));
-		expect(measurePageviewSpike([sparse(29)])).toBeNull();
-		expect(measurePageviewSpike([sparse(30)])).not.toBeNull();
-		expect(measurePageviewSpike([])).toBeNull();
+		expect(measureWikipediaPageviewSpike([sparse(29)])).toBeNull();
+		expect(measureWikipediaPageviewSpike([sparse(30)])).not.toBeNull();
+		expect(measureWikipediaPageviewSpike([])).toBeNull();
 	});
 
 	it('divides by the length of the period, not by the days with data', () => {
@@ -69,7 +69,7 @@ describe('measurePageviewSpike', () => {
 		const gappy = dailySeries(EN, WINDOW, (_day, back) =>
 			back < 7 ? 265 : back < 36 || back === 59 ? 53 : undefined,
 		);
-		expect(measurePageviewSpike([gappy])).toMatchObject({
+		expect(measureWikipediaPageviewSpike([gappy])).toMatchObject({
 			recentDailyAverage: 265,
 			baselineDailyAverage: 30,
 		});
@@ -82,24 +82,27 @@ describe('measurePageviewSpike', () => {
 		const young = dailySeries(EN, WINDOW, (_day, back) =>
 			back >= 32 ? undefined : back < 7 ? 130 : 100,
 		);
-		expect(measurePageviewSpike([young])).toBeNull();
+		expect(measureWikipediaPageviewSpike([young])).toBeNull();
 		// Even a real rise is not judged on a part of the baseline.
 		const risen = dailySeries(EN, WINDOW, (_day, back) =>
 			back >= 32 ? undefined : back < 7 ? 500 : 100,
 		);
-		expect(measurePageviewSpike([risen])).toBeNull();
-		expect(measurePageviewSpike([risen], { minDaysWithData: 1 })).toBeNull();
+		expect(measureWikipediaPageviewSpike([risen])).toBeNull();
+		expect(measureWikipediaPageviewSpike([risen], { minDaysWithData: 1 })).toBeNull();
 	});
 
 	it('the baseline is whole from its first day on, and only from there', () => {
 		const from = (oldest: number) =>
 			dailySeries(EN, WINDOW, (_day, back) => (back > oldest ? undefined : back < 7 ? 300 : 100));
 		// One day short of the 53: the oldest date with data is the second baseline day.
-		expect(measurePageviewSpike([from(58)])).toBeNull();
-		expect(measurePageviewSpike([from(59)])).toMatchObject({ baselineDailyAverage: 100, ratio: 3 });
+		expect(measureWikipediaPageviewSpike([from(58)])).toBeNull();
+		expect(measureWikipediaPageviewSpike([from(59)])).toMatchObject({
+			baselineDailyAverage: 100,
+			ratio: 3,
+		});
 		// A shorter baseline asked for is whole with less history.
-		expect(measurePageviewSpike([from(36)], { baselineDays: 30 })).toMatchObject({ ratio: 3 });
-		expect(measurePageviewSpike([from(35)], { baselineDays: 30 })).toBeNull();
+		expect(measureWikipediaPageviewSpike([from(36)], { baselineDays: 30 })).toMatchObject({ ratio: 3 });
+		expect(measureWikipediaPageviewSpike([from(35)], { baselineDays: 30 })).toBeNull();
 	});
 
 	it('absent days inside the life of an article still count as zero', () => {
@@ -107,7 +110,7 @@ describe('measurePageviewSpike', () => {
 		const sparse = dailySeries(EN, WINDOW, (_day, back) =>
 			back < 7 ? 200 : back % 2 === 1 ? 100 : undefined,
 		);
-		const spike = measurePageviewSpike([sparse], { minDaysWithData: 30 });
+		const spike = measureWikipediaPageviewSpike([sparse], { minDaysWithData: 30 });
 		expect(spike?.baselineDailyAverage).toBeCloseTo((27 * 100) / 53, 6);
 		expect(spike?.spiking).toBe(true);
 	});
@@ -115,8 +118,8 @@ describe('measurePageviewSpike', () => {
 	it('one edition reaching back is proof enough for the sum', () => {
 		const old = steps(100, 100);
 		const young = dailySeries(DE, WINDOW, (_day, back) => (back < 20 ? 100 : undefined));
-		expect(measurePageviewSpike([young])).toBeNull();
-		expect(measurePageviewSpike([old, young])).toMatchObject({ recentDailyAverage: 200 });
+		expect(measureWikipediaPageviewSpike([young])).toBeNull();
+		expect(measureWikipediaPageviewSpike([old, young])).toMatchObject({ recentDailyAverage: 200 });
 	});
 
 	it('data in front of the baseline, in a longer window, proves the article existed', () => {
@@ -125,7 +128,7 @@ describe('measurePageviewSpike', () => {
 		const series = dailySeries(EN, longer, (day, back) =>
 			day === '20231225' ? 5 : back < 7 ? 300 : back < 20 ? 100 : undefined,
 		);
-		expect(measurePageviewSpike([series], { minDaysWithData: 20 })).toMatchObject({
+		expect(measureWikipediaPageviewSpike([series], { minDaysWithData: 20 })).toMatchObject({
 			recentDailyAverage: 300,
 			// 13 days of 100 over the 53-day period; the day in front of it is not summed.
 			baselineDailyAverage: 1300 / 53,
@@ -144,14 +147,14 @@ describe('measurePageviewSpike', () => {
 		for (let back = 0; back < 7; back++) slidRecent += fromEnd(english, back) + fromEnd(german, back);
 		expect(slidRecent / 7).toBe(1100);
 
-		const spike = measurePageviewSpike([english, german]);
+		const spike = measureWikipediaPageviewSpike([english, german]);
 		expect(spike?.recentDailyAverage).toBe(100);
 		expect(spike?.baselineDailyAverage).toBeCloseTo((53 * 100 + 7 * 1000) / 53, 6);
 		expect(spike?.spiking).toBe(false);
 	});
 
 	it('adds two editions on the same date', () => {
-		expect(measurePageviewSpike([steps(200, 100), steps(100, 20, DE)])).toMatchObject({
+		expect(measureWikipediaPageviewSpike([steps(200, 100), steps(100, 20, DE)])).toMatchObject({
 			recentDailyAverage: 300,
 			baselineDailyAverage: 120,
 			ratio: 2.5,
@@ -161,24 +164,29 @@ describe('measurePageviewSpike', () => {
 
 	it('every threshold is an option that flips the verdict', () => {
 		const series = [steps(300, 100)];
-		expect(measurePageviewSpike(series)?.spiking).toBe(true);
-		expect(measurePageviewSpike(series, { minRatio: 3.5 })?.spiking).toBe(false);
-		expect(measurePageviewSpike(series, { minRecentDailyAverage: 301 })?.spiking).toBe(false);
-		expect(measurePageviewSpike(series, { minDaysWithData: 61 })).toBeNull();
+		expect(measureWikipediaPageviewSpike(series)?.spiking).toBe(true);
+		expect(measureWikipediaPageviewSpike(series, { minRatio: 3.5 })?.spiking).toBe(false);
+		expect(measureWikipediaPageviewSpike(series, { minRecentDailyAverage: 301 })?.spiking).toBe(false);
+		expect(measureWikipediaPageviewSpike(series, { minDaysWithData: 61 })).toBeNull();
 
 		const quiet = [steps(30, 10)];
-		expect(measurePageviewSpike(quiet)?.spiking).toBe(false);
-		expect(measurePageviewSpike(quiet, { minRecentDailyAverage: 30 })?.spiking).toBe(true);
+		expect(measureWikipediaPageviewSpike(quiet)?.spiking).toBe(false);
+		expect(measureWikipediaPageviewSpike(quiet, { minRecentDailyAverage: 30 })?.spiking).toBe(true);
 
 		// One loud day at the very end: a week dilutes it, a one-day recent period does not.
 		const oneDay = [dailySeries(EN, WINDOW, (_day, back) => (back === 0 ? 700 : 100))];
-		expect(measurePageviewSpike(oneDay)).toMatchObject({ spiking: false });
-		expect(measurePageviewSpike(oneDay, { recentDays: 1 })).toMatchObject({ ratio: 7, spiking: true });
+		expect(measureWikipediaPageviewSpike(oneDay)).toMatchObject({ spiking: false });
+		expect(measureWikipediaPageviewSpike(oneDay, { recentDays: 1 })).toMatchObject({
+			ratio: 7,
+			spiking: true,
+		});
 
 		// A burst 20 days back is inside the default baseline and outside a 10-day one.
 		const earlier = [dailySeries(EN, WINDOW, (_day, back) => (back < 7 ? 300 : back >= 20 ? 1000 : 100))];
-		expect(measurePageviewSpike(earlier)?.spiking).toBe(false);
-		expect(measurePageviewSpike(earlier, { baselineDays: 10, minDaysWithData: 10 })).toMatchObject({
+		expect(measureWikipediaPageviewSpike(earlier)?.spiking).toBe(false);
+		expect(
+			measureWikipediaPageviewSpike(earlier, { baselineDays: 10, minDaysWithData: 10 }),
+		).toMatchObject({
 			baselineDailyAverage: 100,
 			spiking: true,
 		});
@@ -189,18 +197,20 @@ describe('measurePageviewSpike', () => {
 		const short = dailySeries(EN, { start: '20240201', end: '20240229' }, (_day, back) =>
 			back < 7 ? 300 : 100,
 		);
-		expect(measurePageviewSpike([short], { minDaysWithData: 20 })).toBeNull();
+		expect(measureWikipediaPageviewSpike([short], { minDaysWithData: 20 })).toBeNull();
 		// The same days are a whole window for periods that fit into them.
-		expect(measurePageviewSpike([short], { baselineDays: 22, minDaysWithData: 20 })).toMatchObject({
+		expect(
+			measureWikipediaPageviewSpike([short], { baselineDays: 22, minDaysWithData: 20 }),
+		).toMatchObject({
 			baselineDailyAverage: 100,
 			ratio: 3,
 		});
-		expect(measurePageviewSpike([short], { baselineDays: 23, minDaysWithData: 20 })).toBeNull();
+		expect(measureWikipediaPageviewSpike([short], { baselineDays: 23, minDaysWithData: 20 })).toBeNull();
 		// A point dated in front of the window does not stand in for the days it lacks.
 		const stray = { ...short, points: [{ date: '20240101', views: 100 }, ...short.points] };
-		expect(measurePageviewSpike([stray], { minDaysWithData: 20 })).toBeNull();
+		expect(measureWikipediaPageviewSpike([stray], { minDaysWithData: 20 })).toBeNull();
 		const tiny = dailySeries(EN, { start: '20240223', end: '20240229' }, () => 300);
-		expect(measurePageviewSpike([tiny], { minDaysWithData: 1 })).toBeNull();
+		expect(measureWikipediaPageviewSpike([tiny], { minDaysWithData: 1 })).toBeNull();
 	});
 
 	it('throws TypeError for a series that is not daily or covers another window', () => {
@@ -208,26 +218,34 @@ describe('measurePageviewSpike', () => {
 			...steps(1, 1),
 			window: { ...WINDOW, granularity: 'monthly' },
 		};
-		expect(() => measurePageviewSpike([monthly])).toThrow(TypeError);
+		expect(() => measureWikipediaPageviewSpike([monthly])).toThrow(TypeError);
 		const other = dailySeries(DE, { start: '20240102', end: '20240301' }, () => 1);
-		expect(() => measurePageviewSpike([steps(1, 1), other])).toThrow(TypeError);
+		expect(() => measureWikipediaPageviewSpike([steps(1, 1), other])).toThrow(TypeError);
 	});
 
 	it('throws RangeError for a period that is not a whole number of days', () => {
-		expect(() => measurePageviewSpike([steps(1, 1)], { recentDays: 0 })).toThrow(RangeError);
-		expect(() => measurePageviewSpike([steps(1, 1)], { baselineDays: 2.5 })).toThrow(RangeError);
+		expect(() => measureWikipediaPageviewSpike([steps(1, 1)], { recentDays: 0 })).toThrow(RangeError);
+		expect(() => measureWikipediaPageviewSpike([steps(1, 1)], { baselineDays: 2.5 })).toThrow(RangeError);
 	});
 });
 
 describe('getPageviewSpike', () => {
 	const NOW = at('2024-03-02T12:00:00Z');
-	const days = daysBetween(WINDOW.start, WINDOW.end);
-	const answer = (recent: number, baseline: number) =>
+	/** What the client reads: the 60 days of both periods and the 7 days in front of them. */
+	const READ = { start: '20231225', end: WINDOW.end };
+	const days = daysBetween(READ.start, READ.end);
+	/** An answer over the read window; a day mapped to `undefined` is left out, as the API
+	 *  leaves out a day without views. */
+	const answerOf = (viewsOn: (back: number) => number | undefined) =>
 		pageviewAnswer(
-			days.map((day, index) => [day, days.length - 1 - index < 7 ? recent : baseline] as const),
+			days.flatMap((day, index) => {
+				const views = viewsOn(days.length - 1 - index);
+				return views === undefined ? [] : [[day, views] as const];
+			}),
 		);
+	const answer = (recent: number, baseline: number) => answerOf((back) => (back < 7 ? recent : baseline));
 
-	it('reads a daily window of both periods for each article, one after the other', async () => {
+	it('reads a daily window of both periods and the days in front, for each article in turn', async () => {
 		const gates: Deferred<unknown>[] = [];
 		const wikimedia = fakeWikimedia({
 			json: () => {
@@ -255,11 +273,11 @@ describe('getPageviewSpike', () => {
 		const base = 'https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article';
 		expect(wikimedia.json).toEqual([
 			{
-				url: `${base}/en.wikipedia/all-access/user/The_Example_Band/daily/20240101/20240229`,
+				url: `${base}/en.wikipedia/all-access/user/The_Example_Band/daily/20231225/20240229`,
 				options: { priority: 'high' },
 			},
 			{
-				url: `${base}/de.wikipedia/all-access/user/Beispielband/daily/20240101/20240229`,
+				url: `${base}/de.wikipedia/all-access/user/Beispielband/daily/20231225/20240229`,
 				options: { priority: 'high' },
 			},
 		]);
@@ -275,8 +293,68 @@ describe('getPageviewSpike', () => {
 			minDaysWithData: 5,
 			minRatio: 1.2,
 		});
-		expect(wikimedia.json[0]?.url.endsWith('/daily/20240217/20240229')).toBe(true);
+		// 3 recent days, 10 baseline days and the 7 in front of them.
+		expect(wikimedia.json[0]?.url.endsWith('/daily/20240210/20240229')).toBe(true);
 		expect(spike).toMatchObject({ recentDailyAverage: 300, spiking: true });
+	});
+
+	it('judges an article whose first baseline day had no views, like any other day without', async () => {
+		// A quiet article that goes viral: 2 views a day, 400 in the last week, and one day the
+		// API leaves out. Wherever that day falls, the verdict is the same.
+		const verdicts: unknown[] = [];
+		for (const absent of [59, 58, 30]) {
+			const wikimedia = fakeWikimedia({
+				json: () => answerOf((back) => (back === absent ? undefined : back < 7 ? 400 : 2)),
+			});
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+			verdicts.push(await wikipedia.getPageviewSpike([EN]));
+		}
+		expect(verdicts[0]).toMatchObject({
+			recentDailyAverage: 400,
+			baselineDailyAverage: (52 * 2) / 53,
+			spiking: true,
+		});
+		expect(verdicts[1]).toEqual(verdicts[0]);
+		expect(verdicts[2]).toEqual(verdicts[0]);
+	});
+
+	it('gives no judgement for a young article, whose series begins inside the baseline', async () => {
+		// 32 days old, 130 views a day in the last week against 100 before: a ratio of 1.3
+		// that the 28 absent days, counted as zeros, would turn into 2.76.
+		for (const recent of [130, 500]) {
+			const wikimedia = fakeWikimedia({
+				json: () => answerOf((back) => (back >= 32 ? undefined : back < 7 ? recent : 100)),
+			});
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+			expect(await wikipedia.getPageviewSpike([EN])).toBeNull();
+			expect(await wikipedia.getPageviewSpike([EN], { minDaysWithData: 1 })).toBeNull();
+		}
+	});
+
+	it('takes only a leading run past the days in front as "the article did not exist"', async () => {
+		const from = (oldest: number) => {
+			const wikimedia = fakeWikimedia({
+				json: () => answerOf((back) => (back > oldest ? undefined : back < 7 ? 300 : 100)),
+			});
+			return createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW }).getPageviewSpike([
+				EN,
+			]);
+		};
+		// Data from the oldest day in front of the baseline, or from the baseline's first day.
+		expect(await from(66)).toMatchObject({ baselineDailyAverage: 100, ratio: 3 });
+		expect(await from(59)).toMatchObject({ baselineDailyAverage: 100, ratio: 3 });
+		// All 7 days in front AND the baseline's first day absent: created inside the baseline.
+		expect(await from(58)).toBeNull();
+		// One day with views among the days in front is the proof; the 7 absent days after it
+		// are days without views inside the article's life.
+		const wikimedia = fakeWikimedia({
+			json: () => answerOf((back) => (back === 66 ? 1 : back > 58 ? undefined : back < 7 ? 300 : 100)),
+		});
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		expect(await wikipedia.getPageviewSpike([EN])).toMatchObject({
+			baselineDailyAverage: (52 * 100) / 53,
+			spiking: true,
+		});
 	});
 
 	it('is null for no articles, without a request, and for an article without data', async () => {

@@ -1,10 +1,13 @@
 /**
  * The Wikipedia edition of a country, keyed by the country's Wikidata item (the value of
- * P495 / P27) so a relabel cannot break it. Complete in itself: it lists the countries of
- * every edition it names, whatever `languages` a bridge is configured with. Countries with
- * several official languages and no one obvious edition are left out on purpose.
+ * P495 / P27) so a relabel cannot break it. A STARTING SELECTION, not a list of all countries
+ * or of all countries of an edition: an artist from a country that is missing here simply gets
+ * no home edition. It does not depend on the `languages` a bridge is configured with.
+ * Countries with several official languages and no one obvious edition are left out on
+ * purpose. Replace or extend it with `IdentityBridgeConfig.homeWikiByCountry`, or switch it
+ * off with `false`.
  */
-export const DEFAULT_HOME_WIKI_BY_COUNTRY: Readonly<Record<string, string>> = Object.freeze({
+export const DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY: Readonly<Record<string, string>> = Object.freeze({
 	Q17: 'ja', // Japan
 	Q884: 'ko', // South Korea
 	Q29: 'es', // Spain

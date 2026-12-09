@@ -1,11 +1,10 @@
-import { ConfigError, resolveCache, silentLogger } from '../core/index';
-import { isQid } from '../wikidata/index';
-import { DEFAULT_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
-import { editionSubdomain, languageOfEdition } from './editions';
+import { ConfigError, resolveCache, safeLogger } from '../core/index';
+import { isWikidataQid, wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../wikidata/index';
+import { DEFAULT_IDENTITY_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
 import { getArticleTitles } from './articles';
 import { APPLE_ARTIST_ID_PROPERTY, readOptionsOf, type IdentityContext } from './context';
-import { disambiguateSameNameWith } from './disambiguation';
-import { DEFAULT_HOME_WIKI_BY_COUNTRY } from './home-wiki';
+import { disambiguateIdentitySameNameWith } from './disambiguation';
+import { DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY } from './home-wiki';
 import { configTag, storefrontTag } from './keys';
 import { resolveArtistLinks, resolveEntityLinks } from './resolve';
 import type { IdentityBridge, IdentityBridgeConfig } from './types';
@@ -19,7 +18,7 @@ const EDITION_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const STOREFRONT_PATTERN = /^[a-z]{2}$/;
 
 function configError(message: string): ConfigError {
-	return new ConfigError(message, { provider: 'identity' });
+	return new ConfigError(`identity: ${message}`, { provider: 'identity' });
 }
 
 function isEdition(value: unknown): value is string {
@@ -35,31 +34,31 @@ function resolveLanguages(languages: readonly string[] | undefined): readonly st
 	}
 	// By subdomain: a title is keyed by it and a URL is built from it, whatever older or
 	// language-code name the caller wrote.
-	return [...new Set((languages as readonly string[]).map(editionSubdomain))];
+	return [...new Set((languages as readonly string[]).map(wikipediaEditionSubdomain))];
 }
 
 function resolveHomeWikis(
 	table: Readonly<Record<string, string>> | false | undefined,
 ): Readonly<Record<string, string>> {
 	if (table === false) return {};
-	if (table === undefined) return DEFAULT_HOME_WIKI_BY_COUNTRY;
+	if (table === undefined) return DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY;
 	if (typeof table !== 'object' || table === null) {
 		throw configError('`homeWikiByCountry` must be a table of country item → edition, or `false`.');
 	}
 	const copy: Record<string, string> = {};
 	for (const [country, edition] of Object.entries(table)) {
-		if (!isQid(country) || !isEdition(edition)) {
+		if (!isWikidataQid(country) || !isEdition(edition)) {
 			throw configError(
 				`\`homeWikiByCountry\` maps a country item id to an edition code; got ${country} → ${String(edition)}.`,
 			);
 		}
-		copy[country] = editionSubdomain(edition);
+		copy[country] = wikipediaEditionSubdomain(edition);
 	}
 	return copy;
 }
 
 function resolveStorefronts(storefronts: readonly string[] | undefined): readonly string[] {
-	if (storefronts === undefined) return DEFAULT_APPLE_STOREFRONTS;
+	if (storefronts === undefined) return DEFAULT_IDENTITY_APPLE_STOREFRONTS;
 	const valid =
 		Array.isArray(storefronts) &&
 		storefronts.length > 0 &&
@@ -107,9 +106,9 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		wikidata,
 		musicbrainz: config.musicbrainz,
 		cache: resolveCache(config.cache),
-		logger: config.logger ?? silentLogger,
+		logger: safeLogger(config.logger),
 		languages,
-		labelLanguages: [...new Set(languages.map(languageOfEdition))],
+		labelLanguages: [...new Set(languages.map(wikipediaEditionLanguage))],
 		homeWikiByCountry,
 		sitelinkLanguages: [...new Set([...languages, ...Object.values(homeWikiByCountry)])],
 		appleStorefronts,
@@ -131,14 +130,15 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 				assertAppleArtistId(appleArtistId),
 				readOptionsOf(options),
 			),
-		// Bulk reads at the default priority, Wikidata only: one cached search per entry.
+		// Wikidata only: one cached search per entry, with the call's priority and refresh.
 		disambiguateSameName: (artists, options) =>
-			disambiguateSameNameWith(
+			disambiguateIdentitySameNameWith(
 				artists,
 				async (appleArtistId) =>
 					wikidata.findEntityByExternalId(
 						APPLE_ARTIST_ID_PROPERTY,
 						assertAppleArtistId(appleArtistId),
+						readOptionsOf(options),
 					),
 				options,
 			),

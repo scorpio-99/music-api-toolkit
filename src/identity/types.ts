@@ -12,15 +12,17 @@ export interface IdentityBridgeConfig {
 	/** Default: an in-memory cache of this bridge's own. `false`: nothing is stored, only
 	 *  concurrent identical resolves are still joined. */
 	cache?: Cache | false;
-	/** Default: silent. */
+	/** Default: silent. A logger that throws or rejects never fails a lookup. */
 	logger?: Logger;
 	/**
 	 * Wikipedia editions (subdomains: `en`, `pt`, `zh-min-nan`) whose article titles a result
 	 * carries, in preference order; also the label language order (origin country) and, first
-	 * entry, the language of the name search. Default `['en']`.
+	 * entry, the language of the name search. Default `['en']`. A non-empty array of edition
+	 * codes (`ConfigError` otherwise); a repeated edition counts once.
 	 *
 	 * Results are keyed by the edition's real subdomain, so `titles[key]` always builds a valid
-	 * URL: `be-x-old` is read as `be-tarask` and `nb` as `no`. Labels and the name search are
+	 * URL: `be-x-old` is read as `be-tarask` and `nb` as `no`, by the one edition table the
+	 * wikidata and wikipedia clients read too, so the same list configures all three. Labels and the name search are
 	 * asked in the edition's language code where the two differ (`zh-classical` → `lzh`,
 	 * `zh-min-nan` → `nan`, `zh-yue` → `yue`, `bat-smg` → `sgs`, `fiu-vro` → `vro`,
 	 * `roa-rup` → `rup`, `no` → `nb`, `simple` → `en`); all but the last two pairs are
@@ -30,14 +32,22 @@ export interface IdentityBridgeConfig {
 	/**
 	 * Country item (the P495 / P27 value) → the Wikipedia edition of that country. When the
 	 * artist's country is listed and the artist has an article there, `titles` carries it too
-	 * and `homeLanguage` names it. Default `DEFAULT_HOME_WIKI_BY_COUNTRY`; pass your own table
-	 * (spread the default to extend it) or `false` for none.
+	 * and `homeLanguage` names it. Default `DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY`, a starting
+	 * selection of countries, not a complete list; pass your own table (spread the default to
+	 * extend it) or `false` for none. Keys are item ids, values edition codes (`ConfigError`
+	 * otherwise). Every edition named here is asked for in the sitelinks read, and an article
+	 * in one of them outside `languages` costs the origin read on the titles-only path.
 	 */
 	homeWikiByCountry?: Readonly<Record<string, string>> | false;
 	/** Apple Music storefronts whose artist-URL form is asked of MusicBrainz, which stores the
-	 *  URL in the form of the artist's home storefront. Default `DEFAULT_APPLE_STOREFRONTS`. */
+	 *  URL in the form of the storefront it was entered under. Default
+	 *  `DEFAULT_IDENTITY_APPLE_STOREFRONTS`, a starting selection, not every storefront; pass
+	 *  your own list (spread the default to extend it). A non-empty array of two-letter
+	 *  lower-case codes (`ConfigError` otherwise); each adds one URL to the one batched lookup,
+	 *  and the list is part of the MusicBrainz cache keys. */
 	appleStorefronts?: readonly string[];
-	/** Lifetimes of the bridge's own entries; every field is optional. */
+	/** Lifetimes of the bridge's own entries; every field is optional and falls back to its
+	 *  default. */
 	ttl?: Partial<IdentityTtlConfig>;
 }
 
@@ -45,7 +55,7 @@ export interface IdentityTtlConfig {
 	/**
 	 * Identifier results, hits and definitive misses alike, and the MusicBrainz lookups behind
 	 * them. Default 7 days. One lifetime for both, so a real miss is not pinned longer than a
-	 * hit.
+	 * hit. A positive number.
 	 *
 	 * It governs the bridge's entries only. The Apple id search underneath is cached by the
 	 * Wikidata client for ITS `ttl.readsMs` (default 7 days), a "no item" answer included: to
@@ -54,7 +64,7 @@ export interface IdentityTtlConfig {
 	linksMs: number;
 	/** Name-match verdicts (a match, or "no acceptable entity"), each stored for the name it
 	 *  was reached with. Default 24 hours: a guess the identifier routes must get the chance
-	 *  to replace. */
+	 *  to replace. A positive number. */
 	nameMatchMs: number;
 	/**
 	 * How old a stored complete result may be to answer a failed lookup as `stale`, measured
@@ -62,7 +72,7 @@ export interface IdentityTtlConfig {
 	 * rarely, so a month-old copy is still a far better answer than none, and 30 days is also
 	 * what the in-memory cache keeps (`maxStaleMs`), so the default changes nothing there and
 	 * bounds a persistent cache that keeps entries for good. Beyond it the lookup is `failed`
-	 * (or `partial`). 0: a failure is never answered from a stored copy.
+	 * (or `partial`). A non-negative number; 0: a failure is never answered from a stored copy.
 	 */
 	maxStaleMs: number;
 }
@@ -70,7 +80,7 @@ export interface IdentityTtlConfig {
 /** How the item was reached. `name` is the opt-in guess; everything else is an identifier. */
 export type IdentityMatchedBy = 'apple-id' | 'musicbrainz' | 'known-qid' | 'name';
 
-export interface ArtistLinks {
+export interface IdentityArtistLinks {
 	wikidataQid: string | null;
 	/** MusicBrainz artist id: the item's P434 first, the MusicBrainz lookup second. ALWAYS
 	 *  `null` when `matchedBy` is `name`. */
@@ -90,11 +100,11 @@ export interface ArtistLinks {
 	matchedBy: IdentityMatchedBy | null;
 }
 
-export interface ArtistLinksResult {
+export interface IdentityArtistLinksResult {
 	/** `found` (an item) and `none` (definitively no item) are answers. `failed`: no route
 	 *  answered; the nulls in `links` are no statement about the artist and nothing was cached. */
 	status: 'found' | 'none' | 'failed';
-	links: ArtistLinks;
+	links: IdentityArtistLinks;
 	/** The titles are in, an optional read (MBID, active-since, origin) failed: only those
 	 *  nulls are no statement. Never cached; the next call repeats the failed reads only. */
 	partial: boolean;
@@ -157,7 +167,7 @@ export interface IdentityResolveOptions extends IdentityReadOptions {
 	artistName?: string | (() => Promise<string | null | undefined>);
 }
 
-export interface ArtistArticleTitles {
+export interface IdentityArticleTitles {
 	qid: string;
 	titles: Record<string, string>;
 	/** Set only when the home edition is NOT one of `languages`: the origin is read only for an
@@ -165,14 +175,15 @@ export interface ArtistArticleTitles {
 	homeLanguage: string | null;
 }
 
-export interface SameNameCandidate {
+export interface IdentitySameNameCandidate {
 	name: string;
 	appleArtistId?: string | number | null;
 }
 
-export interface SameNameOptions<T> {
+export interface IdentitySameNameOptions<T> {
 	/** May an entry that no identifier reaches be removed once a same-name sibling WAS
-	 *  identified? Default: never. (Typical: `(item) => !item.artworkUrl`.) */
+	 *  identified? Default: never. (Typical: `(item) => !item.artworkUrl`.) A callback that
+	 *  throws removes nothing. */
 	dropUnresolved?: (item: T) => boolean;
 }
 
@@ -186,18 +197,27 @@ export interface IdentityBridge {
 	resolveArtistLinks(
 		appleArtistId: string | number,
 		options?: IdentityResolveOptions,
-	): Promise<ArtistLinksResult>;
+	): Promise<IdentityArtistLinksResult>;
 
 	/** The same shape for an item id you already hold (no search). `matchedBy` is `known-qid`.
 	 *  An item that does not exist answers `none`. Rejects with `TypeError` for anything that
 	 *  is not an item id. */
-	resolveEntityLinks(qid: string, options?: IdentityReadOptions): Promise<ArtistLinksResult>;
+	resolveEntityLinks(qid: string, options?: IdentityReadOptions): Promise<IdentityArtistLinksResult>;
 
 	/**
-	 * The cheap path for lists: the article titles only. Two requests cold for most artists
-	 * (search, sitelinks), a third and fourth (origin, citizenship) only when the item has an
-	 * article outside `languages`; none warm; never MusicBrainz. `null` = no item, or an item
-	 * without an article in the configured editions. Rejects on a failure (never cached).
+	 * The cheap path for lists: the article titles only. Never MusicBrainz. `null` = no item,
+	 * or an item without an article in the configured editions. Rejects on a failure (never
+	 * cached).
+	 *
+	 * Requests: none warm, 1 to 4 cold.
+	 * - 1: the search finds no item, or an item without any sitelink.
+	 * - 2 (search, sitelinks): every article the sitelinks read returns is in `languages`.
+	 * - 3 (P495) or 4 (P495 empty, then P27): the item has an article in an edition of
+	 *   `homeWikiByCountry` that is not one of `languages`. With the default table and
+	 *   `languages: ['en']` that is every artist with an article in another edition of the
+	 *   table; `homeWikiByCountry: false` pins the cost to 2.
+	 * `knownQid` saves the search: 1 to 3. Not counted: up to two repeats of the search when
+	 * the search backend answers "busy", and whatever the Wikimedia client retries itself.
 	 *
 	 * Caches read: the Wikidata client's entries for the Apple id search, the sitelinks and
 	 * the origin claims, each within its lifetime (an expired one never answers a failure);
@@ -209,7 +229,7 @@ export interface IdentityBridge {
 	getArticleTitles(
 		appleArtistId: string | number,
 		options?: IdentityReadOptions & { knownQid?: string | null },
-	): Promise<ArtistArticleTitles | null>;
+	): Promise<IdentityArticleTitles | null>;
 
 	/** The item that carries this Apple id and its sitelink count. Wikidata only, one cached
 	 *  search. Rejects on a failure. */
@@ -222,9 +242,13 @@ export interface IdentityBridge {
 	 * Same-name cleanup for a search result list. Returns the input array itself when no two
 	 * entries share a name (no request). Never rejects for a provider failure: an entry whose
 	 * lookup failed counts as unidentified and is never dropped because of it alone.
+	 *
+	 * One cached Apple id search per entry of a colliding group, Wikidata only. `priority`
+	 * and `refresh` apply to those searches; with `refresh` a search that fails leaves its
+	 * entry unidentified, like any failed lookup here.
 	 */
-	disambiguateSameName<T extends SameNameCandidate>(
+	disambiguateSameName<T extends IdentitySameNameCandidate>(
 		artists: readonly T[],
-		options?: SameNameOptions<T>,
+		options?: IdentitySameNameOptions<T> & IdentityReadOptions,
 	): Promise<T[]>;
 }

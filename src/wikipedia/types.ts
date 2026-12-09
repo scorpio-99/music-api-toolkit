@@ -4,7 +4,9 @@ import type { WikimediaClient } from '../wikimedia/index';
 /** One article in one language edition. */
 export interface WikipediaArticle {
 	/** The edition's subdomain, e.g. "en", "de", "ja", "zh-min-nan" (NOT a Wikidata site id
-	 *  such as "zh_min_nanwiki"). Validated: it becomes part of a host name. */
+	 *  such as "zh_min_nanwiki"). Validated: it becomes part of a host name. The two codes
+	 *  that name an edition served under another subdomain are read as that subdomain,
+	 *  `be-x-old` as `be-tarask` and `nb` as `no`, and every result carries the subdomain. */
 	lang: string;
 	/** The article title as the edition stores it (spaces or underscores both accepted). Take
 	 *  it from a Wikidata sitelink: pageviews neither resolve redirects nor fold case, so a
@@ -24,7 +26,7 @@ export interface WikipediaLicenseInfo {
 export type WikipediaRequestPriority = 'high' | 'normal' | 'low';
 
 /** Per-call options every method accepts. */
-export interface WikipediaRequestOptions {
+export interface WikipediaReadOptions {
 	/** Passed to the Wikimedia gate. Default "normal". */
 	priority?: WikipediaRequestPriority;
 	/** Go to the network instead of answering from the cache; the result is written. If the
@@ -37,10 +39,14 @@ export interface WikipediaRequestOptions {
 
 export type WikipediaBiographyRequest =
 	| {
-			/** Titles by language code, e.g. { en: "Example Band", de: "Example Band (Band)" }. */
+			/** Titles by language code, e.g. { en: "Example Band", de: "Example Band (Band)" }.
+			 *  Keys are edition subdomains, the keys Wikidata sitelinks are returned under; a
+			 *  key `nb` or `be-x-old` is read as its subdomain (`no`, `be-tarask`), and the
+			 *  subdomain's own entry wins when both are present. */
 			titles: Readonly<Record<string, string>>;
 			/** Preference order for this call. Default: the client's `languages`. Languages
-			 *  without an entry in `titles` are skipped; entries not in the list are never read. */
+			 *  without an entry in `titles` are skipped; entries not in the list are never read.
+			 *  `nb` and `be-x-old` name the editions `no` and `be-tarask`. */
 			languages?: readonly string[];
 	  }
 	/** Exactly one article, no fallback. */
@@ -65,24 +71,32 @@ export interface WikipediaBiographyCleanupRules {
 export interface WikipediaBiographyOptions {
 	/** Characters requested from the extract API (`exchars`). Default 1200, the maximum per
 	 *  MediaWiki documentation. A larger value is sent as given; what the API does with it is
-	 *  not verified. */
+	 *  not verified. A whole number of at least 1. */
 	maxChars?: number;
 	/** Only the lead section (`exintro`). Default false: on some editions the lead is a
 	 *  one-sentence stub while the body holds the biography. */
 	introOnly?: boolean;
-	/** A cleaned text shorter than this is no biography (stub, shell page). Default 40. An
-	 *  empty text is none whatever the value, 0 included. */
+	/** A cleaned text shorter than this is no biography (stub, shell page). Default 40, below
+	 *  the length of one informative sentence. A non-negative number; an empty text is none
+	 *  whatever the value, 0 included. */
 	minLength?: number;
 	/** A cleaned text at least this long ends the language walk. Shorter ones are kept as
-	 *  candidates and the walk continues; the longest candidate wins. Default 120. */
+	 *  candidates and the walk continues; the longest candidate wins. Default 120, about
+	 *  two sentences. A non-negative number. */
 	preferredLength?: number;
 	/** When the text does not end on a sentence terminator it is cut back to the last one,
-	 *  unless that would leave fewer than this many characters. Default 122. */
+	 *  unless that would leave fewer than this many characters. Default 122, so a text
+	 *  never falls below `preferredLength` by the cut. A non-negative number. */
 	minLengthAfterSentenceTrim?: number;
-	/** Characters that end a sentence. Default [".", "!", "?", "。", "！", "？", "।", "۔"]. */
+	/** Characters that end a sentence. Default [".", "!", "?", "。", "！", "？", "।", "۔"]:
+	 *  a starting selection for Latin, CJK, Devanagari and Arabic-script editions, not a full
+	 *  list. Non-empty strings. */
 	sentenceTerminators?: readonly string[];
-	/** Language-specific clean-up, keyed by language code; "*" applies to every language and
-	 *  is merged with the language's own entry. Default: none (the neutral pipeline only). */
+	/** Language-specific clean-up, keyed by language code (edition subdomain; `nb` and
+	 *  `be-x-old` are read as `no` and `be-tarask`); "*" applies to every language and is
+	 *  merged with the language's own entry. Default: none (the neutral pipeline only). A
+	 *  `transform` that throws leaves the text as the built-in steps made it and is reported to
+	 *  the logger; it never fails a read. */
 	cleanup?: Readonly<Record<string, WikipediaBiographyCleanupRules>>;
 }
 
@@ -114,13 +128,14 @@ export interface WikipediaBiography {
 // --- Pageviews ---------------------------------------------------------------------------
 
 export type WikipediaPageviewWindow =
-	/** From `PAGEVIEWS_FIRST_DAY` to the end of the last FULL month. Monthly. The default. */
+	/** From `WIKIPEDIA_PAGEVIEWS_FIRST_DAY` to the end of the last FULL month. Monthly. The default. */
 	| { kind: 'all-time' }
 	/** The last `count` full months. Monthly. */
 	| { kind: 'months'; count: number }
 	/** The last `count` published days. Daily. */
 	| { kind: 'days'; count: number }
-	/** Explicit, inclusive, "YYYYMMDD" UTC. Used as given (clamped to `PAGEVIEWS_FIRST_DAY`).
+	/** Explicit, inclusive, "YYYYMMDD" UTC. Used as given (clamped to
+	 *  `WIKIPEDIA_PAGEVIEWS_FIRST_DAY`).
 	 *  For monthly granularity pass first-of-month / end-of-month: the API drops partial
 	 *  months. */
 	| { kind: 'range'; start: string; end: string; granularity: 'daily' | 'monthly' };
@@ -135,13 +150,16 @@ export interface WikipediaPageviewDefaults {
 	access?: WikipediaPageviewAccess;
 	/** Default "user" (human readers; excludes spiders and detected automation). */
 	agent?: WikipediaPageviewAgent;
-	/** Days into a month before the previous month counts as published. Default 3. */
+	/** Days into a month before the previous month counts as published. Default 3: the
+	 *  monthly aggregate appears a day or two after the month closes, and a series read before
+	 *  that is one month short. A non-negative number. */
 	monthPublishLagDays?: number;
-	/** Days before today that the newest daily figure is assumed published. Default 2. */
+	/** Days before today that the newest daily figure is assumed published. Default 2, for
+	 *  the same reason. A non-negative number. */
 	dayPublishLagDays?: number;
 }
 
-export interface WikipediaPageviewOptions extends WikipediaPageviewDefaults, WikipediaRequestOptions {}
+export interface WikipediaPageviewOptions extends WikipediaPageviewDefaults, WikipediaReadOptions {}
 
 export interface WikipediaResolvedPageviewWindow {
 	/** "YYYYMMDD", inclusive, UTC. */
@@ -181,7 +199,9 @@ export interface WikipediaPageviewSpikeOptions {
 	recentDays?: number;
 	/** Length of the baseline period before it, in days. Default 53. The whole period must be
 	 *  there to be compared with: a window that holds fewer days, or data that only starts
-	 *  after the period's first day (a young article), gives no judgement (null). */
+	 *  after the period's first day (a young article), gives no judgement (null). A day
+	 *  without views inside the article's life is a zero, not missing history: only the run of
+	 *  absent days at the START of the window counts as "before the article existed". */
 	baselineDays?: number;
 	/** recent daily average / baseline daily average needed for `spiking`. Default 2.5. */
 	minRatio?: number;
@@ -197,7 +217,7 @@ export interface WikipediaPageviewSpikeOptions {
 export interface WikipediaPageviewSpikeReadOptions
 	extends
 		WikipediaPageviewSpikeOptions,
-		WikipediaRequestOptions,
+		WikipediaReadOptions,
 		Pick<WikipediaPageviewDefaults, 'access' | 'agent'> {}
 
 export interface WikipediaPageviewSpike {
@@ -211,15 +231,20 @@ export interface WikipediaPageviewSpike {
 
 // --- Client ------------------------------------------------------------------------------
 
-/** Cache lifetimes in ms. */
+/** Cache lifetimes in ms. Every field must be a positive number (`ConfigError` otherwise).
+ *  No field lets an older copy answer a failed read: a failure always rejects. */
 export interface WikipediaTtlConfig {
-	/** Raw extract per article, hits. Default 7 days. */
+	/** Raw extract per article, hits. Default 7 days: article leads change slowly, and the
+	 *  clean-up runs on every read, so new rules need no new fetch. */
 	biographyMs: number;
-	/** Missing page / disambiguation page / empty extract. Default: same as `biographyMs`. */
+	/** Missing page / disambiguation page / empty extract. Default: same as `biographyMs`;
+	 *  lower it to see a newly written article sooner. */
 	biographyMissMs: number;
-	/** Monthly pageview series. Default 7 days. */
+	/** Monthly pageview series. Default 7 days: a closed month does not change, and the key
+	 *  carries the window, so a new month is a new entry. */
 	pageviewsMonthlyMs: number;
-	/** Daily pageview series. Default 1 day. */
+	/** Daily pageview series. Default 1 day: daily figures are revised for a short time after
+	 *  they appear. */
 	pageviewsDailyMs: number;
 }
 
@@ -230,16 +255,27 @@ export interface WikipediaClientConfig {
 	/** Default: a memory cache of this client's own. `false`: nothing is stored, concurrent
 	 *  identical reads still share one request. */
 	cache?: Cache | false;
-	/** Default: silent. */
+	/** Default: silent. A logger that throws or rejects never fails a read. */
 	logger?: Logger;
-	/** Default language preference for `getBiography({ titles })`. Default: ["en"]. */
+	/** Language preference for `getBiography({ titles })`, as edition subdomains, in order.
+	 *  Default: ["en"]. A non-empty array of edition codes (`ConfigError` otherwise); `nb` and
+	 *  `be-x-old` are read as `no` and `be-tarask`, and a repeated edition counts once. */
 	languages?: readonly string[];
+	/** How an extract is requested and cleaned; every field is optional and has its default
+	 *  on `WikipediaBiographyOptions`. Default: 1200 characters of the whole article, the
+	 *  neutral clean-up only. Fixed per client: `maxChars` and `introOnly` are part of the
+	 *  cache key, the other fields apply on every read. */
 	biography?: WikipediaBiographyOptions;
+	/** The window and the traffic a pageview read counts unless the call says otherwise; every
+	 *  field is optional and has its default on `WikipediaPageviewDefaults`. Default: all-time
+	 *  monthly views by human readers on every platform. A malformed window or an unknown
+	 *  `access` / `agent` is a `ConfigError` here instead of failing every later call. */
 	pageviews?: WikipediaPageviewDefaults;
-	/** Overrides of the cache lifetimes. */
+	/** Overrides of the cache lifetimes; every field is optional and falls back to its
+	 *  default. */
 	ttl?: Partial<WikipediaTtlConfig>;
 	/** Clock for the pageview windows, for tests and deterministic windows. Default:
-	 *  `Date.now`. */
+	 *  `Date.now`. Must return epoch milliseconds; it is read once per call. */
 	now?: () => number;
 }
 
@@ -256,7 +292,7 @@ export interface WikipediaClient {
 	 */
 	getBiography(
 		request: WikipediaBiographyRequest,
-		options?: WikipediaRequestOptions,
+		options?: WikipediaReadOptions,
 	): Promise<WikipediaBiography | null>;
 	/** One article's pageviews. HTTP 404 ("no data for this title") is a series with
 	 *  `total: 0`; every other failure rejects, and is never answered from a stored copy. */
@@ -271,10 +307,13 @@ export interface WikipediaClient {
 		articles: readonly WikipediaArticle[],
 		options?: WikipediaPageviewOptions,
 	): Promise<WikipediaPageviewTotal>;
-	/** `measurePageviewSpike` over a daily window of `recentDays + baselineDays` for the
-	 *  articles, read one after another. `access` / `agent` pick the traffic counted, like on
-	 *  the other pageview reads; an unknown value rejects with `TypeError`. `null`: not enough data to judge (no article, too few
-	 *  days with data, or data that does not reach back over the whole baseline). */
+	/** `measureWikipediaPageviewSpike` over a daily window for the articles, read one after
+	 *  another: `recentDays + baselineDays` and 7 days in front of them, which are not measured
+	 *  and only show that the article existed when the baseline began. `access` / `agent` pick
+	 *  the traffic counted, like on the other pageview reads; an unknown value rejects with
+	 *  `TypeError`. `null`: not enough data to judge (no article, too few days with data, or
+	 *  data that does not reach back over the whole baseline: neither the baseline's first day
+	 *  nor any of the 7 days in front of it has views). */
 	getPageviewSpike(
 		articles: readonly WikipediaArticle[],
 		options?: WikipediaPageviewSpikeReadOptions,

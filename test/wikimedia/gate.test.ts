@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NetworkError, RateLimitError, TimeoutError, type FetchResponseLike } from '../../src/core/index';
+import {
+	DEFAULT_RATE_MARGIN_MS,
+	NetworkError,
+	RateLimitError,
+	TimeoutError,
+	type FetchResponseLike,
+} from '../../src/core/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import { fakeResponse, heldFetch, type FakeResponseInit } from '../core/helpers';
 import {
@@ -13,6 +19,8 @@ import {
 } from './helpers';
 
 const START = Date.parse('2030-01-01T00:00:00Z');
+/** What the rate limiter adds to every spacing and window. */
+const M = DEFAULT_RATE_MARGIN_MS;
 
 async function tick(ms = 0): Promise<void> {
 	await vi.advanceTimersByTimeAsync(ms);
@@ -162,7 +170,7 @@ describe('priorities', () => {
 			client.getJson(`${REST_URL}?n=normal`),
 			client.getJson(`${REST_URL}?n=high`, { priority: 'high' }),
 		];
-		await tick(3_000);
+		await tick(4_000);
 		await Promise.all(reads);
 		expect(recorded.calls.map((call) => call.url.split('?n=')[1])).toEqual([
 			'first',
@@ -173,7 +181,7 @@ describe('priorities', () => {
 	});
 });
 
-/** The most requests started inside any window of `windowMs`, the window's end excluded. */
+/** The most requests started inside any window of `windowMs`, both ends included. */
 function mostInWindow(times: number[], windowMs: number): number {
 	const sorted = [...times].sort((a, b) => a - b);
 	let most = 0;
@@ -181,7 +189,7 @@ function mostInWindow(times: number[], windowMs: number): number {
 		let count = 0;
 		for (
 			let index = first;
-			index < sorted.length && (sorted[index] ?? 0) - (sorted[first] ?? 0) < windowMs;
+			index < sorted.length && (sorted[index] ?? 0) - (sorted[first] ?? 0) <= windowMs;
 			index++
 		) {
 			count++;
@@ -213,10 +221,11 @@ describe('the second budget', () => {
 		const times = recorded.calls.map((call) => call.at - START);
 		expect(times).toHaveLength(60);
 		expect(mostInWindow(times, 1_000)).toBe(4);
-		// Stated the other way round: the fifth request after any request is a full second later.
+		// Stated the other way round: the fifth request after any request is MORE than a full
+		// second later.
 		const sorted = [...times].sort((a, b) => a - b);
 		for (let index = 0; index + 4 < sorted.length; index++) {
-			expect((sorted[index + 4] ?? 0) - (sorted[index] ?? 0)).toBeGreaterThanOrEqual(1_000);
+			expect((sorted[index + 4] ?? 0) - (sorted[index] ?? 0)).toBeGreaterThanOrEqual(1_000 + M);
 		}
 		// The budget is used, not undercut: 60 requests at 4 a second.
 		expect(sorted[59]).toBeGreaterThanOrEqual(14_000);
@@ -240,7 +249,10 @@ describe('the second budget', () => {
 		const reads = burst(client, 20);
 		await tick(0);
 		expect(recorded.calls).toHaveLength(4);
-		await tick(999);
+		// Exactly a second later a fifth request would share a one-second span with the four.
+		await tick(1_000);
+		expect(recorded.calls).toHaveLength(4);
+		await tick(M - 1);
 		expect(recorded.calls).toHaveLength(4);
 		await tick(1);
 		expect(recorded.calls).toHaveLength(8);
@@ -282,7 +294,8 @@ describe('the second budget', () => {
 		await tick(200_000);
 		await Promise.all(reads);
 		const times = recorded.calls.map((call) => call.at - START);
-		expect(times).toEqual([0, 0, 60_000, 60_000, 120_000, 120_000]);
+		const minute = 60_000 + M;
+		expect(times).toEqual([0, 0, minute, minute, 2 * minute, 2 * minute]);
 	});
 });
 
@@ -294,13 +307,13 @@ describe('pacing', () => {
 		const reads = [1, 2, 3].map((n) => client.getJson(`${REST_URL}${n}`));
 		await tick(0);
 		expect(recorded.calls).toHaveLength(1);
-		await tick(249);
+		await tick(249 + M);
 		expect(recorded.calls).toHaveLength(1);
 		await tick(1);
 		expect(recorded.calls).toHaveLength(2);
-		await tick(250);
+		await tick(250 + M);
 		await Promise.all(reads);
-		expect(recorded.calls.map((call) => call.at - START)).toEqual([0, 250, 500]);
+		expect(recorded.calls.map((call) => call.at - START)).toEqual([0, 250 + M, 2 * (250 + M)]);
 	});
 
 	it('makes the 181st request inside a minute wait for the window', async () => {
@@ -314,12 +327,12 @@ describe('pacing', () => {
 		const reads = Array.from({ length: 181 }, (_, n) => client.getJson(`${REST_URL}${n}`));
 		await tick(0);
 		expect(recorded.calls).toHaveLength(180);
-		await tick(59_999);
+		await tick(59_999 + M);
 		expect(recorded.calls).toHaveLength(180);
 		await tick(1);
 		await Promise.all(reads);
 		expect(recorded.calls).toHaveLength(181);
-		expect((recorded.calls[180]?.at ?? 0) - START).toBe(60_000);
+		expect((recorded.calls[180]?.at ?? 0) - START).toBe(60_000 + M);
 	});
 
 	it('counts every lane against the one minute budget', async () => {
@@ -333,7 +346,7 @@ describe('pacing', () => {
 		const reads = [client.getJson(ACTION_URL), client.getJson(REST_URL), client.getJson(METRICS_URL)];
 		await tick(0);
 		expect(recorded.calls).toHaveLength(2);
-		await tick(60_000);
+		await tick(60_000 + M);
 		await Promise.all(reads);
 		expect(recorded.calls).toHaveLength(3);
 	});
@@ -545,7 +558,7 @@ describe('a throttle answer and the requests already past the lane queue', () =>
 		await Promise.all(reads);
 		const times = recorded.calls.map((call) => call.at - START);
 		expect(times.filter((at) => at > 100 && at < 4_100)).toEqual([]);
-		expect(times).toEqual([0, 4_100, 5_100]);
+		expect(times).toEqual([0, 4_100, 5_100 + M]);
 	});
 });
 
@@ -593,7 +606,7 @@ describe('an absurd Retry-After', () => {
 			userAgent: TEST_USER_AGENT,
 			fetch: recorded.fetch,
 			maxCooldownMs: 30_000,
-			backoff: { baseMs: 100_000, maxMs: 100_000 },
+			retry: { baseDelayMs: 100_000, maxDelayMs: 100_000 },
 		});
 
 		await rejectionOf(client.getJson(REST_URL));

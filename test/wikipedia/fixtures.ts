@@ -1,5 +1,5 @@
 import type { Cache, CachePeek, CacheWrapOptions } from '../../src/core/index';
-import type { WikimediaClient, WikimediaRequestOptions } from '../../src/wikimedia/index';
+import type { WikimediaClient, WikimediaReadOptions } from '../../src/wikimedia/index';
 import type {
 	WikipediaArticle,
 	WikipediaPageviewSeries,
@@ -9,12 +9,12 @@ import type {
 export interface ActionCall {
 	host: string;
 	params: Record<string, string>;
-	options: WikimediaRequestOptions | undefined;
+	options: WikimediaReadOptions | undefined;
 }
 
 export interface JsonCall {
 	url: string;
-	options: WikimediaRequestOptions | undefined;
+	options: WikimediaReadOptions | undefined;
 }
 
 export interface FakeWikimedia {
@@ -50,7 +50,7 @@ export function fakeWikimedia(routes: FakeRoutes = {}): FakeWikimedia {
 	}
 
 	const client: WikimediaClient = {
-		action<T>(host: string, params: Record<string, string>, options?: WikimediaRequestOptions) {
+		action<T>(host: string, params: Record<string, string>, options?: WikimediaReadOptions) {
 			const call = { host, params, options };
 			const index = actions.push(call) - 1;
 			return tracked<T>(() => {
@@ -58,7 +58,7 @@ export function fakeWikimedia(routes: FakeRoutes = {}): FakeWikimedia {
 				return routes.action(call, index);
 			});
 		},
-		getJson<T>(url: string, options?: WikimediaRequestOptions) {
+		getJson<T>(url: string, options?: WikimediaReadOptions) {
 			const call = { url, options };
 			const index = json.push(call) - 1;
 			return tracked<T | null>(() => {

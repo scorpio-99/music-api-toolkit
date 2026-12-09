@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
-	cleanBiographyExtract,
-	deBiographyCleanup,
-	enBiographyCleanup,
-	mergeCleanupRules,
+	cleanWikipediaBiographyExtract,
+	wikipediaDeBiographyCleanup,
+	wikipediaEnBiographyCleanup,
+	mergeWikipediaCleanupRules,
 	type WikipediaArticle,
 } from '../../src/wikipedia/index';
 import { prose } from './fixtures';
 
 /** The cleaned text with no sentence trimming in the way. */
-function clean(html: string, rules?: Parameters<typeof cleanBiographyExtract>[1]): string {
-	return cleanBiographyExtract(html, { minLengthAfterSentenceTrim: 0, ...rules }).text;
+function clean(html: string, rules?: Parameters<typeof cleanWikipediaBiographyExtract>[1]): string {
+	return cleanWikipediaBiographyExtract(html, { minLengthAfterSentenceTrim: 0, ...rules }).text;
 }
 
 describe('pronunciation elements', () => {
@@ -46,9 +46,11 @@ describe('pronunciation elements', () => {
 		const html =
 			'<p><b>Beispielband</b> (<span class="IPA-label IPA-label-small">German:</span> <span class="IPA nowrap" lang="de-Latn-fonipa">[ˈbaɪ̯ʃpiːl]</span>) is a German band.</p>';
 		expect(clean(html)).toBe('Beispielband is a German band.');
-		expect(clean(html, { rules: mergeCleanupRules(enBiographyCleanup, deBiographyCleanup) })).toBe(
-			'Beispielband is a German band.',
-		);
+		expect(
+			clean(html, {
+				rules: mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup),
+			}),
+		).toBe('Beispielband is a German band.');
 	});
 
 	it('removes a parenthetical that a removed notation emptied', () => {
@@ -86,25 +88,25 @@ describe('pronunciation elements', () => {
 		const italic =
 			'<p>Example (<i title="English pronunciation respelling">ig-ZAM-pul</i>) is a band.</p>';
 		const span = '<p>Beispiel (<span title="Aussprache">BAI-shpeel</span>) ist eine Band.</p>';
-		expect(clean(italic, { rules: enBiographyCleanup })).toBe('Example is a band.');
-		expect(clean(span, { rules: deBiographyCleanup })).toBe('Beispiel ist eine Band.');
+		expect(clean(italic, { rules: wikipediaEnBiographyCleanup })).toBe('Example is a band.');
+		expect(clean(span, { rules: wikipediaDeBiographyCleanup })).toBe('Beispiel ist eine Band.');
 	});
 
 	it('reads the title of <i> and <span> only', () => {
 		const html =
 			'<p>Example <b title="English pronunciation">kept</b> <a title="Help:Pronunciation">too</a>.</p>';
-		expect(clean(html, { rules: enBiographyCleanup })).toBe('Example kept too.');
+		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Example kept too.');
 	});
 
 	it('reads the title attribute, not any attribute', () => {
 		const html = '<p>Example <span data-note="pronunciation">kept</span> here.</p>';
-		expect(clean(html, { rules: enBiographyCleanup })).toBe('Example kept here.');
+		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Example kept here.');
 	});
 
 	it('removes the label a removed notation leaves behind', () => {
 		const html =
 			'<p>Beispielband (<small>German pronunciation: </small><span class="IPA">[ˈbaɪ̯ʃpiːl]</span>) is a band.</p>';
-		expect(clean(html, { rules: enBiographyCleanup })).toBe('Beispielband is a band.');
+		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Beispielband is a band.');
 		// A label that ends in a colon with nothing behind it needs no language rule.
 		expect(clean(html)).toBe('Beispielband is a band.');
 	});
@@ -118,7 +120,7 @@ describe('markup', () => {
 	});
 
 	it('keeps only the list words of an article that is a heading and a list', () => {
-		const result = cleanBiographyExtract('<h2>Members</h2>\n<ul><li>A</li><li>B</li></ul>');
+		const result = cleanWikipediaBiographyExtract('<h2>Members</h2>\n<ul><li>A</li><li>B</li></ul>');
 		expect(result.text).toBe('A B');
 	});
 
@@ -155,7 +157,7 @@ describe('markup', () => {
 		const html =
 			'<p>Example is a singer.<!-- <span class="IPA"> --> She is from Sampletown.</p><!-- <h2> --><p>She tours.</p>';
 		expect(clean(html)).toBe('Example is a singer. She is from Sampletown. She tours.');
-		expect(cleanBiographyExtract(html).truncated).toBe(false);
+		expect(cleanWikipediaBiographyExtract(html).truncated).toBe(false);
 	});
 
 	it('decodes entities after stripping, so an escaped tag stays text', () => {
@@ -179,19 +181,19 @@ describe('language rules', () => {
 	});
 
 	it('removes them with the shipped rule sets', () => {
-		expect(clean(en, { rules: enBiographyCleanup })).toBe('Jane Example is a stubborn singer.');
-		expect(clean(de, { rules: deBiographyCleanup })).toBe('Jana Beispiel ist eine Sängerin.');
+		expect(clean(en, { rules: wikipediaEnBiographyCleanup })).toBe('Jane Example is a stubborn singer.');
+		expect(clean(de, { rules: wikipediaDeBiographyCleanup })).toBe('Jana Beispiel ist eine Sängerin.');
 	});
 
 	it('removes by prefix only at the start of the parenthetical', () => {
 		const html = '<p>Das Album (bewertet mit 4 * von 5) von Jana (* 1990) erschien 2010.</p>';
-		expect(clean(html, { rules: deBiographyCleanup })).toBe(
+		expect(clean(html, { rules: wikipediaDeBiographyCleanup })).toBe(
 			'Das Album (bewertet mit 4 * von 5) von Jana erschien 2010.',
 		);
 	});
 
 	it('removes a pronunciation label only where the word ends the parenthetical', () => {
-		const rules = enBiographyCleanup;
+		const rules = wikipediaEnBiographyCleanup;
 		expect(clean('<p>Example (English pronunciation) is a band.</p>', { rules })).toBe(
 			'Example is a band.',
 		);
@@ -205,15 +207,19 @@ describe('language rules', () => {
 
 	it('matches whole words only', () => {
 		const html = '<p>The act (a stubborn newborn duo) plays on.</p>';
-		expect(clean(html, { rules: enBiographyCleanup })).toBe('The act (a stubborn newborn duo) plays on.');
+		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe(
+			'The act (a stubborn newborn duo) plays on.',
+		);
 	});
 
 	it('matches case-insensitively', () => {
-		expect(clean('<p>Jane (Born 1998) sings.</p>', { rules: enBiographyCleanup })).toBe('Jane sings.');
+		expect(clean('<p>Jane (Born 1998) sings.</p>', { rules: wikipediaEnBiographyCleanup })).toBe(
+			'Jane sings.',
+		);
 	});
 
 	it('matches a word that ends in a dot', () => {
-		const rules = deBiographyCleanup;
+		const rules = wikipediaDeBiographyCleanup;
 		expect(clean('<p>Jana Beispiel (geb. 1990) singt.</p>', { rules })).toBe('Jana Beispiel singt.');
 		expect(clean('<p>Jana Beispiel (geb.1990) singt.</p>', { rules })).toBe('Jana Beispiel singt.');
 		expect(clean('<p>Die Band (angeb. 1990) spielt.</p>', { rules })).toBe(
@@ -222,7 +228,7 @@ describe('language rules', () => {
 	});
 
 	it('matches a word with a non-ASCII letter, and not inside a longer word', () => {
-		const rules = deBiographyCleanup;
+		const rules = wikipediaDeBiographyCleanup;
 		expect(clean('<p>Beispiel (bürgerlich Jana Muster) singt.</p>', { rules })).toBe('Beispiel singt.');
 		expect(clean('<p>Beispiel (Bürgerlich Jana Muster) singt.</p>', { rules })).toBe('Beispiel singt.');
 		expect(clean('<p>Die Band (gutbürgerliche Küche) kocht.</p>', { rules })).toBe(
@@ -239,13 +245,13 @@ describe('language rules', () => {
 
 	it('removes a clause with a nested pair whole', () => {
 		const html = '<p>Jane Example (born 4 April 1998 in Sampletown (Sample County)) sings.</p>';
-		expect(clean(html, { rules: enBiographyCleanup })).toBe('Jane Example sings.');
+		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Jane Example sings.');
 	});
 
 	it('applies to the whole text, not only the lead', () => {
 		const html =
 			'<p>The band formed in 2001.</p><p>Its drummer John Sample (born 1980) left in 2010.</p>';
-		expect(clean(html, { rules: enBiographyCleanup })).toBe(
+		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe(
 			'The band formed in 2001. Its drummer John Sample left in 2010.',
 		);
 	});
@@ -344,24 +350,24 @@ describe('ending on a sentence', () => {
 	const body = prose(3);
 
 	it('cuts a text the API truncated back to its last sentence', () => {
-		const result = cleanBiographyExtract(`<p>${body} The band then went on to rec...</p>`);
+		const result = cleanWikipediaBiographyExtract(`<p>${body} The band then went on to rec...</p>`);
 		expect(result).toEqual({ text: body, truncated: true });
 	});
 
 	it('knows the single-character marker too', () => {
-		expect(cleanBiographyExtract(`<p>${body} The band then went…</p>`)).toEqual({
+		expect(cleanWikipediaBiographyExtract(`<p>${body} The band then went…</p>`)).toEqual({
 			text: body,
 			truncated: true,
 		});
 	});
 
 	it('reports a marker behind a complete sentence without cutting', () => {
-		expect(cleanBiographyExtract(`<p>${body}...</p>`)).toEqual({ text: body, truncated: true });
+		expect(cleanWikipediaBiographyExtract(`<p>${body}...</p>`)).toEqual({ text: body, truncated: true });
 	});
 
 	it('leaves a complete text alone', () => {
-		expect(cleanBiographyExtract(`<p>${body}</p>`)).toEqual({ text: body, truncated: false });
-		expect(cleanBiographyExtract('<p>She asked: "Why not?"</p>')).toEqual({
+		expect(cleanWikipediaBiographyExtract(`<p>${body}</p>`)).toEqual({ text: body, truncated: false });
+		expect(cleanWikipediaBiographyExtract('<p>She asked: "Why not?"</p>')).toEqual({
 			text: 'She asked: "Why not?"',
 			truncated: false,
 		});
@@ -369,8 +375,13 @@ describe('ending on a sentence', () => {
 
 	it('keeps the text uncut when the cut would leave too little', () => {
 		const short = 'A short sentence here. And then a tail without an end';
-		expect(cleanBiographyExtract(`<p>${short}...</p>`)).toEqual({ text: short, truncated: true });
-		expect(cleanBiographyExtract(`<p>${short}...</p>`, { minLengthAfterSentenceTrim: 10 })).toEqual({
+		expect(cleanWikipediaBiographyExtract(`<p>${short}...</p>`)).toEqual({
+			text: short,
+			truncated: true,
+		});
+		expect(
+			cleanWikipediaBiographyExtract(`<p>${short}...</p>`, { minLengthAfterSentenceTrim: 10 }),
+		).toEqual({
 			text: 'A short sentence here.',
 			truncated: true,
 		});
@@ -380,39 +391,46 @@ describe('ending on a sentence', () => {
 		const sentence = 'Twenty characters ok.';
 		expect(sentence).toHaveLength(21);
 		const html = `<p>${sentence} and a tail</p>`;
-		expect(cleanBiographyExtract(html, { minLengthAfterSentenceTrim: 21 }).text).toBe(sentence);
-		expect(cleanBiographyExtract(html, { minLengthAfterSentenceTrim: 22 }).text).toBe(
+		expect(cleanWikipediaBiographyExtract(html, { minLengthAfterSentenceTrim: 21 }).text).toBe(sentence);
+		expect(cleanWikipediaBiographyExtract(html, { minLengthAfterSentenceTrim: 22 }).text).toBe(
 			`${sentence} and a tail`,
 		);
 	});
 
 	it('returns a text without any sentence end uncut', () => {
 		expect(
-			cleanBiographyExtract('<p>No end in sight here</p>', { minLengthAfterSentenceTrim: 0 }),
+			cleanWikipediaBiographyExtract('<p>No end in sight here</p>', { minLengthAfterSentenceTrim: 0 }),
 		).toEqual({
 			text: 'No end in sight here',
 			truncated: false,
 		});
 		expect(
-			cleanBiographyExtract('<p>No end in sight here...</p>', { minLengthAfterSentenceTrim: 0 }),
+			cleanWikipediaBiographyExtract('<p>No end in sight here...</p>', {
+				minLengthAfterSentenceTrim: 0,
+			}),
 		).toEqual({ text: 'No end in sight here', truncated: true });
 	});
 
 	it('drops a trailing unclosed parenthetical before judging the end', () => {
 		// The abbreviation dot would otherwise pass for the end of a sentence.
-		const result = cleanBiographyExtract(`<p>${body} It signed to the label Sample Records (engl.</p>`);
+		const result = cleanWikipediaBiographyExtract(
+			`<p>${body} It signed to the label Sample Records (engl.</p>`,
+		);
 		expect(result).toEqual({ text: body, truncated: true });
 	});
 
 	it('reports the cut of an unclosed parenthetical when nothing else was cut', () => {
-		expect(cleanBiographyExtract(`<p>${body} (see also</p>`)).toEqual({ text: body, truncated: true });
+		expect(cleanWikipediaBiographyExtract(`<p>${body} (see also</p>`)).toEqual({
+			text: body,
+			truncated: true,
+		});
 	});
 
 	it('drops from the first of two parentheticals that both stay open', () => {
 		const html = `<p>${body} It signed to Sample Records (a label (engl.</p>`;
-		expect(cleanBiographyExtract(html)).toEqual({ text: body, truncated: true });
+		expect(cleanWikipediaBiographyExtract(html)).toEqual({ text: body, truncated: true });
 		// With the sentence trim out of the way: the outer one is gone too.
-		expect(cleanBiographyExtract(html, { minLengthAfterSentenceTrim: 10_000 })).toEqual({
+		expect(cleanWikipediaBiographyExtract(html, { minLengthAfterSentenceTrim: 10_000 })).toEqual({
 			text: `${body} It signed to Sample Records`,
 			truncated: true,
 		});
@@ -423,7 +441,7 @@ describe('ending on a sentence', () => {
 
 		it('keeps the text behind an emoticon when pairs follow', () => {
 			const text = `Example is a singer :-( who wrote a hit (in 1990) and toured (in 1991). ${tail}`;
-			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({
+			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({
 				// Healing closes the gaps around the bracket; nothing behind it is lost.
 				text: text.replace(' :-( who', ':-(who'),
 				truncated: false,
@@ -432,33 +450,36 @@ describe('ending on a sentence', () => {
 
 		it('keeps the text behind a "(" inside a quoted title', () => {
 			const text = `Example released "Smile:(" in 2001 (her debut). ${tail} She lives in Sampletown.`;
-			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
 		});
 
 		it('keeps a parenthetical that lost its close but is followed by a closed one', () => {
 			const text = `Example is a singer (from Sampletown. She wrote a hit (in 2010). ${tail}`;
-			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
 		});
 
 		it('keeps an open parenthetical that holds a closed pair, and trims at the sentence', () => {
 			const text = `${tail} It signed to Sample Records (a label (founded 1990) from`;
-			expect(cleanBiographyExtract(`<p>${text}...</p>`)).toEqual({ text: tail, truncated: true });
+			expect(cleanWikipediaBiographyExtract(`<p>${text}...</p>`)).toEqual({
+				text: tail,
+				truncated: true,
+			});
 			// Uncut where the trim is not allowed: the "(" is not what ends the text.
-			expect(cleanBiographyExtract(`<p>${text}</p>`, { minLengthAfterSentenceTrim: 10_000 }).text).toBe(
-				text,
-			);
+			expect(
+				cleanWikipediaBiographyExtract(`<p>${text}</p>`, { minLengthAfterSentenceTrim: 10_000 }).text,
+			).toBe(text);
 		});
 
 		it('keeps everything when the bracket whose partner is missing comes first of many', () => {
 			const text = `(Example is a band. It played (loud) and (fast) in 2001 (and 2002). ${tail}`;
-			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
 		});
 
 		it('is not misled by a ")" without a partner', () => {
 			const text = `The band played a) rock, b) pop and c) folk. ${tail}`;
-			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
 			// The open parenthetical behind the last ")" is still dropped.
-			expect(cleanBiographyExtract(`<p>${text} It signed (engl.</p>`)).toEqual({
+			expect(cleanWikipediaBiographyExtract(`<p>${text} It signed (engl.</p>`)).toEqual({
 				text,
 				truncated: true,
 			});
@@ -466,7 +487,7 @@ describe('ending on a sentence', () => {
 
 		it('leaves a text that ends on a closed parenthetical alone', () => {
 			const text = `${tail} (See also the tour.)`;
-			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
 		});
 	});
 
@@ -480,18 +501,20 @@ describe('ending on a sentence', () => {
 			'[a triumph!]',
 		]) {
 			const text = `${body} Critics called the record ${ending}`;
-			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
 		}
 		// A closing mark behind an unfinished sentence finishes nothing.
-		expect(cleanBiographyExtract(`<p>${body} Critics called the record "a triumph"</p>`)).toEqual({
+		expect(
+			cleanWikipediaBiographyExtract(`<p>${body} Critics called the record "a triumph"</p>`),
+		).toEqual({
 			text: body,
 			truncated: true,
 		});
 	});
 
 	it('keeps the last sentence in front of the single-character marker', () => {
-		expect(cleanBiographyExtract(`<p>${body}</p>…`)).toEqual({ text: body, truncated: true });
-		expect(cleanBiographyExtract(`<p>${body}… </p>`)).toEqual({ text: body, truncated: true });
+		expect(cleanWikipediaBiographyExtract(`<p>${body}</p>…`)).toEqual({ text: body, truncated: true });
+		expect(cleanWikipediaBiographyExtract(`<p>${body}… </p>`)).toEqual({ text: body, truncated: true });
 	});
 
 	describe('the default minimum a cut must leave', () => {
@@ -501,11 +524,11 @@ describe('ending on a sentence', () => {
 
 		it('is 122 characters: a cut that leaves 121 is not made', () => {
 			const kept = sentence(121);
-			expect(cleanBiographyExtract(`<p>${kept}${tail}</p>`)).toEqual({
+			expect(cleanWikipediaBiographyExtract(`<p>${kept}${tail}</p>`)).toEqual({
 				text: `${kept}${tail}`,
 				truncated: false,
 			});
-			expect(cleanBiographyExtract(`<p>${kept}${tail}...</p>`)).toEqual({
+			expect(cleanWikipediaBiographyExtract(`<p>${kept}${tail}...</p>`)).toEqual({
 				text: `${kept}${tail}`,
 				truncated: true,
 			});
@@ -513,45 +536,53 @@ describe('ending on a sentence', () => {
 
 		it('a cut that leaves exactly 122 is made', () => {
 			const kept = sentence(122);
-			expect(cleanBiographyExtract(`<p>${kept}${tail}</p>`)).toEqual({ text: kept, truncated: true });
-			expect(cleanBiographyExtract(`<p>${sentence(123)}${tail}</p>`).text).toHaveLength(123);
+			expect(cleanWikipediaBiographyExtract(`<p>${kept}${tail}</p>`)).toEqual({
+				text: kept,
+				truncated: true,
+			});
+			expect(cleanWikipediaBiographyExtract(`<p>${sentence(123)}${tail}</p>`).text).toHaveLength(123);
 		});
 
 		it('counts the kept text, not the position of the terminator', () => {
 			// Two sentences of 61 characters and the joining space: 123 kept.
 			const two = `${sentence(61)} ${sentence(61)}`;
-			expect(cleanBiographyExtract(`<p>${two}${tail}</p>`).text).toBe(two);
+			expect(cleanWikipediaBiographyExtract(`<p>${two}${tail}</p>`).text).toBe(two);
 			const short = `${sentence(60)} ${sentence(60)}`;
 			expect(short).toHaveLength(121);
-			expect(cleanBiographyExtract(`<p>${short}${tail}</p>`).text).toBe(`${short}${tail}`);
+			expect(cleanWikipediaBiographyExtract(`<p>${short}${tail}</p>`).text).toBe(`${short}${tail}`);
 		});
 	});
 
 	it('does not take a dot inside a number or a name for a sentence end', () => {
-		const result = cleanBiographyExtract('<p>Released in 2001. Version 3.5 of example.org sold</p>', {
-			minLengthAfterSentenceTrim: 0,
-		});
+		const result = cleanWikipediaBiographyExtract(
+			'<p>Released in 2001. Version 3.5 of example.org sold</p>',
+			{
+				minLengthAfterSentenceTrim: 0,
+			},
+		);
 		expect(result.text).toBe('Released in 2001.');
 	});
 
 	it('accepts ! and ? by default and only the given terminators otherwise', () => {
 		const html = '<p>What a show! Was it loud? It was. And then the tail</p>';
-		expect(cleanBiographyExtract(html, { minLengthAfterSentenceTrim: 0 }).text).toBe(
+		expect(cleanWikipediaBiographyExtract(html, { minLengthAfterSentenceTrim: 0 }).text).toBe(
 			'What a show! Was it loud? It was.',
 		);
 		const exclaimed = '<p>It was loud. What a show! And then the tail</p>';
-		expect(cleanBiographyExtract(exclaimed, { minLengthAfterSentenceTrim: 0 }).text).toBe(
+		expect(cleanWikipediaBiographyExtract(exclaimed, { minLengthAfterSentenceTrim: 0 }).text).toBe(
 			'It was loud. What a show!',
 		);
 		expect(
-			cleanBiographyExtract(exclaimed, { minLengthAfterSentenceTrim: 0, sentenceTerminators: ['.'] })
-				.text,
+			cleanWikipediaBiographyExtract(exclaimed, {
+				minLengthAfterSentenceTrim: 0,
+				sentenceTerminators: ['.'],
+			}).text,
 		).toBe('It was loud.');
 	});
 
 	it('cuts at a terminator that takes no space', () => {
 		const html = '<p>サンプルは日本のバンドである。二千一年に結成された。その後も活動を続けて</p>';
-		expect(cleanBiographyExtract(html, { minLengthAfterSentenceTrim: 0 })).toEqual({
+		expect(cleanWikipediaBiographyExtract(html, { minLengthAfterSentenceTrim: 0 })).toEqual({
 			text: 'サンプルは日本のバンドである。二千一年に結成された。',
 			truncated: true,
 		});
@@ -562,12 +593,12 @@ describe('transform', () => {
 	it('runs last, on the finished text, and receives the article', () => {
 		const seen: { text: string; article: WikipediaArticle }[] = [];
 		const article = { lang: 'en', title: 'The Example Band' };
-		const result = cleanBiographyExtract(
+		const result = cleanWikipediaBiographyExtract(
 			'<p><b>Example</b> (born 1990) plays. And then the tail...</p>',
 			{
 				minLengthAfterSentenceTrim: 0,
 				article,
-				rules: mergeCleanupRules(enBiographyCleanup, {
+				rules: mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, {
 					transform: (text, given) => {
 						seen.push({ text, article: given });
 						return text.toUpperCase();
@@ -580,9 +611,9 @@ describe('transform', () => {
 	});
 });
 
-describe('mergeCleanupRules', () => {
+describe('mergeWikipediaCleanupRules', () => {
 	it('concatenates the lists', () => {
-		expect(mergeCleanupRules(enBiographyCleanup, deBiographyCleanup)).toEqual({
+		expect(mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup)).toEqual({
 			pronunciationWords: ['pronunciation', 'Aussprache'],
 			parentheticalWords: ['born', 'geboren', 'geb.', 'bürgerlich', 'eigentlich'],
 			parentheticalPrefixes: ['*'],
@@ -590,7 +621,7 @@ describe('mergeCleanupRules', () => {
 	});
 
 	it('chains the transforms in argument order', () => {
-		const merged = mergeCleanupRules(
+		const merged = mergeWikipediaCleanupRules(
 			{ transform: (text) => `${text}1` },
 			{ parentheticalWords: ['x'] },
 			{ transform: (text) => `${text}2` },
@@ -599,16 +630,16 @@ describe('mergeCleanupRules', () => {
 	});
 
 	it('is empty for no rules and leaves its arguments alone', () => {
-		expect(mergeCleanupRules()).toEqual({});
-		mergeCleanupRules(enBiographyCleanup, { parentheticalWords: ['x'] });
-		expect(enBiographyCleanup).toEqual({
+		expect(mergeWikipediaCleanupRules()).toEqual({});
+		mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, { parentheticalWords: ['x'] });
+		expect(wikipediaEnBiographyCleanup).toEqual({
 			pronunciationWords: ['pronunciation'],
 			parentheticalWords: ['born'],
 		});
 	});
 
 	it('the shipped rule sets carry what the documentation names', () => {
-		expect(deBiographyCleanup).toEqual({
+		expect(wikipediaDeBiographyCleanup).toEqual({
 			pronunciationWords: ['Aussprache'],
 			parentheticalWords: ['geboren', 'geb.', 'bürgerlich', 'eigentlich'],
 			parentheticalPrefixes: ['*'],
@@ -626,11 +657,11 @@ describe('the full chain', () => {
 			'<h3>Later years</h3>',
 			'<p>She then moved to Exampleville (the capital of Sam...</p>',
 		].join('\n');
-		expect(cleanBiographyExtract(html, { rules: enBiographyCleanup })).toEqual({
+		expect(cleanWikipediaBiographyExtract(html, { rules: wikipediaEnBiographyCleanup })).toEqual({
 			text: `Jane Example, known as J/E, is a singer & songwriter from Sampletown. ${prose(3)}`,
 			truncated: true,
 		});
-		expect(cleanBiographyExtract(html).text).toBe(
+		expect(cleanWikipediaBiographyExtract(html).text).toBe(
 			`Jane Example (born 4 April 1998), known as J/E, is a singer & songwriter from Sampletown. ${prose(3)}`,
 		);
 	});

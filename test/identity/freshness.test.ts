@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, HttpError, createMemoryCache } from '../../src/core/index';
-import { createIdentityBridge, type ArtistLinks } from '../../src/identity/index';
+import { createIdentityBridge, type IdentityArtistLinks } from '../../src/identity/index';
 import { configTag, linksKey, nameMatchKey } from '../../src/identity/keys';
-import { DEFAULT_HOME_WIKI_BY_COUNTRY } from '../../src/identity/home-wiki';
+import { DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY } from '../../src/identity/home-wiki';
 import {
 	createWikidataClient,
 	type WikidataClient,
@@ -37,7 +37,7 @@ const SEARCH = `search:P2850=${APPLE_ID}`;
 const NAME = 'Example Artist';
 const DB_ERROR = 'internal_api_error_DBQueryError';
 const DOWN = { status: 500, body: {} };
-const CONFIG = configTag(['en'], DEFAULT_HOME_WIKI_BY_COUNTRY);
+const CONFIG = configTag(['en'], DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY);
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -589,7 +589,7 @@ describe('what the stored copies look like', () => {
 			{ cache: { ...cache, written: [] } },
 		);
 		await world.bridge.resolveArtistLinks(APPLE_ID);
-		const stored = await cache.peek<ArtistLinks>(linksKey(CONFIG, APPLE_ID));
+		const stored = await cache.peek<IdentityArtistLinks>(linksKey(CONFIG, APPLE_ID));
 		expect(stored?.value).not.toHaveProperty('stale');
 		expect(stored?.value).toMatchObject({ wikidataQid: Q1 });
 	});

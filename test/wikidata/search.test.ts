@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryCache } from '../../src/core/index';
 import { WikidataResponseError } from '../../src/wikidata/index';
 import { externalIdKey } from '../../src/wikidata/keys';
-import { parseEntitySearch, parseStatementSearch } from '../../src/wikidata/search';
 import { WikimediaApiError } from '../../src/wikimedia/index';
 import { createHarness, errorBody, rejectionOf, searchHit, searchNone } from './helpers';
 
@@ -13,38 +12,43 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe('parseStatementSearch', () => {
-	it('reads the item id and the sitelink count from one answer', () => {
-		expect(parseStatementSearch(searchHit('Q9000001', 42).body)).toEqual({
+/** What the statement search makes of one answer body, read through the client. */
+function statementSearch(body: unknown): Promise<unknown> {
+	return createHarness(() => ({ body })).wikidata.findEntityByExternalId('P2850', APPLE_ID);
+}
+
+describe('the statement search answer', () => {
+	it('reads the item id and the sitelink count from one answer', async () => {
+		expect(await statementSearch(searchHit('Q9000001', 42).body)).toEqual({
 			qid: 'Q9000001',
 			sitelinkCount: 42,
 		});
 	});
 
-	it('counts 0 without the page prop or with an unusable one', () => {
-		expect(parseStatementSearch(searchHit('Q9000001').body)).toEqual({
+	it('counts 0 without the page prop or with an unusable one', async () => {
+		expect(await statementSearch(searchHit('Q9000001').body)).toEqual({
 			qid: 'Q9000001',
 			sitelinkCount: 0,
 		});
 		expect(
-			parseStatementSearch({
+			await statementSearch({
 				query: { pages: { '1': { title: 'Q9000001', pageprops: { 'wb-sitelinks': 'x' } } } },
 			}),
 		).toEqual({ qid: 'Q9000001', sitelinkCount: 0 });
 	});
 
-	it('takes the first page whose title is an item id', () => {
+	it('takes the first page whose title is an item id', async () => {
 		expect(
-			parseStatementSearch({
+			await statementSearch({
 				batchcomplete: '',
 				query: { pages: { '1': { title: 'Property:P434' }, '2': { title: 'Q9000002' } } },
 			}),
 		).toMatchObject({ qid: 'Q9000002' });
 	});
 
-	it('reads a finished answer without pages as a miss', () => {
-		expect(parseStatementSearch({ batchcomplete: '' })).toBeNull();
-		expect(parseStatementSearch({ batchcomplete: true, query: { pages: {} } })).toBeNull();
+	it('reads a finished answer without pages as a miss', async () => {
+		expect(await statementSearch({ batchcomplete: '' })).toBeNull();
+		expect(await statementSearch({ batchcomplete: true, query: { pages: {} } })).toBeNull();
 	});
 
 	it.each([
@@ -55,8 +59,8 @@ describe('parseStatementSearch', () => {
 			{ batchcomplete: '', warnings: { search: { '*': 'cut short' } } },
 		],
 		['an unfinished continuation', { continue: { gsroffset: 1 } }],
-	])('throws for %s', (_name, body) => {
-		expect(() => parseStatementSearch(body)).toThrow(WikidataResponseError);
+	])('rejects for %s', async (_name, body) => {
+		expect(await rejectionOf(statementSearch(body))).toBeInstanceOf(WikidataResponseError);
 	});
 });
 
@@ -98,6 +102,34 @@ describe('findEntityByExternalId', () => {
 		await vi.advanceTimersByTimeAsync(1);
 		expect(await read).toEqual({ qid: 'Q9000001', sitelinkCount: 5 });
 		expect(harness.requests).toHaveLength(2);
+	});
+
+	it('a logger that throws or rejects does not fail the read it reports on', async () => {
+		vi.useFakeTimers();
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown) => unhandled.push(reason);
+		process.on('unhandledRejection', onUnhandled);
+		try {
+			for (const debug of [
+				() => {
+					throw new Error('synthetic logger');
+				},
+				() => Promise.reject(new Error('synthetic logger')) as unknown as void,
+			]) {
+				const harness = createHarness(
+					(_params, index) =>
+						index === 0 ? errorBody('cirrussearch-too-busy-error') : searchHit('Q9000001', 5),
+					{ logger: { debug, warn: debug } },
+				);
+				const read = harness.wikidata.findEntityByExternalId('P2850', APPLE_ID);
+				await vi.advanceTimersByTimeAsync(1_000);
+				expect(await read).toEqual({ qid: 'Q9000001', sitelinkCount: 5 });
+			}
+			await vi.advanceTimersByTimeAsync(0);
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off('unhandledRejection', onUnhandled);
+		}
 	});
 
 	it('gives up on a busy backend after two retries', async () => {
@@ -236,8 +268,8 @@ describe('searchEntities', () => {
 		expect(
 			await rejectionOf(harness.wikidata.searchEntities('Example Artist', { language: 'en' })),
 		).toBeInstanceOf(WikidataResponseError);
-		expect(() => parseEntitySearch(null)).toThrow(WikidataResponseError);
-		expect(parseEntitySearch({ search: [] })).toEqual([]);
+		const empty = createHarness(() => ({ body: { search: [] } }));
+		expect(await empty.wikidata.searchEntities('Example Artist', { language: 'en' })).toEqual([]);
 	});
 
 	it('is not cached', async () => {

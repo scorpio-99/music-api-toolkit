@@ -1,6 +1,6 @@
 import { neverStale } from '../core/index';
-import { isMbid, wikidataIdFromRelations } from '../musicbrainz/index';
-import { isQid, type WikidataReadOptions } from '../wikidata/index';
+import { isMusicBrainzId, wikidataIdFromMusicBrainzRelations } from '../musicbrainz/index';
+import { isWikidataQid, type WikidataReadOptions } from '../wikidata/index';
 import { appleArtistUrls, assertAppleArtistId } from './apple-urls';
 import {
 	APPLE_ARTIST_ID_PROPERTY,
@@ -27,8 +27,8 @@ import {
 } from './keys';
 import { hasFreshNameMatch, resolveByName } from './name-match';
 import type {
-	ArtistLinks,
-	ArtistLinksResult,
+	IdentityArtistLinks,
+	IdentityArtistLinksResult,
 	IdentityMusicBrainzMode,
 	IdentityResolveOptions,
 } from './types';
@@ -40,7 +40,7 @@ const MUSICBRAINZ_MODES: ReadonlySet<string> = new Set<IdentityMusicBrainzMode>(
 ]);
 
 interface ComputedLinks {
-	links: ArtistLinks;
+	links: IdentityArtistLinks;
 	/** `false`: an optional read failed; returned to the caller, never stored. */
 	complete: boolean;
 	error?: unknown;
@@ -63,11 +63,11 @@ async function storedFoundCopy(
 	context: IdentityContext,
 	key: string,
 	qid: string | null,
-): Promise<{ links: ArtistLinks; ageMs: number } | null> {
+): Promise<{ links: IdentityArtistLinks; ageMs: number } | null> {
 	try {
-		const stored = await context.cache.peek<ArtistLinks | null>(key);
+		const stored = await context.cache.peek<IdentityArtistLinks | null>(key);
 		const links = stored?.value;
-		if (stored === null || links === null || links === undefined || !isQid(links.wikidataQid))
+		if (stored === null || links === null || links === undefined || !isWikidataQid(links.wikidataQid))
 			return null;
 		// An age that is no number cannot be shown to be inside the bound.
 		if (!(stored.ageMs <= context.maxStaleMs) || context.maxStaleMs === 0) return null;
@@ -93,9 +93,9 @@ async function cachedLinks(
 	subject: string,
 	refresh: boolean,
 	compute: () => Promise<ComputedLinks>,
-): Promise<ArtistLinksResult> {
+): Promise<IdentityArtistLinksResult> {
 	try {
-		const links = await context.cache.wrap<ArtistLinks>(
+		const links = await context.cache.wrap<IdentityArtistLinks>(
 			key,
 			context.linksTtlMs,
 			async () => {
@@ -127,8 +127,8 @@ export async function resolveEntityLinks(
 	context: IdentityContext,
 	qid: string,
 	read: WikidataReadOptions,
-): Promise<ArtistLinksResult> {
-	if (!isQid(qid)) throw new TypeError('Expected a Wikidata item id such as "Q42".');
+): Promise<IdentityArtistLinksResult> {
+	if (!isWikidataQid(qid)) throw new TypeError('identity: expected a Wikidata item id such as "Q42".');
 	const result = await cachedLinks(
 		context,
 		entityLinksKey(context.configTag, qid),
@@ -151,7 +151,9 @@ export async function resolveEntityLinks(
 
 function requireMusicBrainz(context: IdentityContext): NonNullable<IdentityContext['musicbrainz']> {
 	if (context.musicbrainz === undefined) {
-		throw new TypeError('This `musicBrainz` mode needs a bridge created with a `musicbrainz` client.');
+		throw new TypeError(
+			'identity: this `musicBrainz` mode needs a bridge created with a `musicbrainz` client.',
+		);
 	}
 	return context.musicbrainz;
 }
@@ -172,7 +174,7 @@ async function musicBrainzArtistId(
 				appleArtistUrls(appleArtistId, context.appleStorefronts),
 			);
 			const first = ids[0];
-			return isMbid(first) ? first.toLowerCase() : null;
+			return isMusicBrainzId(first) ? first.toLowerCase() : null;
 		},
 		{ refresh, staleIfError: neverStale },
 	);
@@ -192,11 +194,11 @@ async function itemOfMusicBrainzArtist(
 		context.linksTtlMs,
 		async () => {
 			const relations = await musicbrainz.getArtistUrlRelations(mbid);
-			return relations === null ? null : wikidataIdFromRelations(relations);
+			return relations === null ? null : wikidataIdFromMusicBrainzRelations(relations);
 		},
 		{ refresh: read.refresh === true, staleIfError: neverStale },
 	);
-	if (isQid(related)) return related;
+	if (isWikidataQid(related)) return related;
 	const match = await context.wikidata.findEntityByExternalId(MUSICBRAINZ_ARTIST_ID_PROPERTY, mbid, read);
 	return match?.qid ?? null;
 }
@@ -218,7 +220,7 @@ async function computeIdentityLinks(
 	const refresh = read.refresh === true;
 	let searchFailure: { error: unknown } | null = null;
 	let entity: EntityDetailsRead | null = null;
-	let matchedBy: ArtistLinks['matchedBy'] = 'apple-id';
+	let matchedBy: IdentityArtistLinks['matchedBy'] = 'apple-id';
 
 	if (preset === 'none') {
 		trace.search = 'none';
@@ -290,7 +292,7 @@ function resolveIdentity(
 	read: WikidataReadOptions,
 	trace: RouteTrace,
 	preset?: SearchPreset,
-): Promise<ArtistLinksResult> {
+): Promise<IdentityArtistLinksResult> {
 	// Its own entry per MusicBrainz reach: a Wikidata-only miss must not pin "none" for a
 	// caller willing to pay the MusicBrainz route.
 	const key = useMusicBrainz
@@ -319,13 +321,13 @@ async function resolveByRoutes(
 	appleArtistId: string,
 	mode: IdentityMusicBrainzMode,
 	options: IdentityResolveOptions,
-): Promise<ArtistLinksResult> {
+): Promise<IdentityArtistLinksResult> {
 	const read = readOptionsOf(options);
 	const nameWanted =
 		options.allowNameMatch === true && options.artistName !== undefined && options.artistName !== null;
 	const trace: RouteTrace = {};
 	/** `undefined`: the name route was not asked in this call. `null`: it gave no result. */
-	let byName: ArtistLinksResult | null | undefined;
+	let byName: IdentityArtistLinksResult | null | undefined;
 	let nameRead: Promise<string> | undefined;
 
 	/** The name, read ONCE per call: a thunk may cost its caller a request. */
@@ -351,7 +353,7 @@ async function resolveByRoutes(
 		}
 	}
 
-	async function askByName(): Promise<ArtistLinksResult | null> {
+	async function askByName(): Promise<IdentityArtistLinksResult | null> {
 		const name = await artistName();
 		return name === '' ? null : resolveByName(context, appleArtistId, name, read);
 	}
@@ -368,7 +370,7 @@ async function resolveByRoutes(
 		return searchAnsweredNone();
 	}
 
-	async function withMusicBrainz(preset: SearchPreset): Promise<ArtistLinksResult> {
+	async function withMusicBrainz(preset: SearchPreset): Promise<IdentityArtistLinksResult> {
 		// While a name match is fresh, MusicBrainz is not asked: during an outage it would cost
 		// its timeout on every call. Checked BEFORE the shared resolve, so a caller without the
 		// name match never joins a resolve that skipped MusicBrainz. Once the match expires
@@ -380,7 +382,7 @@ async function resolveByRoutes(
 		return resolveIdentity(context, appleArtistId, true, read, trace, preset);
 	}
 
-	let result: ArtistLinksResult;
+	let result: IdentityArtistLinksResult;
 	if (mode === 'when-unbridged-or-no-mbid') {
 		result = await withMusicBrainz(undefined);
 	} else {
@@ -405,7 +407,7 @@ async function resolveByRoutes(
 	return result;
 }
 
-function hasTitles(links: ArtistLinks): boolean {
+function hasTitles(links: IdentityArtistLinks): boolean {
 	return Object.keys(links.titles).length > 0;
 }
 
@@ -413,15 +415,17 @@ export async function resolveArtistLinks(
 	context: IdentityContext,
 	appleArtistId: string | number,
 	options: IdentityResolveOptions = {},
-): Promise<ArtistLinksResult> {
+): Promise<IdentityArtistLinksResult> {
 	const id = assertAppleArtistId(appleArtistId);
 	const mode = options.musicBrainz ?? 'off';
 	if (!MUSICBRAINZ_MODES.has(mode)) {
-		throw new TypeError('`musicBrainz` must be "off", "when-unbridged" or "when-unbridged-or-no-mbid".');
+		throw new TypeError(
+			'identity: `musicBrainz` must be "off", "when-unbridged" or "when-unbridged-or-no-mbid".',
+		);
 	}
 	if (mode !== 'off') requireMusicBrainz(context);
 
-	const knownQid = isQid(options.knownQid) ? options.knownQid : null;
+	const knownQid = isWikidataQid(options.knownQid) ? options.knownQid : null;
 	const known =
 		knownQid === null ? null : await resolveEntityLinks(context, knownQid, readOptionsOf(options));
 	// A stored id is used without any search while it still leads to an article.

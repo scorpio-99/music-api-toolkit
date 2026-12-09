@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HttpError, createMemoryCache, type Cache } from '../../src/core/index';
 import { createWikidataClient, type WikidataClient } from '../../src/wikidata/index';
-import type { WikimediaClient, WikimediaRequestOptions } from '../../src/wikimedia/index';
+import type { WikimediaClient, WikimediaReadOptions } from '../../src/wikimedia/index';
 import type { FakeResponseInit } from '../core/helpers';
 import {
 	claims,
@@ -197,13 +197,13 @@ describe('the lifetime of an entry', () => {
 
 describe('the request priority', () => {
 	function recordingWikimedia() {
-		const seen: { action: string; options: WikimediaRequestOptions | undefined }[] = [];
+		const seen: { action: string; options: WikimediaReadOptions | undefined }[] = [];
 		const wikimedia: WikimediaClient = {
 			getJson: async () => null,
 			action: async <T>(
 				_host: string,
 				params: Record<string, string>,
-				options?: WikimediaRequestOptions,
+				options?: WikimediaReadOptions,
 			): Promise<T> => {
 				seen.push({ action: `${params.action}:${params.props ?? params.property ?? ''}`, options });
 				if (params.action === 'query') return searchHit(QID, 1).body as T;

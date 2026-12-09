@@ -177,18 +177,18 @@ describe('createWikipediaClient', () => {
 describe('the module surface', () => {
 	it('exports the documented values', () => {
 		expect(Object.keys(wikipediaModule).sort()).toEqual([
-			'PAGEVIEWS_FIRST_DAY',
 			'WIKIMEDIA_PAGEVIEWS_LICENSE',
+			'WIKIPEDIA_PAGEVIEWS_FIRST_DAY',
 			'WIKIPEDIA_TEXT_LICENSE',
 			'WikipediaResponseError',
-			'articleUrl',
-			'cleanBiographyExtract',
+			'cleanWikipediaBiographyExtract',
 			'createWikipediaClient',
-			'deBiographyCleanup',
-			'enBiographyCleanup',
-			'measurePageviewSpike',
-			'mergeCleanupRules',
-			'resolvePageviewWindow',
+			'measureWikipediaPageviewSpike',
+			'mergeWikipediaCleanupRules',
+			'resolveWikipediaPageviewWindow',
+			'wikipediaArticleUrl',
+			'wikipediaDeBiographyCleanup',
+			'wikipediaEnBiographyCleanup',
 		]);
 	});
 });
