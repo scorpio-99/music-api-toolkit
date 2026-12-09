@@ -13,7 +13,7 @@ export interface TicketmasterLimiterOptions {
 export interface TicketmasterLimiter {
 	/** Resolves when ONE request may be sent; rejects with `TicketmasterQuotaError` while the
 	 *  day budget is known spent. Waiters are served by lane ('high', 'normal', 'low'), in
-	 *  arrival order within one. Default 'normal'. */
+	 *  arrival order within one. Default 'normal'; any other value rejects with `TypeError`. */
 	acquire(priority?: TicketmasterRequestPriority): Promise<void>;
 	/** A per-second (or unclassified) 429: no lane dispatches for the cooldown. */
 	cooldown(kind: 'spike' | 'unknown'): void;
@@ -43,7 +43,17 @@ export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): 
 	});
 
 	function acquire(priority: TicketmasterRequestPriority = 'normal'): Promise<void> {
-		return limiter.acquire(LANES[priority] ?? LANES.normal);
+		// An unknown lane is a caller's mistake: served as 'normal' it would hide the typo that
+		// was meant to put a background read behind the user's.
+		const lane = Object.prototype.hasOwnProperty.call(LANES, priority) ? LANES[priority] : undefined;
+		if (lane === undefined) {
+			return Promise.reject(
+				new TypeError(
+					`ticketmaster: \`priority\` must be "high", "normal" or "low", got ${JSON.stringify(priority)}.`,
+				),
+			);
+		}
+		return limiter.acquire(lane);
 	}
 
 	function isPlausibleReset(resetAt: number | undefined): resetAt is number {

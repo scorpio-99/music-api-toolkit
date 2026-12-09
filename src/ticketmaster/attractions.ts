@@ -81,7 +81,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 				if (data === null || typeof data !== 'object') return null;
 				return toTicketmasterAttraction(data, { images: config.images });
 			},
-			{ refresh: options?.refresh },
+			{ kind: 'attraction', refresh: options?.refresh },
 		);
 		return value;
 	}

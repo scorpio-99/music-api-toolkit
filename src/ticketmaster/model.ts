@@ -356,6 +356,29 @@ export interface TicketmasterRateLimitEvent {
 	willRetry: boolean;
 }
 
+/** What a stored answer holds, named by the scope of its cache key. */
+export type TicketmasterStaleKind =
+	| 'events:list'
+	| 'events:page'
+	| 'event'
+	| 'venue-counts'
+	| 'venues:near'
+	| 'venue'
+	| 'attraction'
+	| 'attraction-candidates'
+	| 'artist-keyword-events';
+
+/** A read was answered from a stored copy because its request failed. */
+export interface TicketmasterStaleEvent {
+	/** Which stored answer stood in. One call can report several (a list read in chunks, the
+	 *  candidates and the events behind `getEventsForArtist`). */
+	kind: TicketmasterStaleKind;
+	/** The failure the copy answered: what the call would have rejected with. */
+	error: unknown;
+	/** Time since the copy was fetched, at most `staleIfErrorMs`. */
+	ageMs: number;
+}
+
 export interface TicketmasterPickImageOptions {
 	/** Smallest acceptable width. Default 0. */
 	minWidth?: number;

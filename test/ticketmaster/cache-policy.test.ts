@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, createMemoryCache } from '../../src/core/index';
-import { TicketmasterQuotaError, createTicketmasterClient } from '../../src/ticketmaster/index';
+import {
+	TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS,
+	TICKETMASTER_MAX_COORDINATE_DECIMALS,
+	TicketmasterQuotaError,
+	createTicketmasterClient,
+} from '../../src/ticketmaster/index';
 import { createTicketmasterStore } from '../../src/ticketmaster/store';
 import { deferred } from '../core/helpers';
 import {
@@ -498,33 +503,40 @@ describe('a stored miss', () => {
 	it('never answers a failure: not on the first failed read and not on the second', async () => {
 		const store = createTicketmasterStore(createMemoryCache(), 24 * HOUR);
 		const isMiss = (value: string[]): boolean => value.length === 0;
-		await store.cached('k', HOUR, async () => [], { isMiss });
+		await store.cached('k', HOUR, async () => [], { kind: 'event', isMiss });
 		vi.setSystemTime(NOW + 2 * HOUR);
-		await expect(store.cached('k', HOUR, down, { isMiss })).rejects.toThrow('down');
-		await expect(store.cached('k', HOUR, down, { isMiss })).rejects.toThrow('down');
+		await expect(store.cached('k', HOUR, down, { kind: 'event', isMiss })).rejects.toThrow('down');
+		await expect(store.cached('k', HOUR, down, { kind: 'event', isMiss })).rejects.toThrow('down');
 		vi.setSystemTime(NOW + 2 * HOUR + 60_000);
-		await expect(store.cached('k', HOUR, down, { isMiss })).rejects.toThrow('down');
-		await expect(store.cached('k', HOUR, down, { isMiss, refresh: true })).rejects.toThrow('down');
+		await expect(store.cached('k', HOUR, down, { kind: 'event', isMiss })).rejects.toThrow('down');
+		await expect(store.cached('k', HOUR, down, { kind: 'event', isMiss, refresh: true })).rejects.toThrow(
+			'down',
+		);
 	});
 
 	it('never answers a failure when it is a stored null, on any read', async () => {
 		const store = createTicketmasterStore(createMemoryCache(), 24 * HOUR);
-		await store.cached<string | null>('k', HOUR, async () => null);
-		await expect(store.cached<string | null>('k', HOUR, down, { refresh: true })).rejects.toThrow('down');
+		await store.cached<string | null>('k', HOUR, async () => null, { kind: 'event' });
+		await expect(
+			store.cached<string | null>('k', HOUR, down, { kind: 'event', refresh: true }),
+		).rejects.toThrow('down');
 		vi.setSystemTime(NOW + 2 * HOUR);
-		await expect(store.cached<string | null>('k', HOUR, down)).rejects.toThrow('down');
-		await expect(store.cached<string | null>('k', HOUR, down)).rejects.toThrow('down');
+		await expect(store.cached<string | null>('k', HOUR, down, { kind: 'event' })).rejects.toThrow('down');
+		await expect(store.cached<string | null>('k', HOUR, down, { kind: 'event' })).rejects.toThrow('down');
 	});
 
 	it('still lets a stored value answer, and re-checks its age on every read', async () => {
 		const store = createTicketmasterStore(createMemoryCache(), 3 * HOUR);
-		await store.cached('k', HOUR, async () => ['x']);
+		await store.cached('k', HOUR, async () => ['x'], { kind: 'event' });
 		vi.setSystemTime(NOW + 2 * HOUR);
-		expect((await store.cached('k', HOUR, down)).value).toEqual(['x']);
-		expect(await store.cached('k', HOUR, down)).toEqual({ value: ['x'], fromNetwork: false });
+		expect((await store.cached('k', HOUR, down, { kind: 'event' })).value).toEqual(['x']);
+		expect(await store.cached('k', HOUR, down, { kind: 'event' })).toEqual({
+			value: ['x'],
+			fromNetwork: false,
+		});
 		// Inside the cache's hold after that failure, yet past the bound: the copy is refused.
 		vi.setSystemTime(NOW + 3 * HOUR + 1000);
-		await expect(store.cached('k', HOUR, down)).rejects.toThrow('down');
+		await expect(store.cached('k', HOUR, down, { kind: 'event' })).rejects.toThrow('down');
 	});
 
 	it('is an empty candidate list on the second failed resolve too', async () => {
@@ -718,6 +730,152 @@ describe('TTL configuration', () => {
 			vi.setSystemTime(NOW + ttl + 1);
 			await settle(read());
 			expect(calls.length - before, String(ttl)).toBe(2);
+		}
+	});
+});
+
+describe('onStale', () => {
+	const failing = (): Router => firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {}));
+
+	it('is called when a failed read is answered from a stored copy, with the kind, the error and the age', async () => {
+		const onStale = vi.fn();
+		const { client } = testClient(failing(), { transientRetries: 0, onStale });
+		await settle(client.getEventsByVenue('V1'));
+		expect(onStale).not.toHaveBeenCalled();
+		vi.setSystemTime(NOW + 4 * HOUR);
+		expect((await settle(client.getEventsByVenue('V1'))).events).toHaveLength(1);
+		expect(onStale).toHaveBeenCalledTimes(1);
+		expect(onStale.mock.calls[0]?.[0]).toMatchObject({
+			kind: 'events:list',
+			ageMs: 4 * HOUR,
+			error: { status: 500 },
+		});
+	});
+
+	it('is called again for a later read the held copy answers without a request', async () => {
+		const onStale = vi.fn();
+		const { client, calls } = testClient(failing(), { transientRetries: 0, onStale });
+		await settle(client.getEventsByVenue('V1'));
+		vi.setSystemTime(NOW + 4 * HOUR);
+		await settle(client.getEventsByVenue('V1'));
+		vi.setSystemTime(NOW + 4 * HOUR + 60_000);
+		await settle(client.getEventsByVenue('V1'));
+		expect(calls).toHaveLength(2);
+		expect(onStale).toHaveBeenCalledTimes(2);
+		expect(onStale.mock.calls[1]?.[0]).toMatchObject({ kind: 'events:list', ageMs: 4 * HOUR + 60_000 });
+	});
+
+	it('is not called for a fresh hit, a failed refresh or a failure that surfaces', async () => {
+		const onStale = vi.fn();
+		const { client } = testClient(failing(), { transientRetries: 0, onStale });
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.getEventsByVenue('V1'));
+		await expect(settle(client.getEventsByVenue('V1', { refresh: true }))).rejects.toMatchObject({
+			status: 500,
+		});
+		vi.setSystemTime(NOW + 25 * HOUR);
+		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
+		expect(onStale).not.toHaveBeenCalled();
+	});
+
+	it('names the kind of a bare return: a single venue and a venue tally', async () => {
+		const onStale = vi.fn();
+		let down = false;
+		const { client } = testClient(
+			(request, index) => (down ? respond(500, {}) : anything(request, index)),
+			{
+				transientRetries: 0,
+				onStale,
+			},
+		);
+		await settle(client.getVenue('V1'));
+		await settle(client.countEventsByVenue(['V1']));
+		down = true;
+		vi.setSystemTime(NOW + 7 * HOUR);
+		expect((await settle(client.getVenue('V1')))?.id).toBeDefined();
+		await settle(client.countEventsByVenue(['V1']));
+		expect(onStale.mock.calls.map((call) => (call[0] as { kind: string }).kind)).toEqual([
+			'venue',
+			'venue-counts',
+		]);
+	});
+
+	it('is called when the session event index answers a failed getEvent', async () => {
+		const onStale = vi.fn();
+		const { client } = testClient(
+			({ path }) =>
+				path === '/events.json' ? respond(200, eventsBody([rawEvent()])) : respond(500, {}),
+			{ transientRetries: 0, onStale },
+		);
+		const list = await settle(client.getEventsByVenue('V1'));
+		const id = list.events[0]?.id ?? '';
+		vi.setSystemTime(NOW + 5 * HOUR);
+		expect((await settle(client.getEvent(id)))?.id).toBe(id);
+		expect(onStale).toHaveBeenCalledTimes(1);
+		expect(onStale.mock.calls[0]?.[0]).toMatchObject({
+			kind: 'event',
+			ageMs: 5 * HOUR,
+			error: { status: 500 },
+		});
+	});
+
+	it('does not fail the read when the callback throws', async () => {
+		const { client } = testClient(failing(), {
+			transientRetries: 0,
+			onStale: () => {
+				throw new Error('callback');
+			},
+		});
+		await settle(client.getEventsByVenue('V1'));
+		vi.setSystemTime(NOW + 4 * HOUR);
+		expect((await settle(client.getEventsByVenue('V1'))).events).toHaveLength(1);
+	});
+});
+
+describe('an invalid call argument', () => {
+	it('is never answered from a stored copy: an unknown priority rejects with TypeError', async () => {
+		const onStale = vi.fn();
+		const { client, calls } = testClient(anything, { onStale });
+		await settle(client.getEventsByVenue('V1'));
+		vi.setSystemTime(NOW + 4 * HOUR);
+		await expect(
+			settle(client.getEventsByVenue('V1', { priority: 'urgent' as never })),
+		).rejects.toBeInstanceOf(TypeError);
+		expect(calls).toHaveLength(1);
+		expect(onStale).not.toHaveBeenCalled();
+	});
+});
+
+describe('the exported ceilings', () => {
+	it('names the Event Content ceiling the configuration is checked against', () => {
+		expect(TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS).toBe(24 * HOUR);
+		expect(() =>
+			createTicketmasterClient({
+				apiKey: API_KEY,
+				fetch: vi.fn(),
+				ttl: { eventsMs: TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS + 1 },
+			}),
+		).toThrow(ConfigError);
+		expect(() =>
+			createTicketmasterClient({
+				apiKey: API_KEY,
+				fetch: vi.fn(),
+				ttl: { eventsMs: TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS },
+			}),
+		).not.toThrow();
+	});
+
+	it('refuses coordinateDecimals outside 0 to 6 instead of capping it', () => {
+		expect(TICKETMASTER_MAX_COORDINATE_DECIMALS).toBe(6);
+		for (const coordinateDecimals of [7, 12, -1, 1.5, Number.NaN]) {
+			expect(() =>
+				createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), coordinateDecimals }),
+			).toThrow(ConfigError);
+		}
+		for (const coordinateDecimals of [0, 6]) {
+			expect(() =>
+				createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), coordinateDecimals }),
+			).not.toThrow();
 		}
 	});
 });

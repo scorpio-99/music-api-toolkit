@@ -133,7 +133,16 @@ export function createTicketmasterClient(config: TicketmasterClientConfig): Tick
 	const context: TicketmasterContext = {
 		config: resolved,
 		transport: createTicketmasterTransport(resolved, fetch, limiter),
-		store: createTicketmasterStore(resolveCache(config.cache), resolved.staleIfErrorMs),
+		store: createTicketmasterStore(resolveCache(config.cache), resolved.staleIfErrorMs, (event) => {
+			// A callback of the caller must never fail a read.
+			try {
+				resolved.onStale?.(event);
+			} catch (error) {
+				resolved.logger.warn('ticketmaster: the `onStale` callback threw', {
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		}),
 		keys: createTicketmasterKeys(resolved),
 		eventIndex: createLru<IndexedEvent>(SESSION_EVENTS),
 		packageMemo: createLru<RememberedPackages>(SESSION_EVENTS),

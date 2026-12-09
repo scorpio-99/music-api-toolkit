@@ -8,6 +8,7 @@ import type {
 	TicketmasterImageSelection,
 	TicketmasterQuotaSnapshot,
 	TicketmasterRateLimitEvent,
+	TicketmasterStaleEvent,
 } from './model';
 
 /** The Discovery API's "Music" segment. */
@@ -54,9 +55,15 @@ export interface TicketmasterTtlConfig {
 	venuesMs: number;
 }
 
-/** The longest an answer holding Event Content is kept or served: the provider's terms allow
- *  storing it "for reasonable periods" only. */
+/** The longest an answer holding Event Content is kept or served, 24 hours. The rule it
+ *  encodes: the provider's terms allow caching Event Content "for reasonable periods" only and
+ *  name no figure; 24 hours is this library's ceiling for that phrase, not a number from the
+ *  terms. The Event Content TTLs and `staleIfErrorMs` are refused above it (`ConfigError`). */
 export const TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** The most decimal places a coordinate is sent with: 6 is about 0.1 m, finer than any
+ *  position a venue or a device has. */
+export const TICKETMASTER_MAX_COORDINATE_DECIMALS = 6;
 
 export interface TicketmasterClientConfig {
 	/** REQUIRED: the caller's own Discovery API key. The library ships none. It is sent as the
@@ -93,7 +100,8 @@ export interface TicketmasterClientConfig {
 	 *  with `refresh`, or to a stored miss. */
 	staleIfErrorMs?: number;
 	/** Decimal places coordinates are rounded to, in the REQUEST and in the cache key alike.
-	 *  Default 2 (about 1.1 km). */
+	 *  Default 2 (about 1.1 km). A whole number from 0 to `TICKETMASTER_MAX_COORDINATE_DECIMALS`
+	 *  (6); anything else is a `ConfigError`. */
 	coordinateDecimals?: number;
 	/** Fold upsell / VIP sibling listings into their standard event on every list answer.
 	 *  Default true. `false` returns the listings as the API publishes them. */
@@ -108,6 +116,13 @@ export interface TicketmasterClientConfig {
 	onQuota?: (quota: TicketmasterQuotaSnapshot) => void;
 	/** Called for every 429, after classification, before any retry or throw. */
 	onRateLimit?: (event: TicketmasterRateLimitEvent) => void;
+	/** Called every time a read is answered from a stored copy because its request failed (see
+	 *  `staleIfErrorMs`), before that read resolves: the one signal that an answer is not the
+	 *  API's present state. Once per request that failed and once per later read the same copy
+	 *  answers while the failure is held; callers that joined one request share its one call.
+	 *  Never called for a fresh cache hit, for a read with `refresh`, or for a failure that
+	 *  surfaces. */
+	onStale?: (event: TicketmasterStaleEvent) => void;
 }
 
 export interface ResolvedTicketmasterConfig {
@@ -127,6 +142,7 @@ export interface ResolvedTicketmasterConfig {
 	getArtistGenres?: (artist: TicketmasterArtistRef) => Promise<readonly string[]>;
 	onQuota?: (quota: TicketmasterQuotaSnapshot) => void;
 	onRateLimit?: (event: TicketmasterRateLimitEvent) => void;
+	onStale?: (event: TicketmasterStaleEvent) => void;
 }
 
 function fail(message: string): never {
@@ -151,6 +167,16 @@ function eventContentMs(name: string, value: number | undefined, fallback: numbe
 function wholeNumber(name: string, value: number | undefined, fallback: number): number {
 	const resolved = nonNegative(name, value, fallback);
 	if (!Number.isInteger(resolved)) fail(`\`${name}\` must be a whole number.`);
+	return resolved;
+}
+
+function coordinateDecimals(value: number | undefined): number {
+	const resolved = wholeNumber('coordinateDecimals', value, 2);
+	if (resolved > TICKETMASTER_MAX_COORDINATE_DECIMALS) {
+		fail(
+			`\`coordinateDecimals\` must be a whole number from 0 to ${String(TICKETMASTER_MAX_COORDINATE_DECIMALS)}.`,
+		);
+	}
 	return resolved;
 }
 
@@ -226,11 +252,12 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 			venuesMs: nonNegative('ttl.venuesMs', config.ttl?.venuesMs, 6 * HOUR_MS),
 		},
 		staleIfErrorMs: eventContentMs('staleIfErrorMs', config.staleIfErrorMs, 24 * HOUR_MS),
-		coordinateDecimals: Math.min(6, wholeNumber('coordinateDecimals', config.coordinateDecimals, 2)),
+		coordinateDecimals: coordinateDecimals(config.coordinateDecimals),
 		collapseUpsells: config.collapseUpsells ?? true,
 		images: config.images ?? 'all',
 		getArtistGenres: config.getArtistGenres,
 		onQuota: config.onQuota,
 		onRateLimit: config.onRateLimit,
+		onStale: config.onStale,
 	};
 }
