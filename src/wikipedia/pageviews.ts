@@ -13,7 +13,7 @@ import type {
 	WikipediaPageviewPoint,
 	WikipediaPageviewSeries,
 	WikipediaPageviewSpike,
-	WikipediaPageviewSpikeOptions,
+	WikipediaPageviewSpikeReadOptions,
 	WikipediaPageviewTotal,
 	WikipediaRequestOptions,
 	WikipediaResolvedPageviewWindow,
@@ -201,11 +201,17 @@ export async function getPageviewTotal(
 export async function getPageviewSpike(
 	context: WikipediaContext,
 	articles: readonly WikipediaArticle[],
-	options?: WikipediaPageviewSpikeOptions & WikipediaRequestOptions,
+	options?: WikipediaPageviewSpikeReadOptions,
 ): Promise<WikipediaPageviewSpike | null> {
 	const { recentDays, baselineDays } = resolveSpikeOptions(options);
 	const list = distinct(articles);
 	if (list.length === 0) return null;
-	const read = resolveRead(context, { window: { kind: 'days', count: recentDays + baselineDays } });
+	// The window is the measure's own; which traffic is counted is the caller's choice, and it
+	// is part of each series' cache key.
+	const read = resolveRead(context, {
+		window: { kind: 'days', count: recentDays + baselineDays },
+		access: options?.access,
+		agent: options?.agent,
+	});
 	return measurePageviewSpike(await readEach(context, list, read, options), options);
 }

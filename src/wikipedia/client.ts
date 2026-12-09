@@ -2,6 +2,7 @@ import { ConfigError, resolveCache, silentLogger } from '../core/index';
 import { assertLang } from './article';
 import { getBiography } from './biography';
 import type { WikipediaContext } from './context';
+import { WIKIPEDIA_PROVIDER } from './errors';
 import { DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM, DEFAULT_SENTENCE_TERMINATORS } from './extract-cleanup';
 import {
 	DEFAULT_DAY_PUBLISH_LAG_DAYS,
@@ -16,16 +17,20 @@ const DEFAULT_LANGUAGES: readonly string[] = ['en'];
 /** The largest `exchars` the extract API takes, per MediaWiki documentation. */
 const DEFAULT_MAX_CHARS = 1200;
 
+function fail(message: string): never {
+	throw new ConfigError(message, { provider: WIKIPEDIA_PROVIDER });
+}
+
 function positive(name: string, value: number): number {
 	if (!Number.isFinite(value) || value <= 0) {
-		throw new ConfigError(`\`${name}\` must be a positive number, got ${String(value)}.`);
+		fail(`\`${name}\` must be a positive number, got ${String(value)}.`);
 	}
 	return value;
 }
 
 function nonNegative(name: string, value: number): number {
 	if (!Number.isFinite(value) || value < 0) {
-		throw new ConfigError(`\`${name}\` must be a non-negative number, got ${String(value)}.`);
+		fail(`\`${name}\` must be a non-negative number, got ${String(value)}.`);
 	}
 	return value;
 }
@@ -37,7 +42,7 @@ function configured<T>(name: string, check: () => T): T {
 		return check();
 	} catch (error) {
 		throw new ConfigError(`\`${name}\`: ${error instanceof Error ? error.message : String(error)}`, {
-			provider: 'wikipedia',
+			provider: WIKIPEDIA_PROVIDER,
 			cause: error,
 		});
 	}
@@ -51,23 +56,21 @@ function configured<T>(name: string, check: () => T): T {
 export function createWikipediaClient(config: WikipediaClientConfig): WikipediaClient {
 	const wikimedia = config?.wikimedia;
 	if (typeof wikimedia?.action !== 'function' || typeof wikimedia?.getJson !== 'function') {
-		throw new ConfigError('`wikimedia` is required: pass the client from `createWikimediaClient`.');
+		fail('`wikimedia` is required: pass the client from `createWikimediaClient`.');
 	}
 
 	const languages = [...(config.languages ?? DEFAULT_LANGUAGES)];
-	if (languages.length === 0) throw new ConfigError('`languages` must name at least one language.');
+	if (languages.length === 0) fail('`languages` must name at least one language.');
 	for (const lang of languages) configured('languages', () => assertLang(lang));
 
 	const biography = config.biography ?? {};
 	const maxChars = biography.maxChars ?? DEFAULT_MAX_CHARS;
 	if (!Number.isInteger(maxChars) || maxChars < 1) {
-		throw new ConfigError(
-			`\`biography.maxChars\` must be a whole number of at least 1, got ${String(maxChars)}.`,
-		);
+		fail(`\`biography.maxChars\` must be a whole number of at least 1, got ${String(maxChars)}.`);
 	}
 	const sentenceTerminators = [...(biography.sentenceTerminators ?? DEFAULT_SENTENCE_TERMINATORS)];
 	if (sentenceTerminators.some((terminator) => typeof terminator !== 'string' || terminator === '')) {
-		throw new ConfigError('`biography.sentenceTerminators` must be non-empty strings.');
+		fail('`biography.sentenceTerminators` must be non-empty strings.');
 	}
 
 	const pageviews = config.pageviews ?? {};
@@ -81,8 +84,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		pageviews.dayPublishLagDays ?? DEFAULT_DAY_PUBLISH_LAG_DAYS,
 	);
 	const now = config.now ?? Date.now;
-	if (typeof now !== 'function')
-		throw new ConfigError('`now` must be a function returning epoch milliseconds.');
+	if (typeof now !== 'function') fail('`now` must be a function returning epoch milliseconds.');
 	// A malformed default window would otherwise fail on every later call.
 	if (window.kind !== 'all-time') {
 		configured('pageviews.window', () => resolvePageviewWindow(window, Date.UTC(2020, 0, 15)));

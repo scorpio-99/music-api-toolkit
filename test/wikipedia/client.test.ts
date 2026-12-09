@@ -49,6 +49,29 @@ describe('createWikipediaClient', () => {
 		expect(() => createWikipediaClient({ wikimedia: wikimedia.client, ...extra })).toThrow(ConfigError);
 	});
 
+	it.each<[string, unknown]>([
+		['no Wikimedia client', {}],
+		['an empty language list', { languages: [] }],
+		['an uppercase language', { languages: ['EN'] }],
+		['a zero extract length', { biography: { maxChars: 0 } }],
+		['a negative minimum length', { biography: { minLength: -1 } }],
+		['an empty sentence terminator', { biography: { sentenceTerminators: [''] } }],
+		['a zero TTL', { ttl: { biographyMs: 0 } }],
+		['a negative publishing lag', { pageviews: { monthPublishLagDays: -1 } }],
+		['an unknown access', { pageviews: { access: 'tablet' } }],
+		['a clock that is no function', { now: 5 }],
+	])('names its provider on the ConfigError for %s', (name, extra) => {
+		const wikimedia = name === 'no Wikimedia client' ? {} : { wikimedia: fakeWikimedia().client };
+		let thrown: unknown;
+		try {
+			createWikipediaClient({ ...wikimedia, ...(extra as object) } as WikipediaClientConfig);
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(ConfigError);
+		expect((thrown as ConfigError).provider).toBe('wikipedia');
+	});
+
 	it('sends nothing at construction', () => {
 		const wikimedia = fakeWikimedia();
 		createWikipediaClient({ wikimedia: wikimedia.client });

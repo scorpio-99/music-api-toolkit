@@ -570,3 +570,47 @@ describe('pageviews through the real Wikimedia client', () => {
 		expect((error as HttpError).status).toBe(403);
 	});
 });
+
+describe('getPageviewSpike: access and agent', () => {
+	it('reads the client defaults without a per-call value', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const wikipedia = createWikipediaClient({
+			wikimedia: wikimedia.client,
+			now: () => NOW,
+			pageviews: { access: 'desktop', agent: 'all-agents' },
+		});
+		await wikipedia.getPageviewSpike([EN]);
+		expect(wikimedia.json.map((call) => call.url)).toEqual([
+			expect.stringContaining('/en.wikipedia/desktop/all-agents/The_Example_Band/daily/'),
+		]);
+	});
+
+	it('honours a per-call access and agent, in the request and in the cache key', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const cache = recordingCache();
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
+
+		await wikipedia.getPageviewSpike([EN]);
+		await wikipedia.getPageviewSpike([EN], { access: 'mobile-web', agent: 'spider' });
+		await wikipedia.getPageviewSpike([EN], { access: 'mobile-web', agent: 'spider' });
+
+		const urls = wikimedia.json.map((call) => call.url);
+		expect(urls).toHaveLength(2);
+		expect(urls[0]).toContain('/en.wikipedia/all-access/user/The_Example_Band/daily/');
+		expect(urls[1]).toContain('/en.wikipedia/mobile-web/spider/The_Example_Band/daily/');
+	});
+
+	it('rejects an unknown per-call access or agent with TypeError before any request', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		expect(
+			await rejectionOf(
+				wikipedia.getPageviewSpike([EN], { access: 'tablet' as WikipediaPageviewAccess }),
+			),
+		).toBeInstanceOf(TypeError);
+		expect(
+			await rejectionOf(wikipedia.getPageviewSpike([EN], { agent: 'robot' as WikipediaPageviewAgent })),
+		).toBeInstanceOf(TypeError);
+		expect(wikimedia.json).toEqual([]);
+	});
+});
