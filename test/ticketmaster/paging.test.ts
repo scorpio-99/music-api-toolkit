@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TicketmasterDeepPagingError, maxPagesFor } from '../../src/ticketmaster/index';
+import { TicketmasterDeepPagingError, ticketmasterMaxPagesFor } from '../../src/ticketmaster/index';
 import { collectPages } from '../../src/ticketmaster/paging';
 import { NOW, eventsBody, rawEvent, respond, settle, testClient } from './fixtures';
 
@@ -116,12 +116,12 @@ describe('collectPages', () => {
 	});
 });
 
-describe('maxPagesFor', () => {
+describe('ticketmasterMaxPagesFor', () => {
 	it('keeps (page + 1) * size within 1000', () => {
-		expect(maxPagesFor(100)).toBe(10);
-		expect(maxPagesFor(200)).toBe(5);
-		expect(maxPagesFor(150)).toBe(6);
-		expect(maxPagesFor(1)).toBe(1000);
+		expect(ticketmasterMaxPagesFor(100)).toBe(10);
+		expect(ticketmasterMaxPagesFor(200)).toBe(5);
+		expect(ticketmasterMaxPagesFor(150)).toBe(6);
+		expect(ticketmasterMaxPagesFor(1)).toBe(1000);
 	});
 });
 

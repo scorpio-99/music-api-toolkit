@@ -7,6 +7,7 @@ export {
 	TICKETMASTER_MUSIC_SEGMENT_ID,
 	type TicketmasterClientConfig,
 	type TicketmasterRateLimitConfig,
+	type TicketmasterRetryConfig,
 	type TicketmasterTtlConfig,
 } from './config';
 export {
@@ -25,7 +26,7 @@ export type {
 	TicketmasterAttractionEventsOptions,
 	TicketmasterAttractionMatch,
 	TicketmasterAttractionSearchOptions,
-	TicketmasterCallOptions,
+	TicketmasterReadOptions,
 	TicketmasterClassification,
 	TicketmasterCollapseUpsellOptions,
 	TicketmasterDistanceUnit,
@@ -54,6 +55,7 @@ export type {
 	TicketmasterStaleEvent,
 	TicketmasterStaleKind,
 	TicketmasterVenue,
+	TicketmasterVenueEventCounts,
 	TicketmasterVenueEventsOptions,
 	TicketmasterVenueSearchOptions,
 } from './model';
@@ -84,14 +86,25 @@ export { pickTicketmasterImage } from './images';
 export {
 	TICKETMASTER_ADDON_PATTERN,
 	TICKETMASTER_UPSELL_PATTERN,
-	collapseUpsells,
-	isUpsellName,
-	packageLabel,
+	collapseTicketmasterUpsells,
+	isTicketmasterUpsellName,
+	ticketmasterPackageLabel,
 } from './upsell';
-export { genresConflict, genresOverlap, hasDiscriminativeGenre } from './genre-conflict';
-export { isNamesakeEvent, isSameArtistName, isTributeAct, matchAttraction } from './artist-match';
-export { compareEventsByStart, eventStartMs } from './dates';
-export { distanceKm } from './geo';
-export { dedupeVenues } from './venues';
-export { maxPagesFor } from './paging';
+export {
+	TICKETMASTER_DEFAULT_GENRE_RULES,
+	hasTicketmasterDiscriminativeGenre,
+	ticketmasterGenresConflict,
+	ticketmasterGenresOverlap,
+	type TicketmasterGenreRules,
+} from './genre-conflict';
+export {
+	isSameTicketmasterArtistName,
+	isTicketmasterNamesakeEvent,
+	isTicketmasterTributeAct,
+	matchTicketmasterAttraction,
+} from './artist-match';
+export { compareTicketmasterEventsByStart, ticketmasterEventStartMs } from './dates';
+export { ticketmasterDistanceKm } from './geo';
+export { dedupeTicketmasterVenues } from './venues';
+export { ticketmasterMaxPagesFor } from './paging';
 export { parseTicketmasterRateLimitHeaders } from './rate-limit';

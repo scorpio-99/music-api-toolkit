@@ -12,17 +12,19 @@ import { clampPageSize } from './paging';
  *  to the URL only, so nothing built from this record (cache keys, log lines) can carry it. */
 export type TicketmasterParams = Record<string, string>;
 
-/** Internal version of the stored shapes; part of every key. */
-const KEY_PREFIX = 'ticketmaster:v2:';
+/** What every key of this module starts with. */
+export const TICKETMASTER_KEY_PREFIX = 'ticketmaster:';
+/** Version of the stored shapes; part of every key, behind the scope. */
+const KEY_VERSION = 'v1';
 
 /** `YYYY-MM-DDTHH:mm:ssZ`: the API rejects fractional seconds. */
-export function formatDateTime(value: Date | number): string {
+export function formatTicketmasterDateTime(value: Date | number): string {
 	return `${new Date(value).toISOString().slice(0, 19)}Z`;
 }
 
 /** Trimmed, de-duplicated, SORTED and comma-joined: the same set of ids must give the same
  *  request and the same cache key whatever order the caller holds them in. */
-export function idList(ids: string | readonly string[]): string {
+function idList(ids: string | readonly string[]): string {
 	const list = typeof ids === 'string' ? [ids] : ids;
 	return uniqueSorted(list).join(',');
 }
@@ -102,7 +104,7 @@ const RESERVED_PARAMS: ReadonlySet<string> = new Set([
 
 /** Throws `TypeError` for an `extra` that names a reserved parameter (in any casing) or holds
  *  a value that is not a string. */
-export function assertExtraParams(extra: Readonly<Record<string, string>>): void {
+function assertExtraParams(extra: Readonly<Record<string, string>>): void {
 	for (const [name, value] of Object.entries(extra)) {
 		if (RESERVED_PARAMS.has(name.trim().toLowerCase())) {
 			throw new TypeError(
@@ -128,16 +130,16 @@ export function eventParams(query: TicketmasterEventQuery, defaults: EventParamD
 	if (query.venueId !== undefined) params.venueId = idList(query.venueId);
 	if (query.near !== undefined) Object.assign(params, geoParams(query.near, defaults.coordinateDecimals));
 	if (query.countryCode !== undefined && query.countryCode !== '') params.countryCode = query.countryCode;
-	if (query.endDateTime !== undefined) params.endDateTime = formatDateTime(query.endDateTime);
+	if (query.endDateTime !== undefined) params.endDateTime = formatTicketmasterDateTime(query.endDateTime);
 	if (query.sort !== undefined) params.sort = query.sort;
 	params.size = String(size);
 
 	const keyParams: TicketmasterParams = { ...params };
 	if (query.startDateTime !== undefined) {
-		params.startDateTime = formatDateTime(query.startDateTime);
+		params.startDateTime = formatTicketmasterDateTime(query.startDateTime);
 		keyParams.startDateTime = params.startDateTime;
 	} else if (query.upcomingOnly === true) {
-		params.startDateTime = formatDateTime(defaults.now);
+		params.startDateTime = formatTicketmasterDateTime(defaults.now);
 		keyParams.upcomingOnly = '1';
 	}
 	if (query.extra !== undefined) {
@@ -156,13 +158,13 @@ export function queryString(params: TicketmasterParams): string {
 		.join('&');
 }
 
-/** A self-contained cache key: module prefix, version, scope, and every parameter the answer
- *  depends on, sorted by name. */
-export function cacheKey(scope: string, params: TicketmasterParams): string {
+/** A self-contained cache key, `ticketmaster:<scope>:v1:<parameters>`: every parameter the
+ *  answer depends on, sorted by name. */
+function cacheKey(scope: string, params: TicketmasterParams): string {
 	const sorted = Object.keys(params)
 		.sort()
 		.map((name) => `${encodeURIComponent(name)}=${encodeURIComponent(params[name] ?? '')}`);
-	return `${KEY_PREFIX}${scope}:${sorted.join('&')}`;
+	return `${TICKETMASTER_KEY_PREFIX}${scope}:${KEY_VERSION}:${sorted.join('&')}`;
 }
 
 /** The default API root; a client on it keeps the root out of its keys. */
@@ -181,12 +183,12 @@ function pickSignature(pick: NonNullable<Exclude<TicketmasterImageSelection, str
 
 /** The image selection as key text: two selections that keep the same images give the same
  *  text. */
-export function imagesSignature(images: TicketmasterImageSelection): string {
+function imagesSignature(images: TicketmasterImageSelection): string {
 	return typeof images === 'string' ? images : `pick(${images.map(pickSignature).join(';')})`;
 }
 
 /** The collapse setting as key text. */
-export function collapseSignature(collapse: boolean | TicketmasterCollapseUpsellOptions): string {
+function collapseSignature(collapse: boolean | TicketmasterCollapseUpsellOptions): string {
 	if (typeof collapse === 'boolean') return collapse ? 'on' : 'off';
 	return [
 		collapse.upsellPattern === undefined ? '' : String(collapse.upsellPattern),

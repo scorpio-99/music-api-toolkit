@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMemoryCache } from '../../src/core/index';
 import type { TicketmasterRawEvent } from '../../src/ticketmaster/index';
 import { deferred } from '../core/helpers';
 import { NOW, eventsBody, rawEvent, respond, settle, testClient, throttled } from './fixtures';
@@ -74,10 +75,10 @@ describe('the session event index: age', () => {
 });
 
 describe('the session event index: failures', () => {
-	it('answers a failed read past the TTL while the entry is inside staleIfErrorMs', async () => {
+	it('answers a failed read past the TTL while the entry is inside maxStaleMs', async () => {
 		const { client } = testClient(
 			listThen(() => respond(500, {})),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		await settle(client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 23 * HOUR);
@@ -112,7 +113,7 @@ describe('the session event index: failures', () => {
 		for (const status of [401, 500]) {
 			const { client, calls } = testClient(
 				listThen(() => respond(status, {})),
-				{ transientRetries: 0 },
+				{ retry: { attempts: 1 } },
 			);
 			await settle(client.getEventsByVenue('V1'));
 			await expect(settle(client.getEvent('E1', { refresh: true }))).rejects.toMatchObject({ status });
@@ -120,10 +121,10 @@ describe('the session event index: failures', () => {
 		}
 	});
 
-	it('never answers with staleIfErrorMs: 0', async () => {
+	it('never answers with maxStaleMs: 0', async () => {
 		const { client } = testClient(
 			listThen(() => respond(500, {})),
-			{ transientRetries: 0, staleIfErrorMs: 0 },
+			{ retry: { attempts: 1 }, ttl: { maxStaleMs: 0 } },
 		);
 		await settle(client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 4 * HOUR);
@@ -158,19 +159,20 @@ describe('the session event index: fetch time', () => {
 
 	it('indexes the network copy of an event that a cached chunk and a network chunk both carry', async () => {
 		let name = 'First reading';
-		const { client, calls } = testClient(({ path }) =>
+		const route: Router = ({ path }) =>
 			path === '/events.json'
 				? respond(200, eventsBody([rawEvent({ id: 'E1', name })]))
-				: respond(500, {}),
-		);
-		await settle(client.getEventsByAttraction(ids(50)));
-		client.reset();
+				: respond(500, {});
+		// A second client on the same cache: the first chunk is stored, its index is empty.
+		const cache = createMemoryCache();
+		await settle(testClient(route, { cache }).client.getEventsByAttraction(ids(50)));
+		const { client, calls } = testClient(route, { cache });
 		vi.setSystemTime(NOW + 60_000);
 		name = 'Second reading';
 		const list = await settle(client.getEventsByAttraction(ids(60)));
 		expect(list.events.map((entry) => entry.name)).toEqual(['Second reading']);
 		expect((await settle(client.getEvent('E1')))?.name).toBe('Second reading');
-		expect(calls.map((call) => call.path)).toEqual(['/events.json', '/events.json']);
+		expect(calls.map((call) => call.path)).toEqual(['/events.json']);
 	});
 
 	it('keeps a single fetch that landed while a later chunk of a list was still loading', async () => {
@@ -233,5 +235,122 @@ describe('remembered packages', () => {
 		expect((await settle(client.getEvent('E1')))?.packages).toHaveLength(1);
 		vi.setSystemTime(NOW + 25 * HOUR);
 		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages).toBeUndefined();
+	});
+
+	// Everything below: a package is Event Content, and its age is counted from the response
+	// that carried it, whatever was read from a stored copy in between.
+	const LISTED = [
+		rawEvent({ id: 'E1' }),
+		rawEvent({ id: 'E2', name: 'Nova Lark - Tidewater Tour | Box Seat' }),
+	];
+
+	/** Lists answer while `up()`; the single-event endpoint always does. */
+	function listWhile(up: () => boolean, listed = (): TicketmasterRawEvent[] => LISTED): Router {
+		return ({ path }) => {
+			if (path !== '/events.json') return respond(200, rawEvent({ id: 'E1' }));
+			return up() ? respond(200, eventsBody(listed())) : respond(500, {});
+		};
+	}
+
+	it('are not made younger by a list answered from a stale copy', async () => {
+		let up = true;
+		const { client } = testClient(
+			listWhile(() => up),
+			{ retry: { attempts: 1 } },
+		);
+		await settle(client.getEventsByVenue('V1'));
+		up = false;
+		vi.setSystemTime(NOW + 23.9 * HOUR);
+		expect((await settle(client.getEventsByVenue('V1'))).events[0]?.packages).toHaveLength(1);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages).toHaveLength(1);
+		vi.setSystemTime(NOW + 24 * HOUR + 1);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages).toBeUndefined();
+		vi.setSystemTime(NOW + 47 * HOUR);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages).toBeUndefined();
+	});
+
+	it('are not made younger by a list or a page answered from the cache', async () => {
+		const { client, calls } = testClient(
+			listWhile(() => true),
+			{ ttl: { eventsMs: DAY } },
+		);
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.searchEvents({ venueId: 'V1' }));
+		vi.setSystemTime(NOW + 23 * HOUR);
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.searchEvents({ venueId: 'V1' }));
+		expect(calls).toHaveLength(2);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages).toHaveLength(1);
+		vi.setSystemTime(NOW + 46 * HOUR);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages).toBeUndefined();
+	});
+
+	it('carry the fetch time of a list another client stored', async () => {
+		const cache = createMemoryCache();
+		const route = listWhile(() => true);
+		await settle(testClient(route, { cache, ttl: { eventsMs: DAY } }).client.getEventsByVenue('V1'));
+		const { client, calls } = testClient(route, { cache, ttl: { eventsMs: DAY } });
+		vi.setSystemTime(NOW + 23 * HOUR);
+		await settle(client.getEventsByVenue('V1'));
+		expect(calls).toHaveLength(0);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages).toHaveLength(1);
+		vi.setSystemTime(NOW + 25 * HOUR);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages).toBeUndefined();
+	});
+
+	it('are not replaced by the older packages of a stored list', async () => {
+		const cache = createMemoryCache();
+		let seat = 'Box Seat';
+		const route = listWhile(
+			() => true,
+			() => [
+				rawEvent({ id: 'E1' }),
+				rawEvent({ id: 'E2', name: `Nova Lark - Tidewater Tour | ${seat}` }),
+			],
+		);
+		// Stored at the start: the venue list with the first reading.
+		await settle(testClient(route, { cache }).client.getEventsByVenue('V1'));
+		const { client } = testClient(route, { cache });
+		vi.setSystemTime(NOW + HOUR);
+		seat = 'VIP Packages';
+		await settle(client.getEventsNear({ latitude: 52.5, longitude: 13.4, radius: 20 }));
+		// The venue list comes from the cache and is an hour older than what the memo holds.
+		expect((await settle(client.getEventsByVenue('V1'))).events[0]?.packages?.[0]?.label).toBe(
+			'Box Seat',
+		);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.packages?.[0]?.label).toBe(
+			'VIP Packages',
+		);
+	});
+
+	it('date an indexed event by its oldest part when a package came from a stored chunk', async () => {
+		const cache = createMemoryCache();
+		// The upsell listing is in the first chunk (stored at the start), the standard event in
+		// the second one (fetched 20 h later).
+		const route: Router = ({ path, params }) => {
+			if (path !== '/events.json') return respond(500, {});
+			const first = (params.get('attractionId') ?? '').startsWith('A00');
+			return respond(200, eventsBody(first ? [LISTED[1]!] : [LISTED[0]!]));
+		};
+		await settle(
+			testClient(route, { cache, ttl: { eventsMs: DAY } }).client.getEventsByAttraction(ids(50)),
+		);
+		const { client, calls } = testClient(route, {
+			cache,
+			retry: { attempts: 1 },
+			ttl: { eventsMs: DAY, eventMs: DAY },
+		});
+		vi.setSystemTime(NOW + 20 * HOUR);
+		const list = await settle(client.getEventsByAttraction(ids(60)));
+		expect(list.events.map((entry) => entry.id)).toEqual(['E1']);
+		expect(list.events[0]?.packages).toHaveLength(1);
+		expect(calls).toHaveLength(1);
+		// Inside the single-event TTL counted from the OLDER chunk: answered from the index.
+		vi.setSystemTime(NOW + 23 * HOUR);
+		expect((await settle(client.getEvent('E1')))?.packages).toHaveLength(1);
+		expect(calls).toHaveLength(1);
+		// 5 h after the event's own fetch, 25 h after the package's: the index does not answer.
+		vi.setSystemTime(NOW + 25 * HOUR);
+		await expect(settle(client.getEvent('E1'))).rejects.toMatchObject({ status: 500 });
 	});
 });

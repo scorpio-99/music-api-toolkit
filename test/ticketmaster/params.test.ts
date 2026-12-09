@@ -1,18 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TicketmasterDeepPagingError, createTicketmasterClient } from '../../src/ticketmaster/index';
+import type {
+	TicketmasterCollapseUpsellOptions,
+	TicketmasterImageSelection,
+} from '../../src/ticketmaster/index';
 import {
-	assertExtraParams,
-	cacheKey,
-	collapseSignature,
+	DEFAULT_BASE_URL,
 	createTicketmasterKeys,
 	eventParams,
-	formatDateTime,
+	formatTicketmasterDateTime,
 	geoParams,
-	idList,
-	imagesSignature,
 	queryString,
 } from '../../src/ticketmaster/params';
-import type { EventParamDefaults } from '../../src/ticketmaster/params';
+import type { EventParamDefaults, TicketmasterParams } from '../../src/ticketmaster/params';
 import { NOW, eventsBody, rawEvent, recordingCache, respond, settle, testClient } from './fixtures';
 
 const DEFAULTS: EventParamDefaults = {
@@ -23,10 +23,34 @@ const DEFAULTS: EventParamDefaults = {
 	size: 100,
 };
 
+const STANDARD = { baseUrl: DEFAULT_BASE_URL, images: 'all', collapseUpsells: true } as const;
+
+/** A key of a client with the default settings. */
+function cacheKey(scope: string, params: TicketmasterParams): string {
+	return createTicketmasterKeys(STANDARD).key(scope, params);
+}
+
+/** How an image selection shows in a key. */
+function imagesSignature(images: TicketmasterImageSelection): string {
+	return createTicketmasterKeys({ ...STANDARD, images }).imageKey('x', {});
+}
+
+/** How a collapse setting shows in a key. */
+function collapseSignature(collapseUpsells: boolean | TicketmasterCollapseUpsellOptions): string {
+	return createTicketmasterKeys({ ...STANDARD, collapseUpsells }).collapseKey('x', {});
+}
+
+/** `extra` as the query builder checks it. */
+function assertExtraParams(extra: Readonly<Record<string, string>>): void {
+	eventParams({ extra }, DEFAULTS);
+}
+
 describe('date-time parameters', () => {
 	it('carry no milliseconds', () => {
-		expect(formatDateTime(Date.parse('2027-03-05T19:30:15.123Z'))).toBe('2027-03-05T19:30:15Z');
-		expect(formatDateTime(new Date('2027-03-05T19:30:15.999Z'))).toBe('2027-03-05T19:30:15Z');
+		expect(formatTicketmasterDateTime(Date.parse('2027-03-05T19:30:15.123Z'))).toBe(
+			'2027-03-05T19:30:15Z',
+		);
+		expect(formatTicketmasterDateTime(new Date('2027-03-05T19:30:15.999Z'))).toBe('2027-03-05T19:30:15Z');
 		const { params } = eventParams(
 			{ startDateTime: DEFAULTS.now, endDateTime: new Date(DEFAULTS.now + 1500) },
 			DEFAULTS,
@@ -102,8 +126,10 @@ describe('the geo filter', () => {
 
 describe('id lists and the query', () => {
 	it('sorts, de-duplicates and comma-joins id lists', () => {
-		expect(idList(['B', 'A', ' C ', 'A', ''])).toBe('A,B,C');
-		expect(idList('Z9')).toBe('Z9');
+		expect(eventParams({ attractionId: ['B', 'A', ' C ', 'A', ''] }, DEFAULTS).params.attractionId).toBe(
+			'A,B,C',
+		);
+		expect(eventParams({ venueId: 'Z9' }, DEFAULTS).params.venueId).toBe('Z9');
 		const one = eventParams({ attractionId: ['K2', 'K1'], venueId: ['V2', 'V1'] }, DEFAULTS);
 		const other = eventParams({ attractionId: ['K1', 'K2'], venueId: ['V1', 'V2'] }, DEFAULTS);
 		expect(one.params).toMatchObject({ attractionId: 'K1,K2', venueId: 'V1,V2' });
@@ -147,7 +173,7 @@ describe('id lists and the query', () => {
 	});
 
 	it('builds keys under the module prefix, independent of the parameter order', () => {
-		expect(cacheKey('events:list', { b: '2', a: '1' })).toBe('ticketmaster:v2:events:list:a=1&b=2');
+		expect(cacheKey('events:list', { b: '2', a: '1' })).toBe('ticketmaster:events:list:v1:a=1&b=2');
 		expect(cacheKey('events:list', { a: '1', b: '2' })).toBe(cacheKey('events:list', { b: '2', a: '1' }));
 	});
 });
@@ -301,8 +327,8 @@ describe('extra parameters', () => {
 
 describe('configuration in cache keys', () => {
 	it('gives equal selections equal text and different ones different text', () => {
-		expect(imagesSignature('all')).toBe('all');
-		expect(imagesSignature('none')).toBe('none');
+		expect(imagesSignature('all')).toBe('ticketmaster:x:v1:~images=all');
+		expect(imagesSignature('none')).toBe('ticketmaster:x:v1:~images=none');
 		expect(imagesSignature([{ minWidth: 300 }])).toBe(
 			imagesSignature([{ minWidth: 300, maxWidth: Number.POSITIVE_INFINITY, prefer: 'largest' }]),
 		);
@@ -342,10 +368,10 @@ describe('configuration in cache keys', () => {
 			...settings,
 			baseUrl: 'https://app.ticketmaster.com/discovery/v2',
 		});
-		expect(standard.key('venue', { id: 'V1' })).toBe('ticketmaster:v2:venue:id=V1');
-		expect(standard.imageKey('venue', { id: 'V1' })).toBe('ticketmaster:v2:venue:id=V1&~images=all');
+		expect(standard.key('venue', { id: 'V1' })).toBe('ticketmaster:venue:v1:id=V1');
+		expect(standard.imageKey('venue', { id: 'V1' })).toBe('ticketmaster:venue:v1:id=V1&~images=all');
 		expect(standard.collapseKey('venue-counts', { venueId: 'V1' })).toBe(
-			'ticketmaster:v2:venue-counts:venueId=V1&~collapse=on',
+			'ticketmaster:venue-counts:v1:venueId=V1&~collapse=on',
 		);
 
 		const proxied = createTicketmasterKeys({

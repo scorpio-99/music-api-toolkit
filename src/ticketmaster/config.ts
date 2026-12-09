@@ -1,6 +1,9 @@
-import { ConfigError, DEFAULT_TIMEOUT_MS, silentLogger } from '../core/index';
+import { ConfigError, DEFAULT_BACKOFF_MAX_MS, DEFAULT_TIMEOUT_MS, silentLogger } from '../core/index';
 import type { Cache, FetchLike, Logger } from '../core/index';
+import { guardLogger } from './callback';
 import { TICKETMASTER_PROVIDER } from './errors';
+import { resolveTicketmasterGenreRules } from './genre-conflict';
+import type { ResolvedTicketmasterGenreRules, TicketmasterGenreRules } from './genre-conflict';
 import { DEFAULT_BASE_URL } from './params';
 import type {
 	TicketmasterArtistRef,
@@ -22,18 +25,34 @@ export interface TicketmasterRateLimitConfig {
 	maxPerSecond?: number;
 	/** Minimum gap between two dispatches. Default `ceil(1000 / maxPerSecond)`. The per-second
 	 *  policy smooths per sub-second slice, so a full window fired back to back is itself a
-	 *  burst and is rejected although the count is in budget. */
+	 *  burst and is rejected although the count is in budget. The core limiter adds its safety
+	 *  margin (`DEFAULT_RATE_MARGIN_MS`) to a positive gap and to the one-second window. */
 	minSpacingMs?: number;
 	/** Pause of every lane after a per-second 429. Default 1000. */
 	spikeCooldownMs?: number;
 	/** Pause after a 429 with no classifiable body. Default 1500. */
 	unknownCooldownMs?: number;
-	/** Re-sends of one request after a non-quota 429. Default 3. */
-	maxThrottleRetries?: number;
-	/** Base of the linear wait between those re-sends (base × attempt). Default 2000. */
-	throttleRetryBaseMs?: number;
 	/** Quota block when a day-budget 429 carries no usable reset. Default 30 min. */
 	quotaBlockFallbackMs?: number;
+}
+
+/** When one request is sent again. Every re-send is a counted call against the day budget. */
+export interface TicketmasterRetryConfig {
+	/** Sends of one request that ends in a 5xx, a timeout or a network failure, the first
+	 *  included. A whole number >= 1. Default 2; 1 never re-sends. */
+	attempts: number;
+	/** The wait before the first such re-send; it doubles per attempt (plus up to 500 ms of
+	 *  jitter). Default 500. */
+	baseDelayMs: number;
+	/** The longest wait before any re-send, the ones after a 429 included. Default 10 000. */
+	maxDelayMs: number;
+	/** Sends of one request that is answered with a per-second or unclassified 429, the first
+	 *  included (a spent day quota is never re-sent). A whole number >= 1. Default 4. */
+	throttleAttempts: number;
+	/** The wait after such a 429 grows linearly: this figure times the number of sends so far,
+	 *  capped by `maxDelayMs`. Default 2000: the per-second window must have passed for every
+	 *  caller of the key, not only for this one. */
+	throttleBaseDelayMs: number;
 }
 
 export interface TicketmasterTtlConfig {
@@ -44,8 +63,10 @@ export interface TicketmasterTtlConfig {
 	eventMs: number;
 	/** Keyword searches (events, attractions, venues); instance memory only. Default 3 h. */
 	searchMs: number;
-	/** Attraction candidates behind `resolveAttraction`. Default 7 d (attractions are not
-	 *  Event Content). */
+	/** Attraction candidates behind `resolveAttraction`. Default 7 d: this library treats an
+	 *  attraction record (an act's name, ids and classification) as not being Event Content, so
+	 *  the 24-hour ceiling is not applied to it. That is this library's reading of the terms,
+	 *  which do not define the phrase; a caller who reads them otherwise sets 24 h or less. */
 	attractionCandidatesMs: number;
 	/** An EMPTY candidate list. Default 24 h: an artist gains an attraction with a tour. */
 	attractionMissMs: number;
@@ -53,12 +74,17 @@ export interface TicketmasterTtlConfig {
 	emptyArtistEventsMs: number;
 	/** Venue lists near a point, single venues, single attractions. Default 6 h. */
 	venuesMs: number;
+	/** How old a stored copy may be to answer a FAILED request. Default 24 h, which is also the
+	 *  most (`ConfigError` above it: the copy is Event Content); 0 = never. Never applies after
+	 *  a 401 or 403, to a read with `refresh`, or to a stored miss. */
+	maxStaleMs: number;
 }
 
 /** The longest an answer holding Event Content is kept or served, 24 hours. The rule it
  *  encodes: the provider's terms allow caching Event Content "for reasonable periods" only and
  *  name no figure; 24 hours is this library's ceiling for that phrase, not a number from the
- *  terms. The Event Content TTLs and `staleIfErrorMs` are refused above it (`ConfigError`). */
+ *  terms. The Event Content TTLs and `ttl.maxStaleMs` are refused above it (`ConfigError`), and
+ *  nothing the client holds in memory answers a read past it. */
 export const TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** The most decimal places a coordinate is sent with: 6 is about 0.1 m, finer than any
@@ -71,11 +97,16 @@ export interface TicketmasterClientConfig {
 	apiKey: string;
 	/** Default: the platform `fetch`. */
 	fetch?: FetchLike;
-	/** Default: an in-memory cache of this client's own. `false` switches caching off
-	 *  (concurrent identical calls still share one request). */
+	/** Default: an in-memory cache of this client's own. `false`: nothing is stored, neither in
+	 *  a cache nor in the client's own memory (search memo, event index, package memo);
+	 *  concurrent identical calls still share one request. */
 	cache?: Cache | false;
-	/** Default: silent. */
+	/** Default: silent. A logger that throws never fails a read. */
 	logger?: Logger;
+	/** The clock every age and every "upcoming" filter is read from, epoch ms. Default
+	 *  `Date.now`. The pacing of requests is not on it: waits are measured on the runtime's
+	 *  own clocks. */
+	now?: () => number;
 	/** Default 'https://app.ticketmaster.com/discovery/v2'. */
 	baseUrl?: string;
 	/** Discovery `locale`. Default '*': with a single locale, venues of events that cross
@@ -85,20 +116,20 @@ export interface TicketmasterClientConfig {
 	 *  `TICKETMASTER_MUSIC_SEGMENT_ID`; `null` removes the pin (sports, theatre and film
 	 *  listings then come back too). */
 	segmentId?: string | null;
-	/** Per-request timeout. Default 15 000. */
+	/** Per-request timeout, body read included. Greater than 0. Default 15 000. */
 	timeoutMs?: number;
+	/** The pacing of this instance's requests. Default: 2 per second, 500 ms apart (see the
+	 *  fields). The budget belongs to the KEY, so the figures hold only when one instance uses
+	 *  it. */
 	rateLimit?: TicketmasterRateLimitConfig;
-	/** Re-sends after a 5xx, a timeout or a network failure. Default 1; 0 disables. Each one
-	 *  spends a unit of the day budget. */
-	transientRetries?: number;
-	/** Defaults are hours on purpose (event data changes on a daily cadence). The ones that
-	 *  hold Event Content (`eventsMs`, `eventMs`, `searchMs`, `emptyArtistEventsMs`) are refused
-	 *  with a `ConfigError` above 24 h. */
+	/** When a request is sent again. Default `{ attempts: 2, baseDelayMs: 500, maxDelayMs:
+	 *  10 000, throttleAttempts: 4, throttleBaseDelayMs: 2000 }`. Kept low on purpose: every
+	 *  re-send spends a unit of the day budget. */
+	retry?: Partial<TicketmasterRetryConfig>;
+	/** Defaults are hours on purpose (event data changes on a daily cadence). The fields that
+	 *  hold Event Content (`eventsMs`, `eventMs`, `searchMs`, `emptyArtistEventsMs`,
+	 *  `maxStaleMs`) are refused with a `ConfigError` above 24 h. */
 	ttl?: Partial<TicketmasterTtlConfig>;
-	/** How old a stored copy may be to answer a failed request. Default 24 h, which is also the
-	 *  most (`ConfigError` above it); 0 = never. Never applies after a 401 or 403, to a read
-	 *  with `refresh`, or to a stored miss. */
-	staleIfErrorMs?: number;
 	/** Decimal places coordinates are rounded to, in the REQUEST and in the cache key alike.
 	 *  Default 2 (about 1.1 km). A whole number from 0 to `TICKETMASTER_MAX_COORDINATE_DECIMALS`
 	 *  (6); anything else is a `ConfigError`. */
@@ -109,40 +140,52 @@ export interface TicketmasterClientConfig {
 	/** Which images an event, venue or attraction keeps. Default 'all'. With picks only the
 	 *  picked images are kept: a 200-event page is mostly image arrays. */
 	images?: TicketmasterImageSelection;
-	/** Genres of the asking artist, for the same-name guard. Without it and without
-	 *  `artist.genres` the guard has no signal and never rejects. */
+	/** The word lists of the same-name guard. Default `TICKETMASTER_DEFAULT_GENRE_RULES`, which
+	 *  are ENGLISH genre names: with genres in another language the guard never rejects until
+	 *  the lists name them (see `TicketmasterGenreRules`). A field given here replaces the
+	 *  default list of that field. */
+	genreRules?: Partial<TicketmasterGenreRules>;
+	/** Genres of the asking artist, for the same-name guard. Default: none; without it and
+	 *  without `artist.genres` the guard has no signal and never rejects. A rejection rejects
+	 *  `resolveAttraction`. */
 	getArtistGenres?: (artist: TicketmasterArtistRef) => Promise<readonly string[]>;
-	/** Called for every response that carries rate-limit headers. */
-	onQuota?: (quota: TicketmasterQuotaSnapshot) => void;
-	/** Called for every 429, after classification, before any retry or throw. */
-	onRateLimit?: (event: TicketmasterRateLimitEvent) => void;
-	/** Called every time a read is answered from a stored copy because its request failed (see
-	 *  `staleIfErrorMs`), before that read resolves: the one signal that an answer is not the
+	/** Called for every response that carries rate-limit headers. Default: none. Like every
+	 *  callback here it may be `async`; what it throws or rejects with is logged (`warn`) and
+	 *  never fails the read. */
+	onQuota?: (quota: TicketmasterQuotaSnapshot) => unknown;
+	/** Called for every 429, after classification, before any retry or throw. Default: none. */
+	onRateLimit?: (event: TicketmasterRateLimitEvent) => unknown;
+	/** Default: none. Called every time a read is answered from a stored copy because its
+	 *  request failed (see `ttl.maxStaleMs`), before that read resolves: the one signal that an answer is not the
 	 *  API's present state. Once per request that failed and once per later read the same copy
 	 *  answers while the failure is held; callers that joined one request share its one call.
 	 *  Never called for a fresh cache hit, for a read with `refresh`, or for a failure that
 	 *  surfaces. */
-	onStale?: (event: TicketmasterStaleEvent) => void;
+	onStale?: (event: TicketmasterStaleEvent) => unknown;
 }
 
 export interface ResolvedTicketmasterConfig {
 	apiKey: string;
+	/** Guarded: calling it never throws. */
 	logger: Logger;
+	now: () => number;
+	/** `false` with `cache: false`: the client's own memory keeps nothing either. */
+	keep: boolean;
 	baseUrl: string;
 	locale: string;
 	segmentId: string | null;
 	timeoutMs: number;
 	rateLimit: Required<TicketmasterRateLimitConfig>;
-	transientRetries: number;
+	retry: TicketmasterRetryConfig;
 	ttl: TicketmasterTtlConfig;
-	staleIfErrorMs: number;
 	coordinateDecimals: number;
 	collapseUpsells: boolean | TicketmasterCollapseUpsellOptions;
 	images: TicketmasterImageSelection;
+	genreRules: ResolvedTicketmasterGenreRules;
 	getArtistGenres?: (artist: TicketmasterArtistRef) => Promise<readonly string[]>;
-	onQuota?: (quota: TicketmasterQuotaSnapshot) => void;
-	onRateLimit?: (event: TicketmasterRateLimitEvent) => void;
-	onStale?: (event: TicketmasterStaleEvent) => void;
+	onQuota?: (quota: TicketmasterQuotaSnapshot) => unknown;
+	onRateLimit?: (event: TicketmasterRateLimitEvent) => unknown;
+	onStale?: (event: TicketmasterStaleEvent) => unknown;
 }
 
 function fail(message: string): never {
@@ -170,6 +213,33 @@ function wholeNumber(name: string, value: number | undefined, fallback: number):
 	return resolved;
 }
 
+function positiveInteger(name: string, value: number | undefined, fallback: number): number {
+	const resolved = wholeNumber(name, value, fallback);
+	if (resolved < 1) fail(`\`${name}\` must be a whole number of at least 1.`);
+	return resolved;
+}
+
+function wordList(name: string, value: unknown): void {
+	if (value === undefined) return;
+	if (!Array.isArray(value) || value.some((word) => typeof word !== 'string')) {
+		fail(`\`${name}\` must be an array of strings.`);
+	}
+}
+
+function genreRules(rules: Partial<TicketmasterGenreRules> | undefined): ResolvedTicketmasterGenreRules {
+	if (rules !== undefined && (rules === null || typeof rules !== 'object')) {
+		fail('`genreRules` must be an object.');
+	}
+	wordList('genreRules.discriminativeMarkers', rules?.discriminativeMarkers);
+	wordList('genreRules.stopWords', rules?.stopWords);
+	const groups: unknown = rules?.aliasGroups;
+	if (groups !== undefined) {
+		if (!Array.isArray(groups)) fail('`genreRules.aliasGroups` must be an array of arrays of strings.');
+		for (const group of groups as unknown[]) wordList('genreRules.aliasGroups[]', group ?? null);
+	}
+	return resolveTicketmasterGenreRules(rules);
+}
+
 function coordinateDecimals(value: number | undefined): number {
 	const resolved = wholeNumber('coordinateDecimals', value, 2);
 	if (resolved > TICKETMASTER_MAX_COORDINATE_DECIMALS) {
@@ -192,10 +262,14 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 	}
 	const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) fail('`timeoutMs` must be a positive number.');
+	const now = config.now ?? Date.now;
+	if (typeof now !== 'function') fail('`now` must be a function returning epoch milliseconds.');
 
 	return {
 		apiKey,
-		logger: config.logger ?? silentLogger,
+		logger: guardLogger(config.logger ?? silentLogger),
+		now,
+		keep: config.cache !== false,
 		baseUrl: (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, ''),
 		locale: config.locale ?? '*',
 		segmentId: config.segmentId === undefined ? TICKETMASTER_MUSIC_SEGMENT_ID : config.segmentId,
@@ -217,23 +291,23 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 				config.rateLimit?.unknownCooldownMs,
 				1500,
 			),
-			maxThrottleRetries: wholeNumber(
-				'rateLimit.maxThrottleRetries',
-				config.rateLimit?.maxThrottleRetries,
-				3,
-			),
-			throttleRetryBaseMs: nonNegative(
-				'rateLimit.throttleRetryBaseMs',
-				config.rateLimit?.throttleRetryBaseMs,
-				2000,
-			),
 			quotaBlockFallbackMs: nonNegative(
 				'rateLimit.quotaBlockFallbackMs',
 				config.rateLimit?.quotaBlockFallbackMs,
 				30 * 60 * 1000,
 			),
 		},
-		transientRetries: wholeNumber('transientRetries', config.transientRetries, 1),
+		retry: {
+			attempts: positiveInteger('retry.attempts', config.retry?.attempts, 2),
+			baseDelayMs: nonNegative('retry.baseDelayMs', config.retry?.baseDelayMs, 500),
+			maxDelayMs: nonNegative('retry.maxDelayMs', config.retry?.maxDelayMs, DEFAULT_BACKOFF_MAX_MS),
+			throttleAttempts: positiveInteger('retry.throttleAttempts', config.retry?.throttleAttempts, 4),
+			throttleBaseDelayMs: nonNegative(
+				'retry.throttleBaseDelayMs',
+				config.retry?.throttleBaseDelayMs,
+				2000,
+			),
+		},
 		ttl: {
 			eventsMs: eventContentMs('ttl.eventsMs', config.ttl?.eventsMs, 3 * HOUR_MS),
 			eventMs: eventContentMs('ttl.eventMs', config.ttl?.eventMs, 3 * HOUR_MS),
@@ -250,11 +324,12 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 				6 * HOUR_MS,
 			),
 			venuesMs: nonNegative('ttl.venuesMs', config.ttl?.venuesMs, 6 * HOUR_MS),
+			maxStaleMs: eventContentMs('ttl.maxStaleMs', config.ttl?.maxStaleMs, 24 * HOUR_MS),
 		},
-		staleIfErrorMs: eventContentMs('staleIfErrorMs', config.staleIfErrorMs, 24 * HOUR_MS),
 		coordinateDecimals: coordinateDecimals(config.coordinateDecimals),
 		collapseUpsells: config.collapseUpsells ?? true,
 		images: config.images ?? 'all',
+		genreRules: genreRules(config.genreRules),
 		getArtistGenres: config.getArtistGenres,
 		onQuota: config.onQuota,
 		onRateLimit: config.onRateLimit,

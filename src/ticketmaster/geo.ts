@@ -6,7 +6,7 @@ function toRadians(degrees: number): number {
 }
 
 /** Great-circle (haversine) distance in kilometres. */
-export function distanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+export function ticketmasterDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
 	const dLat = toRadians(lat2 - lat1);
 	const dLon = toRadians(lon2 - lon1);
 	const a =

@@ -1,5 +1,6 @@
 import { resolveCache, resolveFetch } from '../core/index';
 import { createTicketmasterArtistApi } from './artist-match';
+import { notifyCaller } from './callback';
 import { createTicketmasterAttractionsApi } from './attractions';
 import { resolveTicketmasterConfig } from './config';
 import type { TicketmasterClientConfig } from './config';
@@ -15,7 +16,7 @@ import type {
 	TicketmasterAttractionEventsOptions,
 	TicketmasterAttractionMatch,
 	TicketmasterAttractionSearchOptions,
-	TicketmasterCallOptions,
+	TicketmasterReadOptions,
 	TicketmasterEvent,
 	TicketmasterEventList,
 	TicketmasterEventQuery,
@@ -25,6 +26,7 @@ import type {
 	TicketmasterPage,
 	TicketmasterQuotaSnapshot,
 	TicketmasterVenue,
+	TicketmasterVenueEventCounts,
 	TicketmasterVenueEventsOptions,
 	TicketmasterVenueSearchOptions,
 } from './model';
@@ -41,7 +43,7 @@ export interface TicketmasterClient {
 	/** ONE page of `/events`. With a `keyword` it is kept in instance memory only. */
 	searchEvents(
 		query: TicketmasterEventQuery,
-		options?: TicketmasterCallOptions,
+		options?: TicketmasterReadOptions,
 	): Promise<TicketmasterPage<TicketmasterEvent>>;
 	/** Reads pages until a short one, `maxItems`, or the deep-paging cap (`truncated`). */
 	listEvents(
@@ -49,8 +51,9 @@ export interface TicketmasterClient {
 		options?: TicketmasterListOptions,
 	): Promise<TicketmasterEventList>;
 	/** Upcoming events of one or many attractions; the ids are folded into requests of 50.
-	 *  When some of those requests fail it throws `TicketmasterIncompleteResultError` carrying
-	 *  what loaded; when all fail, the cause itself. `maxItems` applies per request of 50 ids. */
+	 *  With more than 50 ids, when some of those requests fail and at least one succeeds, it
+	 *  throws `TicketmasterIncompleteResultError` carrying what loaded; when all fail, the
+	 *  cause itself. `maxItems` applies per request of 50 ids. */
 	getEventsByAttraction(
 		attractionIds: string | readonly string[],
 		options?: TicketmasterAttractionEventsOptions,
@@ -66,20 +69,23 @@ export interface TicketmasterClient {
 	/** `null` means GONE (404 / 410) and nothing else; every other failure throws. An event a
 	 *  list of this instance delivered within the single-event TTL is answered without a
 	 *  request. */
-	getEvent(id: string, options?: TicketmasterCallOptions): Promise<TicketmasterEvent | null>;
-	/** Upcoming-event tallies per venue, counted from `/events` with the upsell collapse: the
-	 *  number `getEventsByVenue` would return, not the venue's `upcomingEventsTotal`. */
+	getEvent(id: string, options?: TicketmasterReadOptions): Promise<TicketmasterEvent | null>;
+	/** UPCOMING events per venue (start at or after the moment of the request), counted from
+	 *  `/events` with the upsell collapse: the number `getEventsByVenue(id, { upcomingOnly:
+	 *  true })` would return, not the venue's `upcomingEventsTotal`. Every asked id has an
+	 *  entry. `truncated` is true when the deep-paging cap ended the read: the tallies are then
+	 *  lower bounds. */
 	countEventsByVenue(
 		venueIds: readonly string[],
-		options?: TicketmasterCallOptions,
-	): Promise<Record<string, number>>;
+		options?: TicketmasterReadOptions,
+	): Promise<TicketmasterVenueEventCounts>;
 
 	// ---- attractions ----------------------------------------------------------------------
 	searchAttractions(
 		keyword: string,
 		options?: TicketmasterAttractionSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterAttraction>>;
-	getAttraction(id: string, options?: TicketmasterCallOptions): Promise<TicketmasterAttraction | null>;
+	getAttraction(id: string, options?: TicketmasterReadOptions): Promise<TicketmasterAttraction | null>;
 
 	// ---- venues ---------------------------------------------------------------------------
 	searchVenues(
@@ -90,7 +96,7 @@ export interface TicketmasterClient {
 		center: TicketmasterGeoCircle,
 		options?: TicketmasterVenueSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterVenue>>;
-	getVenue(id: string, options?: TicketmasterCallOptions): Promise<TicketmasterVenue | null>;
+	getVenue(id: string, options?: TicketmasterReadOptions): Promise<TicketmasterVenue | null>;
 
 	// ---- artist matching ------------------------------------------------------------------
 	/** Identity first (MusicBrainz id), then guarded name tiers. `null` is "no trustworthy
@@ -98,12 +104,14 @@ export interface TicketmasterClient {
 	 *  rejects. */
 	resolveAttraction(
 		artist: TicketmasterArtistRef,
-		options?: TicketmasterCallOptions,
+		options?: TicketmasterReadOptions,
 	): Promise<TicketmasterAttractionMatch | null>;
 	/** `resolveAttraction`, then `getEventsByAttraction`; without a match the guarded keyword
-	 *  fallback (ONE page: `truncated` says when the search had more). Rejects when
-	 *  `getArtistGenres` rejects during the resolve. `refresh` re-reads the events, not the
-	 *  attraction candidates: call `resolveAttraction` with it for those. */
+	 *  fallback (ONE page: `truncated` says when the search had more). `upcomingOnly` (default
+	 *  true) and `maxItems` hold on both paths; the fallback returns at most `maxItems` events
+	 *  and says `truncated` when it cut. Rejects when `getArtistGenres` rejects during the
+	 *  resolve. `refresh` re-reads the events, not the attraction candidates: call
+	 *  `resolveAttraction` with it for those. */
 	getEventsForArtist(
 		artist: TicketmasterArtistRef,
 		options?: TicketmasterArtistEventsOptions,
@@ -115,8 +123,12 @@ export interface TicketmasterClient {
 	/** Epoch ms until which the instance refuses calls after a spent day quota, else 0. The
 	 *  block lives in this instance only: a second one finds out with one request. */
 	quotaBlockedUntil(): number;
-	/** Drops the instance's session state (event index, package memo, search memo). The
-	 *  injected cache is the caller's to clear. */
+	/** Removes all stored Ticketmaster content this client can reach: its own memory (event
+	 *  index, package memo, search memo) and the cache — every entry of the client's own
+	 *  default cache, and the `ticketmaster:` entries of an injected one (other modules'
+	 *  entries in a shared cache stay; another client on the same cache loses its copies too).
+	 *  The limiter and a quota block are kept. Call it while no read is running: a request in
+	 *  flight still delivers its answer, and with an injected cache stores it. */
 	reset(): void;
 }
 
@@ -133,19 +145,19 @@ export function createTicketmasterClient(config: TicketmasterClientConfig): Tick
 	const context: TicketmasterContext = {
 		config: resolved,
 		transport: createTicketmasterTransport(resolved, fetch, limiter),
-		store: createTicketmasterStore(resolveCache(config.cache), resolved.staleIfErrorMs, (event) => {
-			// A callback of the caller must never fail a read.
-			try {
-				resolved.onStale?.(event);
-			} catch (error) {
-				resolved.logger.warn('ticketmaster: the `onStale` callback threw', {
-					error: error instanceof Error ? error.message : String(error),
-				});
-			}
+		store: createTicketmasterStore(resolveCache(config.cache), {
+			maxStaleMs: resolved.ttl.maxStaleMs,
+			now: resolved.now,
+			keep: resolved.keep,
+			ownsCache: config.cache === undefined || config.cache === false,
+			onStale: (event) => {
+				notifyCaller(resolved.logger, 'onStale', resolved.onStale, event);
+			},
 		}),
 		keys: createTicketmasterKeys(resolved),
-		eventIndex: createLru<IndexedEvent>(SESSION_EVENTS),
-		packageMemo: createLru<RememberedPackages>(SESSION_EVENTS),
+		// With `cache: false` nothing is kept, the client's own memory included.
+		eventIndex: createLru<IndexedEvent>(resolved.keep ? SESSION_EVENTS : 0),
+		packageMemo: createLru<RememberedPackages>(resolved.keep ? SESSION_EVENTS : 0),
 	};
 	const events = createTicketmasterEventsApi(context);
 	const attractions = createTicketmasterAttractionsApi(context);

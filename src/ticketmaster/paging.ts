@@ -13,7 +13,7 @@ export function clampPageSize(size: number | undefined, fallback: number): numbe
 /** How many pages of `size` can be read: 10 at 100, 5 at 200. A page is allowed only when
  *  `(page + 1) * size <= 1000`, which satisfies the API's rule for every size and never asks
  *  for a page reaching past item 1000. */
-export function maxPagesFor(size: number): number {
+export function ticketmasterMaxPagesFor(size: number): number {
 	return Math.floor(DEEP_PAGING_ITEMS / clampPageSize(size, 1));
 }
 

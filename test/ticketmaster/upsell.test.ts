@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { collapseUpsells, isUpsellName, packageLabel } from '../../src/ticketmaster/index';
+import {
+	collapseTicketmasterUpsells,
+	isTicketmasterUpsellName,
+	ticketmasterPackageLabel,
+} from '../../src/ticketmaster/index';
 import type { TicketmasterEvent } from '../../src/ticketmaster/index';
 import { event, rawAttraction, rawVenue } from './fixtures';
 
@@ -42,7 +46,10 @@ const STANDARD = listing('E1', 'Nova Lark - Tidewater Tour');
 
 describe('collapseUpsells', () => {
 	it('folds a box-seat listing into the standard event as a package', () => {
-		const collapsed = collapseUpsells([STANDARD, listing('E2', 'Nova Lark - Tidewater Tour | Box-Seat')]);
+		const collapsed = collapseTicketmasterUpsells([
+			STANDARD,
+			listing('E2', 'Nova Lark - Tidewater Tour | Box-Seat'),
+		]);
 		expect(collapsed).toHaveLength(1);
 		expect(collapsed[0]?.id).toBe('E1');
 		expect(collapsed[0]?.packages).toEqual([
@@ -57,7 +64,7 @@ describe('collapseUpsells', () => {
 	});
 
 	it('collects VIP, premium and package listings onto one standard event', () => {
-		const collapsed = collapseUpsells([
+		const collapsed = collapseTicketmasterUpsells([
 			listing('E2', 'Nova Lark | VIP Packages'),
 			STANDARD,
 			listing('E3', 'Northgate Premium - Nova Lark - Tidewater Tour'),
@@ -76,13 +83,13 @@ describe('collapseUpsells', () => {
 			venueId: 'V2',
 			venueName: 'Vinyl Room Harborview',
 		});
-		const collapsed = collapseUpsells([STANDARD, addOn]);
+		const collapsed = collapseTicketmasterUpsells([STANDARD, addOn]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
 		expect(collapsed[0]?.packages?.[0]?.id).toBe('E2');
 	});
 
 	it('keeps an upsell-named event when no standard sibling exists', () => {
-		const collapsed = collapseUpsells([listing('E2', 'Nova Lark | Platinum')]);
+		const collapsed = collapseTicketmasterUpsells([listing('E2', 'Nova Lark | Platinum')]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E2']);
 	});
 
@@ -90,7 +97,7 @@ describe('collapseUpsells', () => {
 		const otherDay = listing('E2', 'Nova Lark | VIP Packages', { day: '2027-03-06' });
 		const otherAct = listing('E3', 'The Harbor Lights | VIP Packages', { acts: ['The Harbor Lights'] });
 		const otherCity = listing('E4', 'Nova Lark | VIP Packages', { city: 'Eastmoor' });
-		const collapsed = collapseUpsells([STANDARD, otherDay, otherAct, otherCity]);
+		const collapsed = collapseTicketmasterUpsells([STANDARD, otherDay, otherAct, otherCity]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E1', 'E2', 'E3', 'E4']);
 		expect(collapsed[0]?.packages).toBeUndefined();
 	});
@@ -100,7 +107,7 @@ describe('collapseUpsells', () => {
 		const orphan = listing('E9', 'The Harbor Lights | Platinum', { acts: ['The Harbor Lights'] });
 		const input = [standard, listing('E2', 'Nova Lark | Box Seat'), orphan];
 		const snapshot = JSON.stringify(input);
-		const collapsed = collapseUpsells(input);
+		const collapsed = collapseTicketmasterUpsells(input);
 		expect(JSON.stringify(input)).toBe(snapshot);
 		expect(input).toHaveLength(3);
 		expect(collapsed[0]).not.toBe(standard);
@@ -114,16 +121,16 @@ describe('collapseUpsells', () => {
 			'Premiere Night with Nova Lark',
 			'Sweet Suiters Live',
 		];
-		for (const name of names) expect(isUpsellName(name), name).toBe(false);
+		for (const name of names) expect(isTicketmasterUpsellName(name), name).toBe(false);
 		const events = names.map((name, index) => listing(`E${String(index)}`, name));
-		expect(collapseUpsells(events)).toEqual(events);
+		expect(collapseTicketmasterUpsells(events)).toEqual(events);
 	});
 
 	it('matches via a shared lineup attraction when the first attraction is the package', () => {
 		const upsell = listing('E2', 'Northgate Premium Experience', {
 			acts: ['Northgate Premium', 'Nova Lark'],
 		});
-		const collapsed = collapseUpsells([STANDARD, upsell]);
+		const collapsed = collapseTicketmasterUpsells([STANDARD, upsell]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
 		expect(collapsed[0]?.packages?.[0]?.id).toBe('E2');
 	});
@@ -132,13 +139,13 @@ describe('collapseUpsells', () => {
 		const upsell = listing('E2', 'Vinyl Room Access - Nova Lark - Tidewater Tour', {
 			acts: ['Vinyl Room Harborview'],
 		});
-		const collapsed = collapseUpsells([STANDARD, upsell]);
+		const collapsed = collapseTicketmasterUpsells([STANDARD, upsell]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
 		expect(collapsed[0]?.packages?.[0]?.label).toBe('Vinyl Room Access');
 	});
 
 	it('catches fast-track, shuttle and platinum listings', () => {
-		const collapsed = collapseUpsells([
+		const collapsed = collapseTicketmasterUpsells([
 			STANDARD,
 			listing('E2', 'Nova Lark | Fast Track'),
 			listing('E3', 'Shuttlebus to Nova Lark'),
@@ -150,7 +157,7 @@ describe('collapseUpsells', () => {
 	});
 
 	it('drops orphan pure add-ons, which are never a standalone ticket', () => {
-		const collapsed = collapseUpsells([
+		const collapsed = collapseTicketmasterUpsells([
 			listing('E2', 'Vinyl Room - Northgate Arena', { acts: ['Vinyl Room Harborview'] }),
 			listing('E3', 'Shuttlebus to the arena', { acts: [] }),
 			listing('E4', 'Parking - Nova Lark'),
@@ -160,12 +167,14 @@ describe('collapseUpsells', () => {
 	});
 
 	it('drops an orphan whose only marker is a spelled-out "ticket not included"', () => {
-		expect(isUpsellName('Backstage Tour (Concert ticket not included)')).toBe(true);
-		expect(collapseUpsells([listing('E2', 'Backstage Tour (Concert ticket not included)')])).toEqual([]);
+		expect(isTicketmasterUpsellName('Backstage Tour (Concert ticket not included)')).toBe(true);
+		expect(
+			collapseTicketmasterUpsells([listing('E2', 'Backstage Tour (Concert ticket not included)')]),
+		).toEqual([]);
 	});
 
 	it('keeps orphan add-ons with dropOrphanAddOns: false', () => {
-		const collapsed = collapseUpsells([listing('E4', 'Parking - Nova Lark')], {
+		const collapsed = collapseTicketmasterUpsells([listing('E4', 'Parking - Nova Lark')], {
 			dropOrphanAddOns: false,
 		});
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E4']);
@@ -173,7 +182,7 @@ describe('collapseUpsells', () => {
 	});
 
 	it('flags orphan ticket variants as package listings and never flags standards', () => {
-		const collapsed = collapseUpsells([
+		const collapsed = collapseTicketmasterUpsells([
 			STANDARD,
 			listing('E7', 'The Harbor Lights | Box Seat', { acts: ['The Harbor Lights'] }),
 			listing('E8', 'Nova Lark | Platinum', { day: '2027-04-01' }),
@@ -186,7 +195,7 @@ describe('collapseUpsells', () => {
 	});
 
 	it('still folds an add-on onto its standard sibling as a package', () => {
-		const collapsed = collapseUpsells([STANDARD, listing('E4', 'Parking - Nova Lark')]);
+		const collapsed = collapseTicketmasterUpsells([STANDARD, listing('E4', 'Parking - Nova Lark')]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
 		expect(collapsed[0]?.packages?.[0]).toMatchObject({ id: 'E4', label: 'Parking' });
 	});
@@ -200,7 +209,7 @@ describe('collapseUpsells', () => {
 			acts: ['The Harbor Lights'],
 			venueId: 'V3',
 		});
-		const collapsed = collapseUpsells([STANDARD, other, upsell]);
+		const collapsed = collapseTicketmasterUpsells([STANDARD, other, upsell]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E1', 'E5']);
 		expect(collapsed[0]?.packages).toBeUndefined();
 		expect(collapsed[1]?.packages?.[0]?.id).toBe('E6');
@@ -215,7 +224,7 @@ describe('collapseUpsells', () => {
 			day: '2027-03-05',
 			dateTime: '2027-03-06T00:30:00Z',
 		});
-		const collapsed = collapseUpsells([show, addOn]);
+		const collapsed = collapseTicketmasterUpsells([show, addOn]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
 		expect(collapsed[0]?.packages?.[0]?.id).toBe('E2');
 	});
@@ -225,25 +234,28 @@ describe('collapseUpsells', () => {
 		const undatedUpsell = listing('E2', 'Nova Lark | VIP Packages', { undated: true });
 		const undatedAddOn = listing('E3', 'Parking - Nova Lark', { undated: true });
 		const input = [undatedStandard, undatedUpsell, undatedAddOn];
-		const collapsed = collapseUpsells(input);
+		const collapsed = collapseTicketmasterUpsells(input);
 		expect(collapsed).toEqual(input);
 		expect(collapsed[1]).toBe(undatedUpsell);
 	});
 
 	it('keeps packages an event already carries and adds no duplicate', () => {
 		const upsell = listing('E2', 'Nova Lark | Box Seat');
-		const once = collapseUpsells([STANDARD, upsell]);
-		const twice = collapseUpsells([...once, upsell, listing('E3', 'Nova Lark | VIP')]);
+		const once = collapseTicketmasterUpsells([STANDARD, upsell]);
+		const twice = collapseTicketmasterUpsells([...once, upsell, listing('E3', 'Nova Lark | VIP')]);
 		expect(twice[0]?.packages?.map((entry) => entry.id)).toEqual(['E2', 'E3']);
 	});
 
 	it('replaces the default pattern with a custom one', () => {
 		const golden = listing('E2', 'Nova Lark | Golden Circle');
 		const vip = listing('E3', 'Nova Lark | VIP Packages');
-		expect(collapseUpsells([STANDARD, golden]).map((entry) => entry.id)).toEqual(['E1', 'E2']);
+		expect(collapseTicketmasterUpsells([STANDARD, golden]).map((entry) => entry.id)).toEqual([
+			'E1',
+			'E2',
+		]);
 
 		// A global flag on the caller's pattern must not make every second test miss.
-		const collapsed = collapseUpsells(
+		const collapsed = collapseTicketmasterUpsells(
 			[STANDARD, golden, vip, listing('E4', 'Nova Lark | Golden Circle Early')],
 			{
 				upsellPattern: /golden circle/gi,
@@ -258,36 +270,38 @@ describe('collapseUpsells', () => {
 
 	it('replaces the add-on pattern with a custom one', () => {
 		const orphan = listing('E2', 'Nova Lark | Lounge');
-		expect(collapseUpsells([orphan]).map((entry) => entry.id)).toEqual(['E2']);
-		expect(collapseUpsells([orphan], { addOnPattern: /lounge/i })).toEqual([]);
+		expect(collapseTicketmasterUpsells([orphan]).map((entry) => entry.id)).toEqual(['E2']);
+		expect(collapseTicketmasterUpsells([orphan], { addOnPattern: /lounge/i })).toEqual([]);
 	});
 });
 
-describe('packageLabel', () => {
+describe('ticketmasterPackageLabel', () => {
 	it('takes the marked segment behind the pipe, the last one of several', () => {
-		expect(packageLabel('Nova Lark - Tidewater Tour | Box-Seat')).toBe('Box-Seat');
-		expect(packageLabel('Nova Lark | VIP Packages | Premium Lounge')).toBe('Premium Lounge');
-		expect(packageLabel('VIP | Nova Lark')).toBe('VIP');
+		expect(ticketmasterPackageLabel('Nova Lark - Tidewater Tour | Box-Seat')).toBe('Box-Seat');
+		expect(ticketmasterPackageLabel('Nova Lark | VIP Packages | Premium Lounge')).toBe('Premium Lounge');
+		expect(ticketmasterPackageLabel('VIP | Nova Lark')).toBe('VIP');
 	});
 
 	it('takes the marked prefix before the dash', () => {
-		expect(packageLabel('Northgate Premium - Nova Lark - Tidewater Tour')).toBe('Northgate Premium');
+		expect(ticketmasterPackageLabel('Northgate Premium - Nova Lark - Tidewater Tour')).toBe(
+			'Northgate Premium',
+		);
 	});
 
 	it('falls back to the trimmed full name', () => {
-		expect(packageLabel('  Nova Lark - Tidewater Tour  ')).toBe('Nova Lark - Tidewater Tour');
-		expect(packageLabel('Nova Lark - Platinum')).toBe('Nova Lark - Platinum');
-		expect(packageLabel('Nova Lark | Tidewater Tour')).toBe('Nova Lark | Tidewater Tour');
+		expect(ticketmasterPackageLabel('  Nova Lark - Tidewater Tour  ')).toBe('Nova Lark - Tidewater Tour');
+		expect(ticketmasterPackageLabel('Nova Lark - Platinum')).toBe('Nova Lark - Platinum');
+		expect(ticketmasterPackageLabel('Nova Lark | Tidewater Tour')).toBe('Nova Lark | Tidewater Tour');
 	});
 
 	it('uses a custom pattern', () => {
-		expect(packageLabel('Nova Lark | Golden Circle', /golden circle/i)).toBe('Golden Circle');
+		expect(ticketmasterPackageLabel('Nova Lark | Golden Circle', /golden circle/i)).toBe('Golden Circle');
 	});
 });
 
 describe('listings without a lineup', () => {
 	it('fold when the upsell title contains the standard title', () => {
-		const result = collapseUpsells([
+		const result = collapseTicketmasterUpsells([
 			listing('U', 'Club Night | VIP', { acts: [] }),
 			listing('S', 'Club Night', { acts: [] }),
 		]);
@@ -296,7 +310,7 @@ describe('listings without a lineup', () => {
 	});
 
 	it('do not fold onto another lineup-less event of the same city and day', () => {
-		const result = collapseUpsells([
+		const result = collapseTicketmasterUpsells([
 			listing('U', 'Club Night | VIP', { acts: [] }),
 			listing('S', 'Harbor Jazz Brunch', { acts: [] }),
 		]);
@@ -306,7 +320,7 @@ describe('listings without a lineup', () => {
 	});
 
 	it('do not fold a lineup-less upsell onto an act by title containment alone', () => {
-		const result = collapseUpsells([
+		const result = collapseTicketmasterUpsells([
 			listing('U', 'Club Night | VIP', { acts: [] }),
 			listing('S', 'Club', { acts: ['Other Act'] }),
 		]);
@@ -325,15 +339,17 @@ describe('an orphan add-on at a venue without a name', () => {
 	}
 
 	it('is told by the address line and dropped', () => {
-		expect(collapseUpsells([nameless('U', 'Nova Lark | Premium', 'Parking Road 1')])).toEqual([]);
+		expect(collapseTicketmasterUpsells([nameless('U', 'Nova Lark | Premium', 'Parking Road 1')])).toEqual(
+			[],
+		);
 	});
 
 	it('survives as a package listing at an ordinary address, or with dropOrphanAddOns: false', () => {
-		const kept = collapseUpsells([nameless('U', 'Nova Lark | Premium', '1 Quay Street')]);
+		const kept = collapseTicketmasterUpsells([nameless('U', 'Nova Lark | Premium', '1 Quay Street')]);
 		expect(kept.map((entry) => entry.id)).toEqual(['U']);
 		expect(kept[0]?.isPackageListing).toBe(true);
 		expect(
-			collapseUpsells([nameless('U', 'Nova Lark | Premium', 'Parking Road 1')], {
+			collapseTicketmasterUpsells([nameless('U', 'Nova Lark | Premium', 'Parking Road 1')], {
 				dropOrphanAddOns: false,
 			}),
 		).toHaveLength(1);

@@ -2,7 +2,7 @@ import type { TicketmasterContext } from './context';
 import type {
 	TicketmasterAttraction,
 	TicketmasterAttractionSearchOptions,
-	TicketmasterCallOptions,
+	TicketmasterReadOptions,
 	TicketmasterPage,
 	TicketmasterPageInfo,
 } from './model';
@@ -67,7 +67,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 	/** The single-resource path is taken per Ticketmaster documentation. */
 	async function getAttraction(
 		id: string,
-		options?: TicketmasterCallOptions,
+		options?: TicketmasterReadOptions,
 	): Promise<TicketmasterAttraction | null> {
 		const { value } = await store.cached<TicketmasterAttraction | null>(
 			keys.imageKey('attraction', { id, locale: config.locale }),
@@ -88,5 +88,3 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 
 	return { searchAttractions, getAttraction };
 }
-
-export type TicketmasterAttractionsApi = ReturnType<typeof createTicketmasterAttractionsApi>;

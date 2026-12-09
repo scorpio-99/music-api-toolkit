@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { compareEventsByStart, eventStartMs } from '../../src/ticketmaster/index';
-import { eventLocalDay, isDateOnly, undatedLast } from '../../src/ticketmaster/dates';
+import { compareTicketmasterEventsByStart, ticketmasterEventStartMs } from '../../src/ticketmaster/index';
+import { eventLocalDay, undatedLast } from '../../src/ticketmaster/dates';
 import { event } from './fixtures';
 
 function dateOnly(localDate: string) {
@@ -17,47 +17,49 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-describe('eventStartMs', () => {
+describe('ticketmasterEventStartMs', () => {
 	it('reads a date-only event as runtime-local midnight, not UTC midnight', () => {
 		vi.stubEnv('TZ', 'America/Los_Angeles');
 		// Proof that the zone took effect: this test means nothing at UTC.
 		expect(new Date(2027, 2, 5).getTimezoneOffset()).toBeGreaterThan(0);
 
-		const start = eventStartMs(dateOnly('2027-03-05'));
+		const start = ticketmasterEventStartMs(dateOnly('2027-03-05'));
 		expect(start).toBe(new Date(2027, 2, 5).getTime());
 		expect(start).not.toBe(Date.parse('2027-03-05'));
 
 		// West of Greenwich, UTC midnight is the previous evening: the date-only event of the
 		// 5th must still sort AFTER a show on the evening of the 4th.
 		const eveningBefore = instant('2027-03-05T04:00:00Z', '2027-03-04');
-		expect(compareEventsByStart(eveningBefore, dateOnly('2027-03-05'))).toBeLessThan(0);
+		expect(compareTicketmasterEventsByStart(eveningBefore, dateOnly('2027-03-05'))).toBeLessThan(0);
 	});
 
 	it('reads an instant as its instant', () => {
-		expect(eventStartMs(instant('2027-03-05T19:00:00Z'))).toBe(Date.parse('2027-03-05T19:00:00Z'));
+		expect(ticketmasterEventStartMs(instant('2027-03-05T19:00:00Z'))).toBe(
+			Date.parse('2027-03-05T19:00:00Z'),
+		);
 	});
 
 	it('is NaN for an undated event, even one with a placeholder day', () => {
-		expect(eventStartMs(undated)).toBeNaN();
+		expect(ticketmasterEventStartMs(undated)).toBeNaN();
 		expect(
-			eventStartMs(event({ dates: { start: { dateTBD: true, localDate: '2027-12-31' } } })),
+			ticketmasterEventStartMs(event({ dates: { start: { dateTBD: true, localDate: '2027-12-31' } } })),
 		).toBeNaN();
-		expect(eventStartMs(event({ dates: { start: { localDate: 'soon' } } }))).toBeNaN();
+		expect(ticketmasterEventStartMs(event({ dates: { start: { localDate: 'soon' } } }))).toBeNaN();
 	});
 });
 
-describe('compareEventsByStart', () => {
+describe('compareTicketmasterEventsByStart', () => {
 	it('sorts by instant and puts undated events last', () => {
 		const early = instant('2027-03-01T19:00:00Z');
 		const late = instant('2027-04-01T19:00:00Z');
 		const day = dateOnly('2027-03-15');
-		const sorted = [undated, late, day, early].sort(compareEventsByStart);
+		const sorted = [undated, late, day, early].sort(compareTicketmasterEventsByStart);
 		expect(sorted.map((entry) => entry.id)).toEqual([early.id, day.id, late.id, undated.id]);
 	});
 
 	it('keeps undated events in their given order', () => {
 		const other = event({ id: 'U2', dates: { start: { dateTBD: true } } });
-		expect(compareEventsByStart(undated, other)).toBe(0);
+		expect(compareTicketmasterEventsByStart(undated, other)).toBe(0);
 		expect(
 			undatedLast([undated, instant('2027-03-01T19:00:00Z'), other]).map((entry) => entry.id),
 		).toEqual(['I-2027-03-01T19:00:00Z', 'U', 'U2']);
@@ -77,7 +79,7 @@ describe('the venue day', () => {
 	});
 
 	it('recognises a date-only string', () => {
-		expect(isDateOnly('2027-03-05')).toBe(true);
-		expect(isDateOnly('2027-03-05T19:00:00Z')).toBe(false);
+		expect(Number.isFinite(ticketmasterEventStartMs(dateOnly('2027-03-05')))).toBe(true);
+		expect(ticketmasterEventStartMs(dateOnly('2027-03-05T19:00:00Z'))).toBeNaN();
 	});
 });

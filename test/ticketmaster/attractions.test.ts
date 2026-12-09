@@ -61,7 +61,7 @@ describe('searchAttractions', () => {
 			items: [],
 			page: { size: 20, number: 0, totalElements: 0, totalPages: 0 },
 		});
-		const failing = testClient(() => respond(500, {}), { transientRetries: 0 });
+		const failing = testClient(() => respond(500, {}), { retry: { attempts: 1 } });
 		await expect(settle(failing.client.searchAttractions('Nova Lark'))).rejects.toMatchObject({
 			status: 500,
 		});

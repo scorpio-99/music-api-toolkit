@@ -5,9 +5,34 @@ import {
 	toTicketmasterEvents,
 	toTicketmasterVenue,
 } from '../../src/ticketmaster/index';
-import type { TicketmasterRawEvent } from '../../src/ticketmaster/index';
-import { classificationGenres, mbidsOf, venueNameFromUrl } from '../../src/ticketmaster/transform';
+import type {
+	TicketmasterRawClassification,
+	TicketmasterRawEvent,
+	TicketmasterRawExternalLinks,
+} from '../../src/ticketmaster/index';
 import { MBID, rawAttraction, rawEvent, rawVenue } from './fixtures';
+
+/** The genre pair the transform reads out of classifications, as a lineup entry carries it. */
+function classificationGenres(classifications: TicketmasterRawClassification[] | undefined): {
+	genre?: string;
+	subGenre?: string;
+} {
+	const entry = toTicketmasterEvent(rawEvent({ attractions: [rawAttraction({ classifications })] }))
+		.attractions[0];
+	const genres: { genre?: string; subGenre?: string } = {};
+	if (entry?.genre !== undefined) genres.genre = entry.genre;
+	if (entry?.subGenre !== undefined) genres.subGenre = entry.subGenre;
+	return genres;
+}
+
+/** The name the transform recovers for a venue the API sent without one. */
+function venueNameFromUrl(url: string | undefined): string | undefined {
+	return toTicketmasterVenue(rawVenue({ name: undefined, url })).name;
+}
+
+function mbidsOf(externalLinks: TicketmasterRawExternalLinks | undefined): string[] {
+	return toTicketmasterAttraction(rawAttraction({ externalLinks })).mbids;
+}
 
 function withStatus(code: string) {
 	return toTicketmasterEvent(rawEvent({ dates: { start: { localDate: '2027-03-05' }, status: { code } } }));

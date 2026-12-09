@@ -3,7 +3,7 @@ import type { TicketmasterEvent } from './model';
 type WithStart = Pick<TicketmasterEvent, 'start'>;
 
 /** `YYYY-MM-DD` and nothing else. */
-export function isDateOnly(value: string): boolean {
+function isDateOnly(value: string): boolean {
 	return /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
@@ -22,7 +22,7 @@ export function eventLocalDay(event: WithStart): string | undefined {
  * shows of the evening before. No time-zone arithmetic happens here; `timezone` is on the
  * event for a caller that needs the exact venue instant.
  */
-export function eventStartMs(event: WithStart): number {
+export function ticketmasterEventStartMs(event: WithStart): number {
 	const { start } = event;
 	if (start.dateUndetermined) return Number.NaN;
 	if (start.dateTime !== undefined) return Date.parse(start.dateTime);
@@ -32,9 +32,9 @@ export function eventStartMs(event: WithStart): number {
 }
 
 /** Ascending by start; events without a usable start come last, in their given order. */
-export function compareEventsByStart(a: WithStart, b: WithStart): number {
-	const aMs = eventStartMs(a);
-	const bMs = eventStartMs(b);
+export function compareTicketmasterEventsByStart(a: WithStart, b: WithStart): number {
+	const aMs = ticketmasterEventStartMs(a);
+	const bMs = ticketmasterEventStartMs(b);
 	const aKnown = Number.isFinite(aMs);
 	const bKnown = Number.isFinite(bMs);
 	if (aKnown && bKnown) return aMs - bMs;

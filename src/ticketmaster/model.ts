@@ -3,7 +3,7 @@
 
 export type TicketmasterRequestPriority = 'high' | 'normal' | 'low';
 
-export interface TicketmasterCallOptions {
+export interface TicketmasterReadOptions {
 	/** Go to the network. The stored copy is replaced only on success; a failure SURFACES and is
 	 *  never answered from a stored copy (a read without `refresh` may be). Default false. */
 	refresh?: boolean;
@@ -79,7 +79,7 @@ export interface TicketmasterCollapseUpsellOptions {
 	dropOrphanAddOns?: boolean;
 }
 
-export interface TicketmasterListOptions extends TicketmasterCallOptions {
+export interface TicketmasterListOptions extends TicketmasterReadOptions {
 	/** Stop after this many items, rounded up to whole pages. Default: drain to the deep-paging
 	 *  cap. */
 	maxItems?: number;
@@ -113,14 +113,14 @@ export interface TicketmasterVenueEventsOptions extends TicketmasterListOptions 
 	upcomingOnly?: boolean;
 }
 
-export interface TicketmasterAttractionSearchOptions extends TicketmasterCallOptions {
+export interface TicketmasterAttractionSearchOptions extends TicketmasterReadOptions {
 	/** 1..200. Default 20. */
 	size?: number;
 	page?: number;
 	segmentId?: string | null;
 }
 
-export interface TicketmasterVenueSearchOptions extends TicketmasterCallOptions {
+export interface TicketmasterVenueSearchOptions extends TicketmasterReadOptions {
 	/** 1..200. Default 20. */
 	size?: number;
 	page?: number;
@@ -142,6 +142,8 @@ export interface TicketmasterArtistRef {
 	ids?: Readonly<Record<string, string>>;
 }
 
+/** `upcomingOnly` and `maxItems` hold on the keyword fallback as well: it asks for upcoming
+ *  events only (default true) and returns at most `maxItems` of them. */
 export interface TicketmasterArtistEventsOptions extends TicketmasterAttractionEventsOptions {
 	/** Run the keyword search when no attraction resolves. Default true. */
 	keywordFallback?: boolean;
@@ -166,6 +168,16 @@ export interface TicketmasterEventList {
 	total?: number;
 	/** True when the deep-paging cap or `maxItems` stopped the read before the last page: "the
 	 *  list ends here" and "the read stopped here" are different facts. */
+	truncated: boolean;
+}
+
+/** The answer of `countEventsByVenue`. */
+export interface TicketmasterVenueEventCounts {
+	/** Upcoming events per asked venue id, after the upsell collapse; 0 for a venue without
+	 *  any. */
+	counts: Record<string, number>;
+	/** True when the deep-paging cap stopped the read of at least one group of venues: the
+	 *  tallies are lower bounds, not the totals. */
 	truncated: boolean;
 }
 
@@ -327,7 +339,7 @@ export interface TicketmasterArtistEvents {
 	source: 'known-id' | 'attraction' | 'keyword' | 'none';
 	events: TicketmasterEvent[];
 	/** As on `TicketmasterEventList`. For source 'keyword': the search had more hits than the
-	 *  one page that was read. */
+	 *  one page that was read, or `maxItems` cut the list. */
 	truncated: boolean;
 }
 
@@ -375,7 +387,7 @@ export interface TicketmasterStaleEvent {
 	kind: TicketmasterStaleKind;
 	/** The failure the copy answered: what the call would have rejected with. */
 	error: unknown;
-	/** Time since the copy was fetched, at most `staleIfErrorMs`. */
+	/** Time since the copy was fetched, at most `ttl.maxStaleMs`. */
 	ageMs: number;
 }
 

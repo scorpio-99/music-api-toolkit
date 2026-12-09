@@ -160,8 +160,9 @@ export function testClient(router: Router, config: Partial<TicketmasterClientCon
 	const client = createTicketmasterClient({
 		apiKey: API_KEY,
 		fetch: fake.fetch,
-		rateLimit: { maxPerSecond: 500, minSpacingMs: 0, throttleRetryBaseMs: 10 },
+		rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
 		...config,
+		retry: { throttleBaseDelayMs: 10, ...config.retry },
 	});
 	return { client, ...fake };
 }

@@ -56,6 +56,8 @@ export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): 
 		return limiter.acquire(lane);
 	}
 
+	// The runtime's clock, not the client's injectable `now`: the block is handed to the core
+	// limiter, which measures it on the runtime's clocks.
 	function isPlausibleReset(resetAt: number | undefined): resetAt is number {
 		const now = Date.now();
 		return (

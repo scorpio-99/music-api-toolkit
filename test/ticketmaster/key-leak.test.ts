@@ -83,7 +83,7 @@ describe('the API key and a rejected fetch', () => {
 				fetch,
 				logger,
 				cache: false,
-				transientRetries: 0,
+				retry: { attempts: 1 },
 				rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
 			});
 
@@ -133,7 +133,7 @@ describe('the API key and a rejected fetch', () => {
 			apiKey: KEY,
 			fetch,
 			cache: false,
-			transientRetries: 0,
+			retry: { attempts: 1 },
 			rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
 		});
 		const error = await settle(
@@ -145,4 +145,83 @@ describe('the API key and a rejected fetch', () => {
 		expect((error as Error).cause).toBeInstanceOf(NetworkError);
 		expect(carriesKey(deepText(error) + inspect(error, { depth: 9, showHidden: true }))).toBe(false);
 	});
+
+	it('is taken out by value: a rejection that names the bare key, not the URL', async () => {
+		const lines: string[] = [];
+		const logger: Logger = {
+			debug: (message, context) => lines.push(message + JSON.stringify(context ?? {})),
+			warn: (message, context) => lines.push(message + JSON.stringify(context ?? {})),
+		};
+		// The key alone, in running text and in base64: nothing the request URL would give away.
+		const fetch: FetchLike = () =>
+			Promise.reject(
+				new Error(`credential ${KEY} refused`, {
+					cause: new Error(`header x-key ${Buffer.from(KEY).toString('base64')}`),
+				}),
+			);
+		const client = createTicketmasterClient({
+			apiKey: KEY,
+			fetch,
+			logger,
+			cache: false,
+			retry: { attempts: 1 },
+			rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+		});
+		const error = await settle(client.getEvent('E1').catch((caught: unknown) => caught));
+		expect(error).toBeInstanceOf(NetworkError);
+		const everything = [
+			deepText(error),
+			inspect(error, { depth: 9, showHidden: true }),
+			lines.join('\n'),
+		].join('\n');
+		expect(carriesKey(everything), everything).toBe(false);
+		expect(everything).not.toContain(Buffer.from(KEY).toString('base64'));
+	});
+
+	for (const [violation, status] of [
+		['SpikeArrestViolation', 429],
+		['QuotaViolation', 429],
+		['InvalidApiKey', 401],
+	] as const) {
+		it(`is taken out of a gateway error code that echoes it (${violation})`, async () => {
+			const lines: string[] = [];
+			const logger: Logger = {
+				debug: (message, context) => lines.push(message + JSON.stringify(context ?? {})),
+				warn: (message, context) => lines.push(message + JSON.stringify(context ?? {})),
+			};
+			const payloads: unknown[] = [];
+			const fetch: FetchLike = (url) => {
+				const body = JSON.stringify({
+					fault: { detail: { errorcode: `${url} key ${KEY} policies.ratelimit.${violation}` } },
+				});
+				return Promise.resolve({
+					ok: false,
+					status,
+					headers: { get: () => null },
+					json: async () => JSON.parse(body) as unknown,
+					text: async () => body,
+				});
+			};
+			const client = createTicketmasterClient({
+				apiKey: KEY,
+				fetch,
+				logger,
+				cache: false,
+				retry: { attempts: 1, throttleAttempts: 1 },
+				rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+				onRateLimit: (event) => payloads.push(event),
+			});
+			const error = await settle(client.getEvent('E1').catch((caught: unknown) => caught));
+			expect(error).toMatchObject({ status });
+			// The classification still reads the code.
+			expect(String((error as { code?: string }).code)).toContain(violation);
+			const everything = [
+				deepText(error),
+				inspect(error, { depth: 9, showHidden: true }),
+				JSON.stringify(payloads),
+				lines.join('\n'),
+			].join('\n');
+			expect(carriesKey(everything), everything).toBe(false);
+		});
+	}
 });
