@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TicketmasterQuotaError } from '../../src/ticketmaster/index';
+import { createTicketmasterLimiter } from '../../src/ticketmaster/limiter';
+import type { TicketmasterLimiterOptions } from '../../src/ticketmaster/limiter';
+import { BASE_URL, NOW } from './fixtures';
+
+const URL_OF_REQUEST = `${BASE_URL}/events.json?apikey=secret`;
+const HOUR = 60 * 60 * 1000;
+
+function limiterWith(overrides: Partial<TicketmasterLimiterOptions> = {}) {
+	return createTicketmasterLimiter({
+		maxPerSecond: 2,
+		minSpacingMs: 500,
+		spikeCooldownMs: 1000,
+		unknownCooldownMs: 1500,
+		quotaBlockFallbackMs: 30 * 60 * 1000,
+		...overrides,
+	});
+}
+
+/** Dispatch times (ms since the test start) of `count` acquires issued at once. */
+function dispatchTimes(limiter: ReturnType<typeof limiterWith>, count: number): number[] {
+	const times: number[] = [];
+	for (let index = 0; index < count; index++) {
+		void limiter.acquire().then(() => times.push(Date.now() - NOW));
+	}
+	return times;
+}
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+describe('the Ticketmaster limiter', () => {
+	it('keeps the minimum gap between two dispatches', async () => {
+		const times = dispatchTimes(limiterWith({ maxPerSecond: 5, minSpacingMs: 200 }), 3);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(times).toEqual([0, 200, 400]);
+	});
+
+	it('never dispatches more than the budget inside one sliding second', async () => {
+		const times = dispatchTimes(limiterWith({ maxPerSecond: 2, minSpacingMs: 100 }), 7);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(times).toHaveLength(7);
+		for (const start of times) {
+			expect(times.filter((time) => time >= start && time < start + 1000).length).toBeLessThanOrEqual(
+				2,
+			);
+		}
+	});
+
+	it('serves foreground waiters before earlier-queued background ones, in order within a lane', async () => {
+		const limiter = limiterWith();
+		const order: string[] = [];
+		void limiter.acquire().then(() => order.push('first'));
+		void limiter.acquire('background').then(() => order.push('background-1'));
+		void limiter.acquire('background').then(() => order.push('background-2'));
+		void limiter.acquire('foreground').then(() => order.push('foreground-1'));
+		void limiter.acquire().then(() => order.push('foreground-2'));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(order).toEqual(['first', 'foreground-1', 'foreground-2', 'background-1', 'background-2']);
+	});
+
+	it('refuses every call after a quota notice until the reset, and allows them after it', async () => {
+		const limiter = limiterWith();
+		const error = limiter.blockForQuota(NOW + 2 * HOUR, URL_OF_REQUEST);
+		expect(error).toBeInstanceOf(TicketmasterQuotaError);
+		expect(error.resetAt).toBe(NOW + 2 * HOUR);
+		expect(limiter.quotaBlockedUntil()).toBe(NOW + 2 * HOUR);
+		await expect(limiter.acquire()).rejects.toBe(error);
+		await expect(limiter.acquire('background')).rejects.toBe(error);
+
+		await vi.advanceTimersByTimeAsync(2 * HOUR + 1);
+		expect(limiter.quotaBlockedUntil()).toBe(0);
+		await expect(limiter.acquire()).resolves.toBeUndefined();
+	});
+
+	it('rejects the calls already queued when the quota runs out', async () => {
+		const limiter = limiterWith();
+		await limiter.acquire();
+		const queued = [limiter.acquire(), limiter.acquire('background')];
+		const outcomes = Promise.allSettled(queued);
+		const error = limiter.blockForQuota(NOW + HOUR, URL_OF_REQUEST);
+		for (const outcome of await outcomes) {
+			expect(outcome).toEqual({ status: 'rejected', reason: error });
+		}
+	});
+
+	it('pauses briefly after a spike and then continues', async () => {
+		const limiter = limiterWith();
+		await limiter.acquire();
+		limiter.cooldown('spike');
+		let dispatched = false;
+		void limiter.acquire().then(() => {
+			dispatched = true;
+		});
+		await vi.advanceTimersByTimeAsync(999);
+		expect(dispatched).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(dispatched).toBe(true);
+	});
+
+	it('pauses longer after an unclassified 429', async () => {
+		const limiter = limiterWith();
+		limiter.cooldown('unknown');
+		let dispatched = false;
+		void limiter.acquire().then(() => {
+			dispatched = true;
+		});
+		await vi.advanceTimersByTimeAsync(1499);
+		expect(dispatched).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(dispatched).toBe(true);
+	});
+
+	it('ignores a reset that is not a day counter and blocks for the fallback instead', () => {
+		const fallback = 30 * 60 * 1000;
+		expect(limiterWith().blockForQuota(NOW + 26 * HOUR, URL_OF_REQUEST).resetAt).toBe(NOW + fallback);
+		expect(limiterWith().blockForQuota(NOW - 1000, URL_OF_REQUEST).resetAt).toBe(NOW + fallback);
+		expect(limiterWith().blockForQuota(Number.NaN, URL_OF_REQUEST).resetAt).toBe(NOW + fallback);
+		expect(limiterWith().blockForQuota(undefined, URL_OF_REQUEST).resetAt).toBe(NOW + fallback);
+		expect(limiterWith().blockForQuota(NOW + 25 * HOUR, URL_OF_REQUEST).resetAt).toBe(NOW + 25 * HOUR);
+	});
+
+	it('schedules ONE finite wait for a cooldown with an empty window (no busy loop)', async () => {
+		const limiter = limiterWith();
+		limiter.cooldown('spike');
+		let dispatched = false;
+		void limiter.acquire().then(() => {
+			dispatched = true;
+		});
+		expect(vi.getTimerCount()).toBe(1);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(dispatched).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('keeps the key out of the quota error', () => {
+		const error = limiterWith().blockForQuota(NOW + HOUR, URL_OF_REQUEST);
+		expect(error.url).toBe(`${BASE_URL}/events.json`);
+		expect(error.message).not.toContain('secret');
+		expect(error.status).toBe(429);
+	});
+});
