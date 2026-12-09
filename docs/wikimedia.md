@@ -187,8 +187,9 @@ you can override, and every count is kept by one client instance on the device's
 The limits are counted per client instance. A second instance, another process, or other devices
 behind one IP address share the provider's budget, and the library cannot see that.
 
-The defaults follow the published limits for unauthenticated clients. Raise a limit, or shorten a
-pause, only when you have an agreement with the Wikimedia Foundation that allows it.
+The defaults are at or below the published limits for unauthenticated requests; the library does
+not check a raised value against them. Wikimedia points high-volume and commercial users to
+Wikimedia Enterprise.
 
 ## Errors
 
