@@ -1,7 +1,8 @@
 import type { WikimediaRequestPriority } from '../wikimedia/index';
 import { WIKIDATA_HOST, wrapOptions, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
-import { assertLanguage, assertQid, editionOfSiteId, isQid, siteIdOfEdition } from './ids';
+import { editionOfSiteId, siteIdOfEdition } from './editions';
+import { assertLanguage, assertQid, isWikidataQid } from './ids';
 import { labelKey, sitelinksKey } from './keys';
 import type { WikidataEntitySitelinks, WikidataReadOptions } from './types';
 
@@ -20,7 +21,7 @@ interface EntityRecord {
 }
 
 function uniqueQids(qids: readonly string[]): string[] {
-	if (!Array.isArray(qids)) throw new TypeError('Expected an array of Wikidata item ids.');
+	if (!Array.isArray(qids)) throw new TypeError('wikidata: expected an array of Wikidata item ids.');
 	const unique = new Set<string>();
 	for (const qid of qids as readonly unknown[]) {
 		assertQid(qid);
@@ -114,7 +115,7 @@ async function readPerItem<V>(
 }
 
 /** The Wikipedia titles of one entity: language editions only, limited to `sites` if given. */
-export function parseSitelinks(
+function parseSitelinks(
 	entity: EntityRecord,
 	askedQid: string,
 	sites: ReadonlySet<string> | null,
@@ -126,7 +127,7 @@ export function parseSitelinks(
 		const title = link?.title;
 		if (edition !== null && typeof title === 'string' && title !== '') titles[edition] = title;
 	}
-	return { qid: isQid(entity.id) ? entity.id : askedQid, titles };
+	return { qid: isWikidataQid(entity.id) ? entity.id : askedQid, titles };
 }
 
 export async function getSitelinks(
@@ -139,7 +140,9 @@ export async function getSitelinks(
 	let sites: string[] | null = null;
 	if (languages !== 'all') {
 		if (!Array.isArray(languages) || languages.length === 0) {
-			throw new TypeError('`languages` must be a non-empty array of edition codes, or "all".');
+			throw new TypeError(
+				'wikidata: `languages` must be a non-empty array of edition codes, or "all".',
+			);
 		}
 		for (const language of languages) assertLanguage(language);
 		sites = [...new Set((languages as readonly string[]).map(siteIdOfEdition))].sort();
@@ -185,7 +188,7 @@ export async function getLabels(
 ): Promise<Record<string, string | null>> {
 	const ids = uniqueQids(qids);
 	if (!Array.isArray(options?.languages) || options.languages.length === 0) {
-		throw new TypeError('`languages` must be a non-empty array of language codes.');
+		throw new TypeError('wikidata: `languages` must be a non-empty array of language codes.');
 	}
 	for (const language of options.languages) assertLanguage(language);
 	const order = [...new Set<string>([...(options.languages as readonly string[]), MULTILINGUAL])];

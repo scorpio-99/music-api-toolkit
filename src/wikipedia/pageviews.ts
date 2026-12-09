@@ -3,8 +3,8 @@ import { articleId, normalizeArticle, pageviewTitleSegment } from './article';
 import type { WikipediaContext } from './context';
 import { WikipediaResponseError } from './errors';
 import { pageviewsKey } from './keys';
-import { resolvePageviewWindow } from './pageview-window';
-import { measurePageviewSpike, resolveSpikeOptions } from './spike';
+import { resolveWikipediaPageviewWindow } from './pageview-window';
+import { SPIKE_LEAD_IN_DAYS, measureWikipediaPageviewSpike, resolveSpikeOptions } from './spike';
 import type {
 	WikipediaArticle,
 	WikipediaPageviewAccess,
@@ -15,7 +15,7 @@ import type {
 	WikipediaPageviewSpike,
 	WikipediaPageviewSpikeReadOptions,
 	WikipediaPageviewTotal,
-	WikipediaRequestOptions,
+	WikipediaReadOptions,
 	WikipediaResolvedPageviewWindow,
 } from './types';
 
@@ -26,7 +26,7 @@ const AGENTS: readonly string[] = ['user', 'all-agents', 'spider', 'automated'];
 export function assertAccess(access: string): WikipediaPageviewAccess {
 	if (!ACCESS.includes(access)) {
 		throw new TypeError(
-			`Unknown pageview access ${JSON.stringify(access)}: one of ${ACCESS.join(', ')}.`,
+			`wikipedia: unknown pageview access ${JSON.stringify(access)}: one of ${ACCESS.join(', ')}.`,
 		);
 	}
 	return access as WikipediaPageviewAccess;
@@ -34,7 +34,9 @@ export function assertAccess(access: string): WikipediaPageviewAccess {
 
 export function assertAgent(agent: string): WikipediaPageviewAgent {
 	if (!AGENTS.includes(agent)) {
-		throw new TypeError(`Unknown pageview agent ${JSON.stringify(agent)}: one of ${AGENTS.join(', ')}.`);
+		throw new TypeError(
+			`wikipedia: unknown pageview agent ${JSON.stringify(agent)}: one of ${AGENTS.join(', ')}.`,
+		);
 	}
 	return agent as WikipediaPageviewAgent;
 }
@@ -51,7 +53,7 @@ interface PageviewRead {
 function resolveRead(context: WikipediaContext, options: WikipediaPageviewOptions | undefined): PageviewRead {
 	const defaults = context.pageviews;
 	return {
-		window: resolvePageviewWindow(options?.window ?? defaults.window, context.now(), {
+		window: resolveWikipediaPageviewWindow(options?.window ?? defaults.window, context.now(), {
 			monthPublishLagDays: options?.monthPublishLagDays ?? defaults.monthPublishLagDays,
 			dayPublishLagDays: options?.dayPublishLagDays ?? defaults.dayPublishLagDays,
 		}),
@@ -69,7 +71,7 @@ async function fetchSeries(
 	context: WikipediaContext,
 	article: WikipediaArticle,
 	read: PageviewRead,
-	options: WikipediaRequestOptions | undefined,
+	options: WikipediaReadOptions | undefined,
 ): Promise<WikipediaPageviewSeries> {
 	const { window, access, agent } = read;
 	const url =
@@ -107,7 +109,7 @@ async function readSeries(
 	context: WikipediaContext,
 	article: WikipediaArticle,
 	read: PageviewRead,
-	options: WikipediaRequestOptions | undefined,
+	options: WikipediaReadOptions | undefined,
 ): Promise<WikipediaPageviewSeries> {
 	const { window, access, agent } = read;
 	const series = await context.cache.wrap<WikipediaPageviewSeries>(
@@ -140,7 +142,7 @@ async function readSeries(
 /** The distinct articles in input order, each validated before any request is sent. The same
  *  edition with two different titles is two articles. */
 function distinct(articles: readonly WikipediaArticle[]): WikipediaArticle[] {
-	if (!Array.isArray(articles)) throw new TypeError('`articles` is an array of articles.');
+	if (!Array.isArray(articles)) throw new TypeError('wikipedia: `articles` is an array of articles.');
 	const seen = new Set<string>();
 	const result: WikipediaArticle[] = [];
 	for (const article of articles as readonly WikipediaArticle[]) {
@@ -162,7 +164,7 @@ async function readEach(
 	context: WikipediaContext,
 	articles: readonly WikipediaArticle[],
 	read: PageviewRead,
-	options: WikipediaRequestOptions | undefined,
+	options: WikipediaReadOptions | undefined,
 ): Promise<WikipediaPageviewSeries[]> {
 	const result: WikipediaPageviewSeries[] = [];
 	for (const article of articles) {
@@ -206,12 +208,14 @@ export async function getPageviewSpike(
 	const { recentDays, baselineDays } = resolveSpikeOptions(options);
 	const list = distinct(articles);
 	if (list.length === 0) return null;
-	// The window is the measure's own; which traffic is counted is the caller's choice, and it
-	// is part of each series' cache key.
+	// The window is the measure's own: both periods and, in front of them, the days that show
+	// the article existed when the baseline began. Without those, one day without views at the
+	// baseline's start would read as "too young". Which traffic is counted is the caller's
+	// choice, and it is part of each series' cache key.
 	const read = resolveRead(context, {
-		window: { kind: 'days', count: recentDays + baselineDays },
+		window: { kind: 'days', count: recentDays + baselineDays + SPIKE_LEAD_IN_DAYS },
 		access: options?.access,
 		agent: options?.agent,
 	});
-	return measurePageviewSpike(await readEach(context, list, read, options), options);
+	return measureWikipediaPageviewSpike(await readEach(context, list, read, options), options);
 }

@@ -1,21 +1,21 @@
 import type { WikipediaArticle, WikipediaBiographyCleanupRules } from './types';
 
 /** Opt-in rules for English articles: respelling aids and the "(born …)" clause. */
-export const enBiographyCleanup: WikipediaBiographyCleanupRules = Object.freeze({
+export const wikipediaEnBiographyCleanup: WikipediaBiographyCleanupRules = Object.freeze({
 	pronunciationWords: Object.freeze(['pronunciation']),
 	parentheticalWords: Object.freeze(['born']),
 });
 
 /** Opt-in rules for German articles: "Aussprache" aids, the "(* 4. April 1998 in …)" birth
  *  convention and the legal-name clauses. */
-export const deBiographyCleanup: WikipediaBiographyCleanupRules = Object.freeze({
+export const wikipediaDeBiographyCleanup: WikipediaBiographyCleanupRules = Object.freeze({
 	pronunciationWords: Object.freeze(['Aussprache']),
 	parentheticalWords: Object.freeze(['geboren', 'geb.', 'bürgerlich', 'eigentlich']),
 	parentheticalPrefixes: Object.freeze(['*']),
 });
 
 /** Concatenates rule lists; `transform`s run in argument order. */
-export function mergeCleanupRules(
+export function mergeWikipediaCleanupRules(
 	...rules: readonly (WikipediaBiographyCleanupRules | undefined)[]
 ): WikipediaBiographyCleanupRules {
 	const pronunciationWords: string[] = [];

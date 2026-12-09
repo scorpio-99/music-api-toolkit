@@ -1,5 +1,5 @@
 import { wrapOptions, type WikidataContext } from './context';
-import { getClaims, itemIdOf } from './claims';
+import { getClaims, wikidataItemIdOf } from './claims';
 import { getLabels } from './entities';
 import { assertLanguage, assertQid } from './ids';
 import { genresKey } from './keys';
@@ -15,12 +15,13 @@ export async function getGenres(
 ): Promise<WikidataEntityLabel[]> {
 	assertQid(qid);
 	if (!Array.isArray(options?.languages) || options.languages.length === 0) {
-		throw new TypeError('`languages` must be a non-empty array of language codes.');
+		throw new TypeError('wikidata: `languages` must be a non-empty array of language codes.');
 	}
 	for (const language of options.languages) assertLanguage(language);
 	const languages = options.languages as readonly string[];
 	const limit = options.limit ?? DEFAULT_GENRE_LIMIT;
-	if (!Number.isInteger(limit) || limit < 1) throw new RangeError('`limit` must be a positive integer.');
+	if (!Number.isInteger(limit) || limit < 1)
+		throw new RangeError('wikidata: `limit` must be a positive integer.');
 	// A refresh reaches the claims: the assembled list is only as new as what it is built from.
 	// The labels of the genre items stay cached reads; a label is not what a refresh is after.
 	const { priority, refresh } = options;
@@ -32,7 +33,7 @@ export async function getGenres(
 			const claims = await getClaims(context, qid, GENRE_PROPERTY, { priority, refresh });
 			const genreIds: string[] = [];
 			for (const claim of claims) {
-				const id = itemIdOf(claim.value);
+				const id = wikidataItemIdOf(claim.value);
 				if (id !== null && !genreIds.includes(id)) genreIds.push(id);
 			}
 			const kept = genreIds.slice(0, limit);

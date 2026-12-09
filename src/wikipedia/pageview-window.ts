@@ -1,7 +1,7 @@
 import type { WikipediaPageviewWindow, WikipediaResolvedPageviewWindow } from './types';
 
 /** First day the per-article pageview data exists. */
-export const PAGEVIEWS_FIRST_DAY = '20150701';
+export const WIKIPEDIA_PAGEVIEWS_FIRST_DAY = '20150701';
 
 export const DEFAULT_MONTH_PUBLISH_LAG_DAYS = 3;
 export const DEFAULT_DAY_PUBLISH_LAG_DAYS = 2;
@@ -30,7 +30,7 @@ export function parseDay(day: string): number | null {
 function assertCount(count: number): void {
 	if (!Number.isInteger(count) || count < 1) {
 		throw new RangeError(
-			`A pageview window needs a whole \`count\` of at least 1, got ${String(count)}.`,
+			`wikipedia: a pageview window needs a whole \`count\` of at least 1, got ${String(count)}.`,
 		);
 	}
 }
@@ -38,7 +38,7 @@ function assertCount(count: number): void {
 function lagOf(name: string, value: number | undefined, fallback: number): number {
 	const lag = value ?? fallback;
 	if (!Number.isFinite(lag) || lag < 0) {
-		throw new RangeError(`\`${name}\` must be a non-negative number, got ${String(lag)}.`);
+		throw new RangeError(`wikipedia: \`${name}\` must be a non-negative number, got ${String(lag)}.`);
 	}
 	return lag;
 }
@@ -53,7 +53,7 @@ function ordered(
 	const from = Math.max(start, FIRST_DAY_MS);
 	if (from > end) {
 		throw new RangeError(
-			`The pageview window ends (${formatDay(end)}) before it starts (${formatDay(from)}); per-article data begins on ${PAGEVIEWS_FIRST_DAY}.`,
+			`wikipedia: the pageview window ends (${formatDay(end)}) before it starts (${formatDay(from)}); per-article data begins on ${WIKIPEDIA_PAGEVIEWS_FIRST_DAY}.`,
 		);
 	}
 	return { start: formatDay(from), end: formatDay(end), granularity };
@@ -69,23 +69,25 @@ function ordered(
  *
  * Throws `RangeError` for a count below 1, a malformed date or a start after the end.
  */
-export function resolvePageviewWindow(
+export function resolveWikipediaPageviewWindow(
 	window: WikipediaPageviewWindow,
 	now: number,
 	lags?: { monthPublishLagDays?: number; dayPublishLagDays?: number },
 ): WikipediaResolvedPageviewWindow {
-	if (!Number.isFinite(now)) throw new RangeError('`now` must be a time in epoch milliseconds.');
+	if (!Number.isFinite(now)) throw new RangeError('wikipedia: `now` must be a time in epoch milliseconds.');
 
 	if (window.kind === 'range') {
 		const start = parseDay(window.start);
 		const end = parseDay(window.end);
 		if (start === null || end === null) {
-			throw new RangeError('A pageview range takes `start` and `end` as real "YYYYMMDD" days.');
+			throw new RangeError(
+				'wikipedia: a pageview range takes `start` and `end` as real "YYYYMMDD" days.',
+			);
 		}
 		if (window.granularity !== 'daily' && window.granularity !== 'monthly') {
-			throw new RangeError('A pageview range is "daily" or "monthly".');
+			throw new RangeError('wikipedia: a pageview range is "daily" or "monthly".');
 		}
-		if (start > end) throw new RangeError('A pageview range must not start after it ends.');
+		if (start > end) throw new RangeError('wikipedia: a pageview range must not start after it ends.');
 		return ordered(start, end, window.granularity);
 	}
 
@@ -108,5 +110,5 @@ export function resolvePageviewWindow(
 		return ordered(start, end, 'monthly');
 	}
 
-	throw new RangeError('Unknown pageview window kind.');
+	throw new RangeError('wikipedia: unknown pageview window kind.');
 }

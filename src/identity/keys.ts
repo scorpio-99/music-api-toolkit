@@ -3,7 +3,7 @@
 // internal and may change between releases.
 
 /** FNV-1a, 32 bit, in base 36: a short stable tag for a configuration, not a security hash. */
-export function shortHash(text: string): string {
+function shortHash(text: string): string {
 	let hash = 0x811c9dc5;
 	for (let index = 0; index < text.length; index++) {
 		hash ^= text.charCodeAt(index);
@@ -50,7 +50,7 @@ export function entityLinksKey(config: string, qid: string): string {
  *  statement about that name, and another spelling of the artist must not be answered by it.
  *  Last, because it is free text and may contain the separator. */
 export function nameMatchKey(config: string, appleArtistId: string, foldedName: string): string {
-	return `identity:name:v2:${config}:${appleArtistId}:${foldedName}`;
+	return `identity:name:v1:${config}:${appleArtistId}:${foldedName}`;
 }
 
 /** The MusicBrainz artist id behind the Apple URL forms (`null` = none stored). */

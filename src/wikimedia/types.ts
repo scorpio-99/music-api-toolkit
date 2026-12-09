@@ -10,70 +10,92 @@ export type WikimediaRequestPriority = 'high' | 'normal' | 'low';
 export interface WikimediaLimits {
 	/** Requests at once on the Action API (`/w/api.php`), counted across EVERY host,
 	 *  wikidata.org included. Default 1: the published ceiling for a client without an
-	 *  agreement, read strictly (one lane for all hosts, not one per host). */
+	 *  agreement, read strictly (one lane for all hosts, not one per host). A positive
+	 *  integer. */
 	actionConcurrency?: number;
 	/** Requests at once on everything else (REST endpoints). Default 3, the published ceiling
-	 *  for a client without an agreement. */
+	 *  for a client without an agreement. A positive integer. */
 	restConcurrency?: number;
 	/** Requests at once on the metrics endpoints (`wikimedia.org/api/rest_v1/metrics/…`,
 	 *  pageviews included). Default 1: per the Analytics API documentation a client waits for
-	 *  each answer before it sends the next request. */
+	 *  each answer before it sends the next request. A positive integer. */
 	metricsConcurrency?: number;
-	/** Minimum start-to-start spacing inside ONE lane. Default 250 ms. `0` switches the spacing
-	 *  off. It smooths a lane's burst; it does not bound the client, because the lanes run side
-	 *  by side — `requestsPerSecond` does. */
+	/** Minimum start-to-start spacing inside ONE lane. Default 250 ms; a non-negative number,
+	 *  `0` switches the spacing off. It smooths a lane's burst; it does not bound the client,
+	 *  because the lanes run side by side — `requestsPerSecond` does. The gap actually kept is
+	 *  a few milliseconds longer (the rate limiter's margin against coarse clocks). */
 	minIntervalMs?: number;
-	/** Requests started in any one second, counted across ALL lanes. Default 4: the published
-	 *  ceiling for a client without an agreement is "below 5 requests a second" for the client
-	 *  as a whole, not per API. A positive integer; there is no switch to turn it off. */
+	/** Requests started in ANY span of one second, wherever it begins, counted across ALL
+	 *  lanes. Default 4: the published ceiling for a client without an agreement is "below 5
+	 *  requests a second" for the client as a whole, not per API. A positive integer; there is
+	 *  no switch to turn it off. Counted when a request's turn is handed out, on the device's
+	 *  clock: what the server counts also depends on the network in between. */
 	requestsPerSecond?: number;
-	/** Requests started in any one minute, counted across all lanes. Default 180, under the
-	 *  published 200 a minute. */
+	/** Requests started in any span of one minute, counted across all lanes. Default 180,
+	 *  under the published 200 a minute. A positive integer. */
 	requestsPerMinute?: number;
 }
 
 export interface WikimediaClientConfig {
-	/** REQUIRED: `name/version (contact)`, the contact being a URL or an e-mail address, as a
-	 *  string or in parts. The factory throws `ConfigError` without a compliant one and for a
-	 *  browser-like or HTTP-library string: Wikimedia answers generic clients 403. It is sent as
-	 *  `User-Agent` AND as `Api-User-Agent`, because a browser silently drops the first. */
+	/** REQUIRED, no default: `name/version (contact)`, the contact being a URL or an e-mail
+	 *  address, as a string or in parts. The factory throws `ConfigError` without a compliant
+	 *  one and for a browser-like or HTTP-library string: Wikimedia answers generic clients
+	 *  403. It is sent as `User-Agent` AND as `Api-User-Agent`, because a browser silently
+	 *  drops the first. */
 	userAgent: string | UserAgentParts;
-	/** Default: the platform `fetch`. */
+	/** Default: the platform `fetch`, looked up when the factory runs; `ConfigError` when the
+	 *  runtime has none. */
 	fetch?: FetchLike;
-	/** Default: silent. */
+	/** Default: silent. A logger that throws, or an `async` one that rejects, never fails a
+	 *  request: what it throws is dropped. */
 	logger?: Logger;
-	/** Budget of one request, headers and body. Default 15 000 ms. */
+	/** Budget of one request, headers and body. Default 15 000 ms; a positive number. Without
+	 *  one a stalled connection holds its lane slot for as long as the platform lets it. */
 	timeoutMs?: number;
 	/** Overridable ceilings; the defaults are the published limits for clients without an
 	 *  agreement. Raise them only with an agreement that allows it. */
 	limits?: WikimediaLimits;
-	/** The pause after a 429/503 that names no `Retry-After`: `baseMs`, doubled per consecutive
-	 *  throttle up to `maxMs`, back to `baseMs` after the first answered request.
-	 *  Defaults 5 000 / 60 000. */
-	backoff?: { baseMs?: number; maxMs?: number };
+	/** The pause after a throttle answer (429, 503, `ratelimited`, `maxlag`) that names no
+	 *  `Retry-After`. The field names are the ones every module of the library uses for its
+	 *  back-off; `attempts` has no counterpart here, because this client sends each request
+	 *  ONCE and never re-sends: the pause holds back the requests that come next. */
+	retry?: WikimediaRetryConfig;
 	/** A request that would have to wait longer than this for a pause to end is not queued and
 	 *  not sent: it rejects with `RateLimitError` at once, `retryAfterMs` being what is left of
-	 *  the pause. Default 10 000 ms. */
+	 *  the pause. Default 10 000 ms; a non-negative number, `0` never waits. A caller should
+	 *  not hang for minutes on a pause it cannot shorten. */
 	maxCooldownWaitMs?: number;
 	/** The longest pause ONE throttle answer can start, whatever its `Retry-After` says.
-	 *  Default 300 000 ms (5 minutes). A mistaken or hostile header (a date decades ahead)
-	 *  would otherwise close the client for the life of the process. After the bounded pause
-	 *  the next request is sent; a server that still declines starts the next pause. The
+	 *  Default 300 000 ms (5 minutes); a positive number (`0` would switch every pause off and
+	 *  send into a server that just declined). A mistaken or hostile header (a date decades
+	 *  ahead) would otherwise close the client for the life of the process. After the bounded
+	 *  pause the next request is sent; a server that still declines starts the next pause. The
 	 *  rejected request's error carries the server's own, unbounded figure. */
 	maxCooldownMs?: number;
 	/** Action API only: after a request that took longer than `thresholdMs` the next one is
 	 *  held back for `pauseMs` (the provider's rule for expensive requests). Defaults
-	 *  1 000 / 5 000. A request that timed out or lost its connection after the threshold
-	 *  counts too: it is the slowest kind. The client can only measure the time to the
-	 *  complete answer, so a slow connection triggers it as well; `false` switches the rule
-	 *  off. */
+	 *  1 000 / 5 000; both non-negative numbers. A request that timed out or lost its
+	 *  connection after the threshold counts too: it is the slowest kind. The client can only
+	 *  measure the time to the complete answer, so a slow connection triggers it as well;
+	 *  `false` switches the rule off. */
 	slowRequest?: { thresholdMs?: number; pauseMs?: number } | false;
 }
 
-export interface WikimediaRequestOptions {
+export interface WikimediaRetryConfig {
+	/** The first pause. Default 5 000 ms, the provider's "wait at least 5 seconds"; a
+	 *  non-negative number. */
+	baseDelayMs?: number;
+	/** The ceiling of the pause, which doubles per consecutive throttle answer and returns to
+	 *  `baseDelayMs` after the first answered request. Default 60 000 ms; a non-negative
+	 *  number. */
+	maxDelayMs?: number;
+}
+
+export interface WikimediaReadOptions {
 	/** Default `normal`. Any other value than the three rejects with `TypeError`. */
 	priority?: WikimediaRequestPriority;
-	/** Overrides the client's `timeoutMs` for this request. */
+	/** Overrides the client's `timeoutMs` for this request. Default: the client's; a positive
+	 *  number (`RangeError` otherwise). */
 	timeoutMs?: number;
 }
 
@@ -95,7 +117,7 @@ export interface WikimediaClient {
 	 * refused while such a pause lasts longer than `maxCooldownWaitMs` (not sent; its `status`
 	 * is 429 although no response exists).
 	 */
-	getJson<T>(url: string, options?: WikimediaRequestOptions): Promise<T | null>;
+	getJson<T>(url: string, options?: WikimediaReadOptions): Promise<T | null>;
 	/**
 	 * An Action API read on `host` (`www.wikidata.org`, `en.wikipedia.org`, …). Adds
 	 * `format=json` and `origin=*`. Rejects with `WikimediaApiError` (carrying `code`) for ANY
@@ -103,5 +125,5 @@ export interface WikimediaClient {
 	 * for the codes `ratelimited` and `maxlag`, which also start the pause. HTTP 404 rejects
 	 * with `HttpError` here: the endpoint itself is missing, which says nothing about a page.
 	 */
-	action<T>(host: string, params: Record<string, string>, options?: WikimediaRequestOptions): Promise<T>;
+	action<T>(host: string, params: Record<string, string>, options?: WikimediaReadOptions): Promise<T>;
 }

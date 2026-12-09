@@ -1,4 +1,4 @@
-import { createMemoryCache, type Cache } from '../../src/core/index';
+import { createMemoryCache, type Cache, type Logger } from '../../src/core/index';
 import { createWikidataClient, type WikidataClient, type WikidataTtlConfig } from '../../src/wikidata/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import { fakeResponse, type FakeResponseInit } from '../core/helpers';
@@ -17,7 +17,7 @@ export interface Harness {
  *  `answer`, which sees the decoded parameters of the Action request. */
 export function createHarness(
 	answer: (params: URLSearchParams, index: number) => FakeResponseInit,
-	options: { cache?: Cache | false; ttl?: Partial<WikidataTtlConfig> } = {},
+	options: { cache?: Cache | false; ttl?: Partial<WikidataTtlConfig>; logger?: Logger } = {},
 ): Harness {
 	const requests: URLSearchParams[] = [];
 	const urls: string[] = [];
@@ -40,6 +40,7 @@ export function createHarness(
 		wikimedia,
 		cache: options.cache === false ? false : cache,
 		ttl: options.ttl,
+		logger: options.logger,
 	});
 	return { wikidata, cache, requests, urls };
 }

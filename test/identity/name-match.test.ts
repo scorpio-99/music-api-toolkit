@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ArtistLinks } from '../../src/identity/index';
+import type { IdentityArtistLinks } from '../../src/identity/index';
 import {
 	APPLE_ID,
 	DAY_MS,
@@ -41,10 +41,10 @@ function matchable(extra: Routes = {}): Routes {
 	};
 }
 
-async function storedLinks(world: World, prefix: string): Promise<(ArtistLinks | null)[]> {
+async function storedLinks(world: World, prefix: string): Promise<(IdentityArtistLinks | null)[]> {
 	const keys = [...new Set(world.writtenKeys(prefix))];
 	return Promise.all(
-		keys.map(async (key) => (await world.cache.peek<ArtistLinks | null>(key))?.value ?? null),
+		keys.map(async (key) => (await world.cache.peek<IdentityArtistLinks | null>(key))?.value ?? null),
 	);
 }
 

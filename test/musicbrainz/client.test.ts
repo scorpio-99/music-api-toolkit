@@ -1,5 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, HttpError, RateLimitError, TimeoutError } from '../../src/core/index';
+import {
+	ConfigError,
+	DEFAULT_RATE_MARGIN_MS,
+	HttpError,
+	RateLimitError,
+	TimeoutError,
+} from '../../src/core/index';
 import { createMusicBrainzClient } from '../../src/musicbrainz/index';
 import { fakeResponse, heldFetch } from '../core/helpers';
 import {
@@ -13,7 +19,12 @@ import {
 	rejectionOf,
 } from './helpers';
 
+/** The platform timer, kept from before any test installs a driven one. */
+const realSetTimeout = globalThis.setTimeout;
+
 const START = Date.parse('2030-01-01T00:00:00Z');
+/** What the rate limiter adds to the spacing. */
+const M = DEFAULT_RATE_MARGIN_MS;
 const URL_US = 'https://music.apple.com/us/artist/1000000001';
 const URL_IE = 'https://music.apple.com/ie/artist/1000000001';
 const URL_LEGACY = 'https://itunes.apple.com/us/artist/id1000000001';
@@ -53,22 +64,34 @@ describe('pacing', () => {
 		const reads = [MBID_A, MBID_B, MBID_A].map((mbid) => client.getArtistUrlRelations(mbid));
 		await vi.advanceTimersByTimeAsync(0);
 		expect(sent).toHaveLength(1);
-		await vi.advanceTimersByTimeAsync(1_099);
+		await vi.advanceTimersByTimeAsync(1_099 + M);
 		expect(sent).toHaveLength(1);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(sent).toHaveLength(2);
-		await vi.advanceTimersByTimeAsync(1_100);
+		await vi.advanceTimersByTimeAsync(1_100 + M);
 		await Promise.all(reads);
-		expect(sent.map((request) => request.at - START)).toEqual([0, 1_100, 2_200]);
+		expect(sent.map((request) => request.at - START)).toEqual([0, 1_100 + M, 2 * (1_100 + M)]);
 	});
 
 	it('follows a configured spacing', async () => {
 		const { fetch, sent } = recordingFetch(() => mbArtist());
 		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch, minIntervalMs: 2_000 });
 		const reads = [client.getArtistUrlRelations(MBID_A), client.getArtistUrlRelations(MBID_B)];
-		await vi.advanceTimersByTimeAsync(2_000);
+		await vi.advanceTimersByTimeAsync(2_000 + M);
 		await Promise.all(reads);
-		expect(sent.map((request) => request.at - START)).toEqual([0, 2_000]);
+		expect(sent.map((request) => request.at - START)).toEqual([0, 2_000 + M]);
+	});
+
+	it('at the allowed floor of 1 000 ms the next request starts MORE than a second later', async () => {
+		const { fetch, sent } = recordingFetch(() => mbArtist());
+		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch, minIntervalMs: 1_000 });
+		const reads = [client.getArtistUrlRelations(MBID_A), client.getArtistUrlRelations(MBID_B)];
+		// Exactly a second later both would fall into one span of a second, ends included.
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(sent).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(M);
+		await Promise.all(reads);
+		expect(sent.map((request) => request.at - START)).toEqual([0, 1_000 + M]);
 	});
 
 	it('does not send the next request while one is unanswered', async () => {
@@ -92,7 +115,7 @@ describe('pacing', () => {
 		expect(!failure.ok && failure.error).toBeInstanceOf(HttpError);
 		expect(sent).toHaveLength(1);
 
-		await vi.advanceTimersByTimeAsync(1_099);
+		await vi.advanceTimersByTimeAsync(1_099 + M);
 		expect(sent).toHaveLength(1);
 		await vi.advanceTimersByTimeAsync(1);
 		expect((await next).ok).toBe(true);
@@ -201,7 +224,7 @@ describe('findArtistIdsByUrls', () => {
 
 		const several = client.findArtistIdsByUrls([URL_US, URL_IE]);
 		const one = client.findArtistIdsByUrls([URL_US]);
-		await vi.advanceTimersByTimeAsync(1_100);
+		await vi.advanceTimersByTimeAsync(1_100 + M);
 		expect(await several).toEqual([MBID_A, MBID_B]);
 		expect(await one).toEqual([MBID_A]);
 	});
@@ -406,9 +429,9 @@ describe('declined requests', () => {
 		await rejectionOf(client.getArtistUrlRelations(MBID_A));
 		await vi.advanceTimersByTimeAsync(15_000);
 
-		const realSetTimeout = globalThis.setTimeout;
+		const drivenSetTimeout = globalThis.setTimeout;
 		vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler: () => void, ms?: number) =>
-			realSetTimeout(handler, Math.max(0, (ms ?? 0) - 1)),
+			drivenSetTimeout(handler, Math.max(0, (ms ?? 0) - 1)),
 		);
 
 		const waited = settle(client.getArtistUrlRelations(MBID_B));
@@ -422,8 +445,194 @@ describe('declined requests', () => {
 		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch });
 		expect(await rejectionOf(client.getArtistUrlRelations(MBID_A))).toBeInstanceOf(RateLimitError);
 		const next = settle(client.getArtistUrlRelations(MBID_B));
-		await vi.advanceTimersByTimeAsync(1_100);
+		await vi.advanceTimersByTimeAsync(1_100 + M);
 		expect((await next).ok).toBe(true);
-		expect((sent[1]?.at ?? 0) - START).toBe(1_100);
+		expect((sent[1]?.at ?? 0) - START).toBe(1_100 + M);
+	});
+});
+
+describe('per-call options', () => {
+	it('gives the freed turn to the highest priority, first come first served within one', async () => {
+		const { fetch, sent } = recordingFetch(() => mbUrlLookup({ resource: URL_US, artistIds: [MBID_A] }));
+		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch });
+		const lookup = (tag: string, priority?: 'high' | 'normal' | 'low') =>
+			client.findArtistIdsByUrls([`https://example.org/${tag}`], priority ? { priority } : undefined);
+
+		// The first call takes the one slot; the others queue behind it.
+		const reads = [
+			lookup('first', 'low'),
+			lookup('low-1', 'low'),
+			lookup('default-1'),
+			lookup('high-1', 'high'),
+			lookup('normal-1', 'normal'),
+			lookup('high-2', 'high'),
+			lookup('low-2', 'low'),
+		];
+		await vi.advanceTimersByTimeAsync(10 * (1_100 + M));
+		await Promise.all(reads);
+		expect(
+			sent.map((request) => new URL(request.url).searchParams.get('resource')?.split('/').pop()),
+		).toEqual(['first', 'high-1', 'high-2', 'default-1', 'normal-1', 'low-1', 'low-2']);
+		// Priority changes the order, never the spacing.
+		expect(sent.map((request) => request.at - START)).toEqual(
+			[0, 1, 2, 3, 4, 5, 6].map((turn) => turn * (1_100 + M)),
+		);
+	});
+
+	it('applies the same order to getArtistUrlRelations', async () => {
+		const { fetch, sent } = recordingFetch(() => mbArtist());
+		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch });
+		const reads = [
+			client.getArtistUrlRelations(MBID_A),
+			client.getArtistUrlRelations(MBID_A, { priority: 'low' }),
+			client.getArtistUrlRelations(MBID_B, { priority: 'high' }),
+		];
+		await vi.advanceTimersByTimeAsync(5_000);
+		await Promise.all(reads);
+		expect(sent.map((request) => request.url.includes(MBID_B))).toEqual([false, true, false]);
+	});
+
+	it('overrides the timeout for one call only', async () => {
+		const held = heldFetch();
+		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch: held.fetch });
+		const short = settle(client.getArtistUrlRelations(MBID_A, { timeoutMs: 500 }));
+		await vi.advanceTimersByTimeAsync(499);
+		expect(held.calls[0]?.init?.signal?.aborted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(await short).toMatchObject({ ok: false, error: { name: 'TimeoutError', timeoutMs: 500 } });
+
+		const usual = settle(client.findArtistIdsByUrls([URL_US]));
+		// Its turn comes one spacing after the first request STARTED.
+		await vi.advanceTimersByTimeAsync(1_100 + M - 500);
+		expect(held.calls).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(5_999);
+		expect(held.calls[1]?.init?.signal?.aborted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(await usual).toMatchObject({ ok: false, error: { name: 'TimeoutError', timeoutMs: 6_000 } });
+	});
+
+	it('rejects a wrong option with TypeError or RangeError, named after the module, without a request', async () => {
+		const { fetch, sent } = recordingFetch(() => mbArtist());
+		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch });
+		for (const priority of ['urgent', 'HIGH', 'toString', '', 0, null]) {
+			const error = await rejectionOf(
+				client.getArtistUrlRelations(MBID_A, { priority: priority as never }),
+			);
+			expect(error).toBeInstanceOf(TypeError);
+			expect((error as Error).message).toBe(
+				'musicbrainz: `priority` must be "high", "normal" or "low".',
+			);
+		}
+		for (const timeoutMs of [0, -1, Number.NaN, Infinity, '500']) {
+			const error = await rejectionOf(
+				client.findArtistIdsByUrls([URL_US], { timeoutMs: timeoutMs as never }),
+			);
+			expect(error).toBeInstanceOf(RangeError);
+			expect(error).not.toBeInstanceOf(ConfigError);
+			expect((error as Error).message).toMatch(
+				/^musicbrainz: `timeoutMs` must be a positive number, got /,
+			);
+		}
+		expect(await rejectionOf(client.getArtistUrlRelations(MBID_A, 'high' as never))).toBeInstanceOf(
+			TypeError,
+		);
+		expect(sent).toHaveLength(0);
+	});
+});
+
+describe('wording and refusals', () => {
+	const fetch = recordingFetch().fetch;
+
+	function configMessage(config: unknown): string {
+		try {
+			createMusicBrainzClient(config as never);
+		} catch (error) {
+			expect(error).toBeInstanceOf(ConfigError);
+			expect(error).toMatchObject({ provider: 'musicbrainz' });
+			return (error as Error).message;
+		}
+		throw new Error('expected a ConfigError');
+	}
+
+	it('prefixes every configuration error with the module', () => {
+		const base = { userAgent: TEST_USER_AGENT, fetch };
+		expect(configMessage(null)).toMatch(/^musicbrainz: /);
+		expect(configMessage('x')).toMatch(/^musicbrainz: /);
+		expect(configMessage({ ...base, minIntervalMs: 999 })).toBe(
+			'musicbrainz: `minIntervalMs` must be at least 1000, got 999: MusicBrainz allows one request a second.',
+		);
+		expect(configMessage({ ...base, timeoutMs: 0 })).toBe(
+			'musicbrainz: `timeoutMs` must be a positive number, got 0.',
+		);
+		expect(configMessage({ ...base, maxCooldownWaitMs: -1 })).toBe(
+			'musicbrainz: `maxCooldownWaitMs` must be a non-negative number, got -1.',
+		);
+	});
+
+	it('refuses an option it does not read instead of ignoring it', () => {
+		expect(configMessage({ userAgent: TEST_USER_AGENT, fetch, minInterval: 2_000 })).toBe(
+			'musicbrainz: unknown option `minInterval`; the options are userAgent, fetch, logger, minIntervalMs, timeoutMs, maxCooldownWaitMs.',
+		);
+		expect(configMessage({ userAgent: TEST_USER_AGENT, fetch, retry: { attempts: 2 } })).toContain(
+			'unknown option `retry`',
+		);
+	});
+
+	it('prefixes every argument error with the module', async () => {
+		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch });
+		expect(((await rejectionOf(client.getArtistUrlRelations('nope'))) as Error).message).toBe(
+			'musicbrainz: `mbid` must be a MusicBrainz id (a UUID).',
+		);
+		expect(((await rejectionOf(client.findArtistIdsByUrls(['']))) as Error).message).toBe(
+			'musicbrainz: `urls` must be an array of non-empty strings.',
+		);
+		const tooMany = await rejectionOf(
+			client.findArtistIdsByUrls(Array.from({ length: 101 }, (_, n) => `https://example.org/${n}`)),
+		);
+		expect(tooMany).toBeInstanceOf(RangeError);
+		expect((tooMany as Error).message).toBe('musicbrainz: at most 100 URLs per lookup, got 101.');
+	});
+});
+
+describe('a logger of the caller that fails', () => {
+	it('never replaces the rate-limit error of a declined request, thrown or rejected', async () => {
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
+		process.on('unhandledRejection', onUnhandled);
+		try {
+			const loggers = [
+				{
+					debug: () => {},
+					warn: () => {
+						throw new Error('logger.warn threw');
+					},
+				},
+				{
+					debug: () => {},
+					warn: (async () => Promise.reject(new Error('logger.warn rejected'))) as () => void,
+				},
+			];
+			for (const logger of loggers) {
+				vi.setSystemTime(START);
+				const { fetch, sent } = recordingFetch((_url, index) =>
+					index === 0 ? { status: 503, headers: { 'Retry-After': '3' } } : mbArtist(),
+				);
+				const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch, logger });
+				const error = await rejectionOf(client.getArtistUrlRelations(MBID_A));
+				expect(error).toBeInstanceOf(RateLimitError);
+				expect(error).toMatchObject({ status: 503, retryAfterMs: 3_000 });
+				// The pause is in force although the line about it failed.
+				const next = settle(client.getArtistUrlRelations(MBID_B));
+				await vi.advanceTimersByTimeAsync(2_999);
+				expect(sent).toHaveLength(1);
+				await vi.advanceTimersByTimeAsync(1);
+				expect((await next).ok).toBe(true);
+			}
+			// An unhandled rejection is reported once the microtasks have drained.
+			await new Promise((resolve) => realSetTimeout(resolve, 20));
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off('unhandledRejection', onUnhandled);
+		}
 	});
 });

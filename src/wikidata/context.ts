@@ -1,5 +1,5 @@
 import { neverStale, type Cache, type CacheWrapOptions, type Logger } from '../core/index';
-import type { WikimediaClient, WikimediaRequestOptions } from '../wikimedia/index';
+import type { WikimediaClient, WikimediaReadOptions } from '../wikimedia/index';
 import type { WikidataReadOptions } from './types';
 
 export const WIKIDATA_HOST = 'www.wikidata.org';
@@ -24,6 +24,6 @@ export function wrapOptions<T>(options: WikidataReadOptions | undefined): CacheW
 }
 
 /** What of a read's options the request gate sees. */
-export function requestOptions(options: WikidataReadOptions | undefined): WikimediaRequestOptions {
+export function requestOptions(options: WikidataReadOptions | undefined): WikimediaReadOptions {
 	return { priority: options?.priority };
 }

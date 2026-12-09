@@ -2,13 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createMemoryCache } from '../../src/core/index';
 import {
 	WikidataResponseError,
-	bestClaim,
-	itemIdOf,
-	stringOf,
-	yearOf,
+	bestWikidataClaim,
+	wikidataItemIdOf,
+	wikidataStringOf,
+	wikidataYearOf,
 	type WikidataClaim,
 } from '../../src/wikidata/index';
-import { rankedClaims } from '../../src/wikidata/claims';
 import { claimsKey } from '../../src/wikidata/keys';
 import { WikimediaApiError } from '../../src/wikimedia/index';
 import { claims, createHarness, errorBody, rankedClaim, rejectionOf } from './helpers';
@@ -20,37 +19,43 @@ function claim(value: unknown, rank: WikidataClaim['rank'] = 'normal'): Wikidata
 	return { rank, value };
 }
 
-describe('bestClaim', () => {
+/** What `getClaims` makes of a raw statement list, read through the client. */
+function rankedClaims(statements: unknown): Promise<WikidataClaim[]> {
+	const body = { claims: statements === undefined ? {} : { P434: statements } };
+	return createHarness(() => ({ body })).wikidata.getClaims('Q9000001', 'P434');
+}
+
+describe('bestWikidataClaim', () => {
 	it('prefers a preferred statement over an earlier normal one', () => {
-		expect(bestClaim([claim(MBID_A), claim(MBID_B, 'preferred')], stringOf)).toBe(MBID_B);
+		expect(bestWikidataClaim([claim(MBID_A), claim(MBID_B, 'preferred')], wikidataStringOf)).toBe(MBID_B);
 	});
 
 	it('takes the first usable normal statement otherwise', () => {
 		expect(
-			bestClaim(
+			bestWikidataClaim(
 				[claim({ id: 'not-an-item' }), claim({ id: 'Q9000001' }), claim({ id: 'Q9000002' })],
-				itemIdOf,
+				wikidataItemIdOf,
 			),
 		).toBe('Q9000001');
 	});
 
 	it('skips a value the reader rejects, a preferred one included', () => {
-		expect(bestClaim([claim(MBID_A), claim(42, 'preferred')], stringOf)).toBe(MBID_A);
-		expect(bestClaim([claim(42, 'preferred')], stringOf)).toBeNull();
-		expect(bestClaim([], stringOf)).toBeNull();
+		expect(bestWikidataClaim([claim(MBID_A), claim(42, 'preferred')], wikidataStringOf)).toBe(MBID_A);
+		expect(bestWikidataClaim([claim(42, 'preferred')], wikidataStringOf)).toBeNull();
+		expect(bestWikidataClaim([], wikidataStringOf)).toBeNull();
 	});
 
-	it('never returns a deprecated statement, even alone', () => {
+	it('never returns a deprecated statement, even alone', async () => {
 		const deprecated = { rank: 'deprecated', value: MBID_A } as unknown as WikidataClaim;
-		expect(bestClaim([deprecated], stringOf)).toBeNull();
-		expect(rankedClaims([rankedClaim(MBID_A, 'deprecated')])).toEqual([]);
+		expect(bestWikidataClaim([deprecated], wikidataStringOf)).toBeNull();
+		expect(await rankedClaims([rankedClaim(MBID_A, 'deprecated')])).toEqual([]);
 	});
 });
 
-describe('rankedClaims', () => {
-	it('puts preferred statements first, keeps the order inside a rank, drops deprecated and valueless ones', () => {
+describe('the statements of a claims answer', () => {
+	it('puts preferred statements first, keeps the order inside a rank, drops deprecated and valueless ones', async () => {
 		expect(
-			rankedClaims([
+			await rankedClaims([
 				rankedClaim('n1'),
 				rankedClaim('gone', 'deprecated'),
 				rankedClaim('p1', 'preferred'),
@@ -60,23 +65,23 @@ describe('rankedClaims', () => {
 				null,
 			]),
 		).toEqual([claim('p1', 'preferred'), claim('p2', 'preferred'), claim('n1'), claim('n2')]);
-		expect(rankedClaims(undefined)).toEqual([]);
+		expect(await rankedClaims(undefined)).toEqual([]);
 	});
 });
 
 describe('value readers', () => {
 	it('reads the year of a time value, with either sign', () => {
-		expect(yearOf({ time: '+1998-04-04T00:00:00Z' })).toBe(1998);
-		expect(yearOf({ time: '-0044-03-15T00:00:00Z' })).toBe(-44);
-		expect(yearOf({ time: '2001-00-00T00:00:00Z' })).toBe(2001);
-		expect(yearOf({ time: 'soon' })).toBeNull();
-		expect(yearOf({ time: 1998 })).toBeNull();
-		expect(yearOf('+1998-04-04T00:00:00Z')).toBeNull();
-		expect(yearOf(null)).toBeNull();
+		expect(wikidataYearOf({ time: '+1998-04-04T00:00:00Z' })).toBe(1998);
+		expect(wikidataYearOf({ time: '-0044-03-15T00:00:00Z' })).toBe(-44);
+		expect(wikidataYearOf({ time: '2001-00-00T00:00:00Z' })).toBe(2001);
+		expect(wikidataYearOf({ time: 'soon' })).toBeNull();
+		expect(wikidataYearOf({ time: 1998 })).toBeNull();
+		expect(wikidataYearOf('+1998-04-04T00:00:00Z')).toBeNull();
+		expect(wikidataYearOf(null)).toBeNull();
 	});
 
 	it('reads item ids and rejects everything else', () => {
-		expect(itemIdOf({ id: 'Q9000001', 'entity-type': 'item' })).toBe('Q9000001');
+		expect(wikidataItemIdOf({ id: 'Q9000001', 'entity-type': 'item' })).toBe('Q9000001');
 		for (const value of [
 			{ id: 'P434' },
 			{ id: 'Q0' },
@@ -86,14 +91,14 @@ describe('value readers', () => {
 			null,
 			undefined,
 		]) {
-			expect(itemIdOf(value)).toBeNull();
+			expect(wikidataItemIdOf(value)).toBeNull();
 		}
 	});
 
 	it('reads non-empty strings', () => {
-		expect(stringOf(MBID_A)).toBe(MBID_A);
-		expect(stringOf('')).toBeNull();
-		expect(stringOf({ id: 'Q1' })).toBeNull();
+		expect(wikidataStringOf(MBID_A)).toBe(MBID_A);
+		expect(wikidataStringOf('')).toBeNull();
+		expect(wikidataStringOf({ id: 'Q1' })).toBeNull();
 	});
 });
 

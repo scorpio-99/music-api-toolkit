@@ -1,14 +1,15 @@
-import { MusicApiError, sleep } from '../core/index';
-import { isMbid } from '../musicbrainz/index';
+import { sleep } from '../core/index';
+import { isMusicBrainzId } from '../musicbrainz/index';
 import {
-	bestClaim,
-	itemIdOf,
-	yearOf,
+	bestWikidataClaim,
+	wikidataItemIdOf,
+	wikidataYearOf,
 	type WikidataEntitySitelinks,
 	type WikidataReadOptions,
 } from '../wikidata/index';
 import { MUSICBRAINZ_ARTIST_ID_PROPERTY, type IdentityContext } from './context';
-import type { ArtistLinks } from './types';
+import { IdentityResponseError } from './errors';
+import type { IdentityArtistLinks } from './types';
 
 /** Pause before the one retry of a failed sitelinks read: long enough to step out of a burst
  *  throttle, short against a person waiting for the result. */
@@ -19,9 +20,9 @@ const WORK_PERIOD_START_PROPERTY = 'P2031';
 const COUNTRY_OF_ORIGIN_PROPERTY = 'P495';
 const CITIZENSHIP_PROPERTY = 'P27';
 
-/** Everything of `ArtistLinks` an item itself answers. `wikidataQid` is the item that
+/** Everything of `IdentityArtistLinks` an item itself answers. `wikidataQid` is the item that
  *  answered: the target, when the asked id redirects. */
-export type EntityDetails = Omit<ArtistLinks, 'matchedBy'> & { wikidataQid: string };
+type EntityDetails = Omit<IdentityArtistLinks, 'matchedBy'> & { wikidataQid: string };
 
 export interface EntityDetailsRead {
 	/** `null`: the item does not exist (a definitive answer). */
@@ -35,7 +36,7 @@ export interface EntityDetailsRead {
 /** A P434 value is followed only as a UUID, lower-cased: a value from a response never
  *  reaches a request path or a caller unchecked. */
 function mbidOf(value: unknown): string | null {
-	return isMbid(value) ? value.toLowerCase() : null;
+	return isMusicBrainzId(value) ? value.toLowerCase() : null;
 }
 
 async function readSitelinks(
@@ -50,8 +51,8 @@ async function readSitelinks(
 	const answer = answers[qid];
 	// `null` is the statement "no such item". No entry at all is no statement.
 	if (answer === undefined) {
-		throw new MusicApiError(`identity: the sitelinks read gave no answer for ${qid}`, {
-			provider: 'wikidata',
+		throw new IdentityResponseError(`identity: the sitelinks read gave no answer for ${qid}`, {
+			host: 'www.wikidata.org',
 		});
 	}
 	return answer;
@@ -59,7 +60,7 @@ async function readSitelinks(
 
 /** The sitelinks of one item, asked a second time after a short pause when the first read
  *  fails: they are the one read a result cannot do without. */
-export async function readSitelinksWithRetry(
+async function readSitelinksWithRetry(
 	context: IdentityContext,
 	qid: string,
 	read: WikidataReadOptions,
@@ -79,12 +80,15 @@ export async function readOriginQid(
 	qid: string,
 	read: WikidataReadOptions,
 ): Promise<string | null> {
-	const origin = bestClaim(
+	const origin = bestWikidataClaim(
 		await context.wikidata.getClaims(qid, COUNTRY_OF_ORIGIN_PROPERTY, read),
-		itemIdOf,
+		wikidataItemIdOf,
 	);
 	if (origin !== null) return origin;
-	return bestClaim(await context.wikidata.getClaims(qid, CITIZENSHIP_PROPERTY, read), itemIdOf);
+	return bestWikidataClaim(
+		await context.wikidata.getClaims(qid, CITIZENSHIP_PROPERTY, read),
+		wikidataItemIdOf,
+	);
 }
 
 /** The titles a result carries: the configured editions that exist, in their order, plus the
@@ -145,12 +149,21 @@ export async function readEntityDetails(
 
 	async function readMbid(): Promise<string | null> {
 		if (!withMbid) return null;
-		return bestClaim(await wikidata.getClaims(item, MUSICBRAINZ_ARTIST_ID_PROPERTY, read), mbidOf);
+		return bestWikidataClaim(
+			await wikidata.getClaims(item, MUSICBRAINZ_ARTIST_ID_PROPERTY, read),
+			mbidOf,
+		);
 	}
 	async function readActiveSince(): Promise<number | null> {
-		const inception = bestClaim(await wikidata.getClaims(item, INCEPTION_PROPERTY, read), yearOf);
+		const inception = bestWikidataClaim(
+			await wikidata.getClaims(item, INCEPTION_PROPERTY, read),
+			wikidataYearOf,
+		);
 		if (inception !== null) return inception;
-		return bestClaim(await wikidata.getClaims(item, WORK_PERIOD_START_PROPERTY, read), yearOf);
+		return bestWikidataClaim(
+			await wikidata.getClaims(item, WORK_PERIOD_START_PROPERTY, read),
+			wikidataYearOf,
+		);
 	}
 
 	const [mbid, activeSince, originQid] = await Promise.all([
@@ -158,7 +171,7 @@ export async function readEntityDetails(
 		optional(readActiveSince),
 		optional(() => readOriginQid(context, item, read)),
 	]);
-	let origin: ArtistLinks['origin'] = null;
+	let origin: IdentityArtistLinks['origin'] = null;
 	if (originQid !== null) {
 		const label = await optional(
 			async () =>

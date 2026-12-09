@@ -1,9 +1,10 @@
 import { neverStale } from '../core/index';
-import { articleUrl, assertLang, normalizeTitle } from './article';
-import { mergeCleanupRules } from './cleanup-presets';
+import { wikipediaEditionSubdomain } from '../wikidata/index';
+import { editionOf, normalizeTitle, wikipediaArticleUrl } from './article';
+import { mergeWikipediaCleanupRules } from './cleanup-presets';
 import type { WikipediaContext } from './context';
 import { WikipediaResponseError } from './errors';
-import { cleanBiographyExtract } from './extract-cleanup';
+import { cleanWikipediaBiographyExtract } from './extract-cleanup';
 import { extractKey } from './keys';
 import { WIKIPEDIA_TEXT_LICENSE } from './licenses';
 import type {
@@ -11,7 +12,7 @@ import type {
 	WikipediaBiography,
 	WikipediaBiographyCleanupRules,
 	WikipediaBiographyRequest,
-	WikipediaRequestOptions,
+	WikipediaReadOptions,
 } from './types';
 
 /**
@@ -23,7 +24,7 @@ import type {
  * `null` for the miss, not a marker object: a cache never answers a failed request from a
  * stored `null`.
  */
-export type ExtractRecord = { title: string; html: string } | null;
+type ExtractRecord = { title: string; html: string } | null;
 
 interface ExtractPage {
 	title?: unknown;
@@ -49,7 +50,7 @@ function flagged(page: ExtractPage, flag: 'missing' | 'invalid'): boolean {
 async function fetchExtract(
 	context: WikipediaContext,
 	article: WikipediaArticle,
-	options: WikipediaRequestOptions | undefined,
+	options: WikipediaReadOptions | undefined,
 ): Promise<ExtractRecord> {
 	const { maxChars, introOnly } = context.biography;
 	// HTML, never `explaintext` (see the clean-up). One title per request: a whole-article
@@ -112,7 +113,7 @@ async function fetchExtract(
 function readExtract(
 	context: WikipediaContext,
 	article: WikipediaArticle,
-	options: WikipediaRequestOptions | undefined,
+	options: WikipediaReadOptions | undefined,
 ): Promise<ExtractRecord> {
 	const { ttl, biography } = context;
 	return context.cache.wrap<ExtractRecord>(
@@ -135,31 +136,44 @@ interface Candidate {
 	requestedTitle: string;
 }
 
+/**
+ * The title of one edition in a caller's table. A table from Wikidata sitelinks is keyed by
+ * subdomain (`no`, `be-tarask`); one written by hand may use the other code of the same
+ * edition (`nb`, `be-x-old`). The subdomain key wins. Own entries only: "constructor" is a
+ * well-formed language code.
+ */
+function titleOf(titles: Readonly<Record<string, string>>, edition: string): string | undefined {
+	if (has(titles, edition)) return titles[edition];
+	for (const key of Object.keys(titles)) {
+		if (key !== edition && wikipediaEditionSubdomain(key) === edition) return titles[key];
+	}
+	return undefined;
+}
+
 /** The articles to try, in order. Everything is validated here, before the first request. */
 function candidatesOf(context: WikipediaContext, request: WikipediaBiographyRequest): Candidate[] {
 	if (typeof request !== 'object' || request === null) {
-		throw new TypeError('A biography request is an article or an object of `titles`.');
+		throw new TypeError('wikipedia: a biography request is an article or an object of `titles`.');
 	}
 	if (!('titles' in request)) {
 		return [
 			{
-				article: { lang: assertLang(request.lang), title: normalizeTitle(request.title) },
+				article: { lang: editionOf(request.lang), title: normalizeTitle(request.title) },
 				requestedTitle: request.title,
 			},
 		];
 	}
 	const { titles } = request;
 	if (typeof titles !== 'object' || titles === null) {
-		throw new TypeError('`titles` is an object of titles by language code.');
+		throw new TypeError('wikipedia: `titles` is an object of titles by language code.');
 	}
 	const candidates: Candidate[] = [];
 	const seen = new Set<string>();
-	for (const lang of request.languages ?? context.languages) {
-		assertLang(lang);
+	for (const code of request.languages ?? context.languages) {
+		const lang = editionOf(code);
 		if (seen.has(lang)) continue;
 		seen.add(lang);
-		// Own entries only: "constructor" is a well-formed language code.
-		const title = has(titles, lang) ? titles[lang] : undefined;
+		const title = titleOf(titles, lang);
 		if (title === undefined || title === null) continue;
 		candidates.push({ article: { lang, title: normalizeTitle(title) }, requestedTitle: title });
 	}
@@ -168,16 +182,48 @@ function candidatesOf(context: WikipediaContext, request: WikipediaBiographyRequ
 
 function rulesFor(context: WikipediaContext, lang: string): WikipediaBiographyCleanupRules {
 	const { cleanup } = context.biography;
-	return mergeCleanupRules(
+	return mergeWikipediaCleanupRules(
 		has(cleanup, '*') ? cleanup['*'] : undefined,
 		has(cleanup, lang) ? cleanup[lang] : undefined,
 	);
 }
 
+/**
+ * The rules of one edition with the caller's `transform` behind a guard: a transform that
+ * throws, or returns something other than a string, leaves the text as the built-in steps
+ * made it and is reported, instead of failing every biography read of that edition.
+ */
+function guardedRules(context: WikipediaContext, article: WikipediaArticle): WikipediaBiographyCleanupRules {
+	const rules = rulesFor(context, article.lang);
+	const { transform } = rules;
+	if (transform === undefined) return rules;
+	return {
+		...rules,
+		transform: function guardedTransform(text, canonical) {
+			try {
+				const result: unknown = transform(text, canonical);
+				if (typeof result === 'string') return result;
+				context.logger.warn(
+					'wikipedia: `cleanup.transform` returned no string; text left as it was',
+					{
+						...canonical,
+					},
+				);
+			} catch (error) {
+				context.logger.warn('wikipedia: `cleanup.transform` threw; text left as it was', {
+					...canonical,
+					error,
+				});
+			}
+			return text;
+		},
+	};
+}
+
 export async function getBiography(
 	context: WikipediaContext,
 	request: WikipediaBiographyRequest,
-	options?: WikipediaRequestOptions,
+	options?: WikipediaReadOptions,
 ): Promise<WikipediaBiography | null> {
 	const { minLength, preferredLength, minLengthAfterSentenceTrim, sentenceTerminators, introOnly } =
 		context.biography;
@@ -190,8 +236,8 @@ export async function getBiography(
 		if (record === null) continue;
 
 		const canonical: WikipediaArticle = { lang: article.lang, title: record.title };
-		const { text, truncated } = cleanBiographyExtract(record.html, {
-			rules: rulesFor(context, article.lang),
+		const { text, truncated } = cleanWikipediaBiographyExtract(record.html, {
+			rules: guardedRules(context, article),
 			article: canonical,
 			minLengthAfterSentenceTrim,
 			sentenceTerminators,
@@ -210,7 +256,7 @@ export async function getBiography(
 				source: 'Wikipedia',
 				// From the canonical title: a sitelink can lag behind a page move, and the
 				// link must point at the article the text came from.
-				articleUrl: articleUrl(article.lang, record.title),
+				articleUrl: wikipediaArticleUrl(article.lang, record.title),
 				license: WIKIPEDIA_TEXT_LICENSE,
 				modified: true,
 				// A lead section is a part of the article even when nothing was cut from it.

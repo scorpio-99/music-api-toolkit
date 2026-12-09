@@ -1,7 +1,7 @@
 import { WikimediaApiError } from '../wikimedia/index';
 import { WIKIDATA_HOST, requestOptions, wrapOptions, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
-import { assertProperty, assertQid, isQid } from './ids';
+import { assertProperty, assertQid, isWikidataQid } from './ids';
 import { claimsKey } from './keys';
 import type { WikidataClaim, WikidataReadOptions } from './types';
 
@@ -15,7 +15,7 @@ interface RawStatement {
 
 /** The usable statements of a raw list: deprecated ones and ones without a value dropped,
  *  preferred rank first, the order inside a rank kept. */
-export function rankedClaims(statements: unknown): WikidataClaim[] {
+function rankedClaims(statements: unknown): WikidataClaim[] {
 	if (!Array.isArray(statements)) return [];
 	const preferred: WikidataClaim[] = [];
 	const normal: WikidataClaim[] = [];
@@ -37,7 +37,10 @@ export function rankedClaims(statements: unknown): WikidataClaim[] {
  * first usable value wins; a value `read` rejects is skipped, a preferred one included.
  * `null` when none is usable.
  */
-export function bestClaim<T>(claims: readonly WikidataClaim[], read: (value: unknown) => T | null): T | null {
+export function bestWikidataClaim<T>(
+	claims: readonly WikidataClaim[],
+	read: (value: unknown) => T | null,
+): T | null {
 	let fallback: T | null = null;
 	for (const claim of claims) {
 		// `getClaims` never returns one, but a caller may hand over its own list.
@@ -51,14 +54,14 @@ export function bestClaim<T>(claims: readonly WikidataClaim[], read: (value: unk
 }
 
 /** `{ id: 'Q42' }` → `'Q42'`; `null` for anything else. */
-export function itemIdOf(value: unknown): string | null {
+export function wikidataItemIdOf(value: unknown): string | null {
 	const id = (value as { id?: unknown } | null | undefined)?.id;
-	return isQid(id) ? id : null;
+	return isWikidataQid(id) ? id : null;
 }
 
 /** `{ time: '+1998-04-04T00:00:00Z' }` → `1998`: the digits between the sign and the first
  *  `-`, negative for a year before the common era. `null` for anything else. */
-export function yearOf(value: unknown): number | null {
+export function wikidataYearOf(value: unknown): number | null {
 	const time = (value as { time?: unknown } | null | undefined)?.time;
 	if (typeof time !== 'string') return null;
 	const match = /^([+-]?)(\d{4,})-/.exec(time);
@@ -68,7 +71,7 @@ export function yearOf(value: unknown): number | null {
 }
 
 /** A non-empty string value (external ids), else `null`. */
-export function stringOf(value: unknown): string | null {
+export function wikidataStringOf(value: unknown): string | null {
 	return typeof value === 'string' && value !== '' ? value : null;
 }
 

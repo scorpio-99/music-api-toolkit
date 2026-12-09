@@ -291,7 +291,7 @@ const TRUNCATION_MARKER = /(?:\.\.\.|\u2026)\s*$/;
  */
 const CLOSING_MARKS = /["'\u201d\u2019\u00bb)\]]+$/;
 
-export interface CleanExtractOptions extends Pick<
+export interface WikipediaCleanExtractOptions extends Pick<
 	WikipediaBiographyOptions,
 	'minLengthAfterSentenceTrim' | 'sentenceTerminators'
 > {
@@ -311,9 +311,9 @@ export interface CleanExtractOptions extends Pick<
  * sentence. `truncated` says the text is shorter than what was read: the API's cut marker
  * was there, or the end was trimmed back.
  */
-export function cleanBiographyExtract(
+export function cleanWikipediaBiographyExtract(
 	html: string,
-	options?: CleanExtractOptions,
+	options?: WikipediaCleanExtractOptions,
 ): { text: string; truncated: boolean } {
 	const rules = options?.rules;
 	const pronunciationWords = lowered(rules?.pronunciationWords);

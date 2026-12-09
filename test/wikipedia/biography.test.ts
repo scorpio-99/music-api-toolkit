@@ -5,9 +5,9 @@ import {
 	WIKIPEDIA_TEXT_LICENSE,
 	WikipediaResponseError,
 	createWikipediaClient,
-	deBiographyCleanup,
-	enBiographyCleanup,
-	mergeCleanupRules,
+	wikipediaDeBiographyCleanup,
+	wikipediaEnBiographyCleanup,
+	mergeWikipediaCleanupRules,
 } from '../../src/wikipedia/index';
 import { deferred, flush } from '../core/helpers';
 import {
@@ -569,7 +569,7 @@ describe('getBiography: cache', () => {
 		const withRules = createWikipediaClient({
 			wikimedia: wikimedia.client,
 			cache,
-			biography: { cleanup: { en: enBiographyCleanup } },
+			biography: { cleanup: { en: wikipediaEnBiographyCleanup } },
 		});
 
 		const plain = await neutral.getBiography({ lang: 'en', title: 'Jane Example' });
@@ -611,7 +611,11 @@ describe('getBiography: cache', () => {
 			wikimedia: wikimedia.client,
 			languages: ['de'],
 			biography: {
-				cleanup: { '*': enBiographyCleanup, de: deBiographyCleanup, fr: { transform: () => '' } },
+				cleanup: {
+					'*': wikipediaEnBiographyCleanup,
+					de: wikipediaDeBiographyCleanup,
+					fr: { transform: () => '' },
+				},
 			},
 		});
 		expect((await wikipedia.getBiography({ titles: { de: 'T' } }))?.text).toBe(`Jana singt. ${LONG}`);
@@ -791,7 +795,9 @@ describe('getBiography: the two-language configuration', () => {
 				preferredLength: 120,
 				minLengthAfterSentenceTrim: 122,
 				sentenceTerminators: ['.'],
-				cleanup: { '*': mergeCleanupRules(enBiographyCleanup, deBiographyCleanup) },
+				cleanup: {
+					'*': mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup),
+				},
 			},
 		});
 		return { wikimedia, wikipedia };

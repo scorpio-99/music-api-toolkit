@@ -4,7 +4,7 @@ const MBID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const WIKIDATA_ITEM_URL = /^https?:\/\/(?:www\.)?wikidata\.org\/(?:wiki|entity)\/(Q[1-9]\d*)$/;
 
 /** A MusicBrainz id: a UUID, in either letter case. */
-export function isMbid(value: unknown): value is string {
+export function isMusicBrainzId(value: unknown): value is string {
 	return typeof value === 'string' && MBID_PATTERN.test(value);
 }
 
@@ -32,7 +32,7 @@ export function parseUrlLookup(data: unknown, askedUrls: readonly string[]): str
 		const position = asked === -1 ? askedUrls.length : asked;
 		for (const relation of entry.relations as ({ artist?: { id?: unknown } | null } | null)[]) {
 			const id = relation?.artist?.id;
-			if (isMbid(id)) found.push({ mbid: id.toLowerCase(), position });
+			if (isMusicBrainzId(id)) found.push({ mbid: id.toLowerCase(), position });
 		}
 	}
 	// A stable sort: ids of one URL, and ids of URLs the answer does not name, keep their order.
@@ -63,7 +63,9 @@ export function parseArtistUrlRelations(data: unknown): MusicBrainzArtistUrlRela
  * relation TYPE decides, not the look of the URL: a relation of another type may point at an
  * item page as well, and that is not a statement about the artist's own item.
  */
-export function wikidataIdFromRelations(relations: readonly MusicBrainzArtistUrlRelation[]): string | null {
+export function wikidataIdFromMusicBrainzRelations(
+	relations: readonly MusicBrainzArtistUrlRelation[],
+): string | null {
 	for (const relation of relations) {
 		if (relation.type !== 'wikidata' || relation.ended) continue;
 		const match = WIKIDATA_ITEM_URL.exec(relation.url);

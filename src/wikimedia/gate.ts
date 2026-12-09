@@ -10,20 +10,20 @@ import {
 import type { WikimediaLane } from './classify';
 import type { WikimediaRequestPriority } from './types';
 
-export interface WikimediaGateSettings {
+interface WikimediaGateSettings {
 	actionConcurrency: number;
 	restConcurrency: number;
 	metricsConcurrency: number;
 	minIntervalMs: number;
 	requestsPerSecond: number;
 	requestsPerMinute: number;
-	backoffBaseMs: number;
-	backoffMaxMs: number;
+	retryBaseDelayMs: number;
+	retryMaxDelayMs: number;
 	maxCooldownWaitMs: number;
 	maxCooldownMs: number;
 }
 
-export interface WikimediaGate {
+interface WikimediaGate {
 	/**
 	 * Runs `task` in a slot of `lane`, after the pause in force, the lane's spacing, the minute
 	 * budget and the second budget. When the pause would last longer than the tolerated wait,
@@ -61,16 +61,17 @@ const RANK_BY_PRIORITY: ReadonlyMap<WikimediaRequestPriority, number> = new Map(
 ]);
 
 function assertDuration(name: string, value: number): void {
-	if (!Number.isFinite(value) || value < 0) {
-		throw new ConfigError(`\`${name}\` must be a non-negative number, got ${String(value)}.`, {
-			provider: PROVIDER,
-		});
+	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+		throw new ConfigError(
+			`${PROVIDER}: \`${name}\` must be a non-negative number, got ${String(value)}.`,
+			{ provider: PROVIDER },
+		);
 	}
 }
 
 function assertCount(name: string, value: number): void {
 	if (!Number.isInteger(value) || value < 1) {
-		throw new ConfigError(`\`${name}\` must be a positive integer, got ${String(value)}.`, {
+		throw new ConfigError(`${PROVIDER}: \`${name}\` must be a positive integer, got ${String(value)}.`, {
 			provider: PROVIDER,
 		});
 	}
@@ -88,10 +89,17 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 	assertCount('limits.requestsPerSecond', settings.requestsPerSecond);
 	assertCount('limits.requestsPerMinute', settings.requestsPerMinute);
 	assertDuration('limits.minIntervalMs', settings.minIntervalMs);
-	assertDuration('backoff.baseMs', settings.backoffBaseMs);
-	assertDuration('backoff.maxMs', settings.backoffMaxMs);
+	assertDuration('retry.baseDelayMs', settings.retryBaseDelayMs);
+	assertDuration('retry.maxDelayMs', settings.retryMaxDelayMs);
 	assertDuration('maxCooldownWaitMs', settings.maxCooldownWaitMs);
 	assertDuration('maxCooldownMs', settings.maxCooldownMs);
+	// Every pause is cut to this bound: at 0 a throttle answer would start none at all, and the
+	// next request would go straight to a server that has just declined.
+	if (settings.maxCooldownMs === 0) {
+		throw new ConfigError(`${PROVIDER}: \`maxCooldownMs\` must be a positive number, got 0.`, {
+			provider: PROVIDER,
+		});
+	}
 
 	function createLane(concurrency: number): LaneState {
 		return {
@@ -113,7 +121,9 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 		windowMs: MINUTE_MS,
 	});
 	// The provider's per-second ceiling is for the client as a whole. A spacing per lane
-	// cannot keep it: three lanes at 250 ms each start twelve requests a second.
+	// cannot keep it: three lanes at 250 ms each start twelve requests a second. The limiter
+	// counts ANY span of a second (not calendar seconds) and re-reads the clock after every
+	// wake, so the lanes cannot start a fifth request inside a second that began mid-burst.
 	const secondBudget = createRateLimiter({
 		maxPerWindow: settings.requestsPerSecond,
 		windowMs: SECOND_MS,
@@ -124,7 +134,7 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 	}
 
 	/** What a blocked limiter rejects its waiters with; replaced by `refuse` before it leaves. */
-	const refused = new MusicApiError('wikimedia: paused after a throttle answer', { provider: PROVIDER });
+	const refused = new MusicApiError(`${PROVIDER}: paused after a throttle answer`, { provider: PROVIDER });
 	let cooldownUntil = 0;
 	let consecutiveThrottles = 0;
 
@@ -196,7 +206,8 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 		// same burst: they do not double the pause a second time.
 		const sameBurst = left > 0;
 		const step = sameBurst ? Math.max(0, consecutiveThrottles - 1) : consecutiveThrottles;
-		const asked = retryAfterMs ?? Math.min(settings.backoffBaseMs * 2 ** step, settings.backoffMaxMs);
+		const asked =
+			retryAfterMs ?? Math.min(settings.retryBaseDelayMs * 2 ** step, settings.retryMaxDelayMs);
 		// The server's figure is honoured up to a bound: taken as it is, one header naming a
 		// date decades ahead would refuse every request for the life of the process.
 		const pause = Math.min(asked, settings.maxCooldownMs);

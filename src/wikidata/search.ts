@@ -2,7 +2,7 @@ import { sleep } from '../core/index';
 import { WikimediaApiError, type WikimediaRequestPriority } from '../wikimedia/index';
 import { WIKIDATA_HOST, wrapOptions, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
-import { assertExternalIdValue, assertLanguage, assertProperty, isQid } from './ids';
+import { assertExternalIdValue, assertLanguage, assertProperty, isWikidataQid } from './ids';
 import { externalIdKey } from './keys';
 import type { WikidataEntitySearchCandidate, WikidataExternalIdMatch, WikidataReadOptions } from './types';
 
@@ -22,7 +22,7 @@ const MAX_SEARCH_LIMIT = 50;
  * pause — a fixed one would send the whole burst again as one. A rate-limit answer is not
  * among them: it pauses the gate and surfaces.
  */
-export async function searchRead<T>(
+async function searchRead<T>(
 	context: WikidataContext,
 	params: Record<string, string>,
 	priority: WikimediaRequestPriority | undefined,
@@ -54,14 +54,14 @@ interface StatementSearchPage {
  * Anything else without a hit throws: a search that was cut short is no statement, and
  * cached it would be a miss for the whole lifetime of the entry.
  */
-export function parseStatementSearch(data: unknown): WikidataExternalIdMatch | null {
+function parseStatementSearch(data: unknown): WikidataExternalIdMatch | null {
 	const body = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : null;
 	const query = body?.query as { pages?: unknown } | null | undefined;
 	const pages =
 		typeof query?.pages === 'object' && query.pages !== null
 			? (Object.values(query.pages) as (StatementSearchPage | null)[])
 			: [];
-	const page = pages.find((candidate) => isQid(candidate?.title));
+	const page = pages.find((candidate) => isWikidataQid(candidate?.title));
 	if (page === undefined || page === null) {
 		if (
 			body === null ||
@@ -122,14 +122,14 @@ function textOrNull(value: unknown): string | null {
 
 /** Reads a `wbsearchentities` answer. Throws when it carries no result list: an empty list
  *  is "nothing found", a missing one is no answer. */
-export function parseEntitySearch(data: unknown): WikidataEntitySearchCandidate[] {
+function parseEntitySearch(data: unknown): WikidataEntitySearchCandidate[] {
 	const search = (data as { search?: unknown } | null)?.search;
 	if (!Array.isArray(search)) {
 		throw new WikidataResponseError('wikidata: the entity search answered without a result list');
 	}
 	const candidates: WikidataEntitySearchCandidate[] = [];
 	for (const entry of search as (EntitySearchEntry | null)[]) {
-		if (entry === null || typeof entry !== 'object' || !isQid(entry.id)) continue;
+		if (entry === null || typeof entry !== 'object' || !isWikidataQid(entry.id)) continue;
 		const aliases = Array.isArray(entry.aliases)
 			? entry.aliases.filter((alias): alias is string => typeof alias === 'string')
 			: [];
@@ -148,11 +148,11 @@ export async function searchEntities(
 	text: string,
 	options: WikidataReadOptions & { language: string; limit?: number },
 ): Promise<WikidataEntitySearchCandidate[]> {
-	if (typeof text !== 'string') throw new TypeError('The search text must be a string.');
+	if (typeof text !== 'string') throw new TypeError('wikidata: the search text must be a string.');
 	assertLanguage(options?.language);
 	const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
 	if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) {
-		throw new RangeError(`\`limit\` must be an integer from 1 to ${MAX_SEARCH_LIMIT}.`);
+		throw new RangeError(`wikidata: \`limit\` must be an integer from 1 to ${MAX_SEARCH_LIMIT}.`);
 	}
 	const search = text.trim();
 	// The API answers an empty search with an error body; nothing matches it anyway.

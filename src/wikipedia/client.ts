@@ -1,5 +1,6 @@
-import { ConfigError, resolveCache, silentLogger } from '../core/index';
-import { assertLang } from './article';
+import { ConfigError, resolveCache, safeLogger } from '../core/index';
+import { wikipediaEditionSubdomain } from '../wikidata/index';
+import { editionOf } from './article';
 import { getBiography } from './biography';
 import type { WikipediaContext } from './context';
 import { WIKIPEDIA_PROVIDER } from './errors';
@@ -7,10 +8,10 @@ import { DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM, DEFAULT_SENTENCE_TERMINATORS } 
 import {
 	DEFAULT_DAY_PUBLISH_LAG_DAYS,
 	DEFAULT_MONTH_PUBLISH_LAG_DAYS,
-	resolvePageviewWindow,
+	resolveWikipediaPageviewWindow,
 } from './pageview-window';
 import { assertAccess, assertAgent, getPageviewSpike, getPageviewTotal, getPageviews } from './pageviews';
-import type { WikipediaClient, WikipediaClientConfig } from './types';
+import type { WikipediaBiographyCleanupRules, WikipediaClient, WikipediaClientConfig } from './types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_LANGUAGES: readonly string[] = ['en'];
@@ -18,7 +19,7 @@ const DEFAULT_LANGUAGES: readonly string[] = ['en'];
 const DEFAULT_MAX_CHARS = 1200;
 
 function fail(message: string): never {
-	throw new ConfigError(message, { provider: WIKIPEDIA_PROVIDER });
+	throw new ConfigError(`wikipedia: ${message}`, { provider: WIKIPEDIA_PROVIDER });
 }
 
 function positive(name: string, value: number): number {
@@ -41,11 +42,28 @@ function configured<T>(name: string, check: () => T): T {
 	try {
 		return check();
 	} catch (error) {
-		throw new ConfigError(`\`${name}\`: ${error instanceof Error ? error.message : String(error)}`, {
+		const reason = error instanceof Error ? error.message : String(error);
+		throw new ConfigError(`wikipedia: \`${name}\`: ${reason.replace(/^wikipedia: /, '')}`, {
 			provider: WIKIPEDIA_PROVIDER,
 			cause: error,
 		});
 	}
+}
+
+/** The clean-up rules keyed the way articles are: by edition subdomain, so rules written under
+ *  `nb` or `be-x-old` apply to the edition those codes name. The subdomain's own entry wins. */
+function cleanupByEdition(
+	cleanup: Readonly<Record<string, WikipediaBiographyCleanupRules>> | undefined,
+): Readonly<Record<string, WikipediaBiographyCleanupRules>> {
+	const byEdition: Record<string, WikipediaBiographyCleanupRules> = {};
+	if (typeof cleanup !== 'object' || cleanup === null) return byEdition;
+	const keys = Object.keys(cleanup);
+	for (const key of keys) {
+		const edition = wikipediaEditionSubdomain(key);
+		if (edition !== key && keys.includes(edition)) continue;
+		byEdition[edition] = cleanup[key] as WikipediaBiographyCleanupRules;
+	}
+	return byEdition;
 }
 
 /**
@@ -59,9 +77,18 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		fail('`wikimedia` is required: pass the client from `createWikimediaClient`.');
 	}
 
-	const languages = [...(config.languages ?? DEFAULT_LANGUAGES)];
-	if (languages.length === 0) fail('`languages` must name at least one language.');
-	for (const lang of languages) configured('languages', () => assertLang(lang));
+	const configuredLanguages = config.languages ?? DEFAULT_LANGUAGES;
+	if (!Array.isArray(configuredLanguages) || configuredLanguages.length === 0) {
+		fail('`languages` must be an array that names at least one language.');
+	}
+	// By subdomain, without repeats: `nb` and `no` are one edition, read once.
+	const languages = [
+		...new Set(
+			(configuredLanguages as readonly string[]).map((lang) =>
+				configured('languages', () => editionOf(lang)),
+			),
+		),
+	];
 
 	const biography = config.biography ?? {};
 	const maxChars = biography.maxChars ?? DEFAULT_MAX_CHARS;
@@ -87,14 +114,14 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	if (typeof now !== 'function') fail('`now` must be a function returning epoch milliseconds.');
 	// A malformed default window would otherwise fail on every later call.
 	if (window.kind !== 'all-time') {
-		configured('pageviews.window', () => resolvePageviewWindow(window, Date.UTC(2020, 0, 15)));
+		configured('pageviews.window', () => resolveWikipediaPageviewWindow(window, Date.UTC(2020, 0, 15)));
 	}
 
 	const biographyTtlMs = positive('ttl.biographyMs', config.ttl?.biographyMs ?? 7 * DAY_MS);
 	const context: WikipediaContext = {
 		wikimedia,
 		cache: resolveCache(config.cache),
-		logger: config.logger ?? silentLogger,
+		logger: safeLogger(config.logger),
 		languages,
 		biography: {
 			maxChars,
@@ -106,7 +133,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 				biography.minLengthAfterSentenceTrim ?? DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM,
 			),
 			sentenceTerminators,
-			cleanup: biography.cleanup ?? {},
+			cleanup: cleanupByEdition(biography.cleanup),
 		},
 		pageviews: {
 			window,

@@ -8,7 +8,7 @@ import type {
 	WikipediaTtlConfig,
 } from './types';
 
-export interface ResolvedBiographyOptions {
+interface ResolvedBiographyOptions {
 	maxChars: number;
 	introOnly: boolean;
 	minLength: number;
@@ -18,7 +18,7 @@ export interface ResolvedBiographyOptions {
 	cleanup: Readonly<Record<string, WikipediaBiographyCleanupRules>>;
 }
 
-export interface ResolvedPageviewDefaults {
+interface ResolvedPageviewDefaults {
 	window: WikipediaPageviewWindow;
 	access: WikipediaPageviewAccess;
 	agent: WikipediaPageviewAgent;

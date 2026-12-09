@@ -1,19 +1,19 @@
-import { isQid } from '../wikidata/index';
+import { isWikidataQid } from '../wikidata/index';
 import { assertAppleArtistId } from './apple-urls';
 import { APPLE_ARTIST_ID_PROPERTY, readOptionsOf, type IdentityContext } from './context';
 import { readOriginQid, selectTitles } from './entity-details';
 import { musicBrainzLinksKey } from './keys';
-import type { ArtistArticleTitles, ArtistLinks, IdentityReadOptions } from './types';
+import type { IdentityArticleTitles, IdentityArtistLinks, IdentityReadOptions } from './types';
 
 /** The item a MusicBrainz-enabled resolve stored for this id, whatever its age: an artist
  *  once resolved in full then shows the same data in a list. A cache read, no request. */
 async function storedBridgedQid(context: IdentityContext, appleArtistId: string): Promise<string | null> {
 	try {
-		const stored = await context.cache.peek<ArtistLinks | null>(
+		const stored = await context.cache.peek<IdentityArtistLinks | null>(
 			musicBrainzLinksKey(context.configTag, context.storefrontTag, appleArtistId),
 		);
 		const qid = stored?.value?.wikidataQid;
-		return isQid(qid) ? qid : null;
+		return isWikidataQid(qid) ? qid : null;
 	} catch {
 		return null;
 	}
@@ -36,11 +36,11 @@ export async function getArticleTitles(
 	context: IdentityContext,
 	appleArtistId: string | number,
 	options: IdentityReadOptions & { knownQid?: string | null } = {},
-): Promise<ArtistArticleTitles | null> {
+): Promise<IdentityArticleTitles | null> {
 	const id = assertAppleArtistId(appleArtistId);
 	const read = readOptionsOf(options);
 
-	let qid = isQid(options.knownQid) ? options.knownQid : null;
+	let qid = isWikidataQid(options.knownQid) ? options.knownQid : null;
 	if (qid === null) {
 		const hit = await context.wikidata.findEntityByExternalId(APPLE_ARTIST_ID_PROPERTY, id, read);
 		// An item without any sitelink has no article: answered without a second request.

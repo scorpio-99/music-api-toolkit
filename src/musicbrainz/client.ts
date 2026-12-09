@@ -7,17 +7,24 @@ import {
 	createUserAgent,
 	requestJson,
 	resolveFetch,
-	silentLogger,
+	safeLogger,
 	toHttpError,
 	type JsonResponse,
 	type UserAgentParts,
 } from '../core/index';
-import { isMbid, parseArtistUrlRelations, parseUrlLookup } from './parse';
-import type { MusicBrainzArtistUrlRelation, MusicBrainzClient, MusicBrainzClientConfig } from './types';
+import { isMusicBrainzId, parseArtistUrlRelations, parseUrlLookup } from './parse';
+import type {
+	MusicBrainzArtistUrlRelation,
+	MusicBrainzClient,
+	MusicBrainzClientConfig,
+	MusicBrainzReadOptions,
+	MusicBrainzRequestPriority,
+} from './types';
 
 const PROVIDER = 'musicbrainz';
 const API_ROOT = 'https://musicbrainz.org/ws/2';
-/** The service's rule is one request a second; the margin covers timer drift. */
+/** The service's rule is one request a second; the margin is for the path to the server,
+ *  where two requests sent a second apart can arrive closer together. */
 const DEFAULT_MIN_INTERVAL_MS = 1_100;
 const MIN_INTERVAL_FLOOR_MS = 1_000;
 const DEFAULT_TIMEOUT_MS = 6_000;
@@ -29,9 +36,25 @@ const MAX_COOLDOWN_MS = 300_000;
  *  service: the most `resource` parameters one URL lookup takes. */
 const MAX_URLS_PER_LOOKUP = 100;
 
+const CONFIG_FIELDS = ['userAgent', 'fetch', 'logger', 'minIntervalMs', 'timeoutMs', 'maxCooldownWaitMs'];
+
+const RANK_BY_PRIORITY: ReadonlyMap<unknown, number> = new Map<MusicBrainzRequestPriority, number>([
+	['high', 0],
+	['normal', 1],
+	['low', 2],
+]);
+
 function resolveUserAgent(userAgent: string | UserAgentParts): string {
 	if (typeof userAgent === 'object' && userAgent !== null) return createUserAgent(userAgent);
 	return assertUserAgent(userAgent);
+}
+
+function configError(message: string): ConfigError {
+	return new ConfigError(`${PROVIDER}: ${message}`, { provider: PROVIDER });
+}
+
+function isPositive(value: unknown): value is number {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
 /**
@@ -40,34 +63,49 @@ function resolveUserAgent(userAgent: string | UserAgentParts): string {
  * are not public-domain data.
  */
 export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicBrainzClient {
-	const userAgent = resolveUserAgent(config?.userAgent);
+	if (typeof config !== 'object' || config === null) {
+		throw configError('the configuration must be an object with a `userAgent`.');
+	}
+	// An option under a name the client does not read would be ignored without a word.
+	for (const field of Object.keys(config)) {
+		if (!CONFIG_FIELDS.includes(field)) {
+			throw configError(`unknown option \`${field}\`; the options are ${CONFIG_FIELDS.join(', ')}.`);
+		}
+	}
+	const userAgent = resolveUserAgent(config.userAgent);
 	const fetch = resolveFetch(config.fetch);
-	const logger = config.logger ?? silentLogger;
+	const logger = safeLogger(config.logger);
 	const minIntervalMs = config.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
-	if (!Number.isFinite(minIntervalMs) || minIntervalMs < MIN_INTERVAL_FLOOR_MS) {
-		throw new ConfigError(
+	if (
+		typeof minIntervalMs !== 'number' ||
+		!Number.isFinite(minIntervalMs) ||
+		minIntervalMs < MIN_INTERVAL_FLOOR_MS
+	) {
+		throw configError(
 			`\`minIntervalMs\` must be at least ${MIN_INTERVAL_FLOOR_MS}, got ${String(minIntervalMs)}: MusicBrainz allows one request a second.`,
-			{ provider: PROVIDER },
 		);
 	}
-	const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-		throw new ConfigError(`\`timeoutMs\` must be a positive number, got ${String(timeoutMs)}.`, {
-			provider: PROVIDER,
-		});
+	const defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	if (!isPositive(defaultTimeoutMs)) {
+		throw configError(`\`timeoutMs\` must be a positive number, got ${String(defaultTimeoutMs)}.`);
 	}
 	const maxCooldownWaitMs = config.maxCooldownWaitMs ?? DEFAULT_MAX_COOLDOWN_WAIT_MS;
-	if (!Number.isFinite(maxCooldownWaitMs) || maxCooldownWaitMs < 0) {
-		throw new ConfigError(
+	if (
+		typeof maxCooldownWaitMs !== 'number' ||
+		!Number.isFinite(maxCooldownWaitMs) ||
+		maxCooldownWaitMs < 0
+	) {
+		throw configError(
 			`\`maxCooldownWaitMs\` must be a non-negative number, got ${String(maxCooldownWaitMs)}.`,
-			{ provider: PROVIDER },
 		);
 	}
 
 	// ONE queue hands out the turns. Callers that each read the time of the last call and
 	// sleep on their own all compute the same wait and fire together, and the service then
 	// declines the whole burst. Serial on top of the spacing: a stalled request is not
-	// joined by a second connection to the same stalled host.
+	// joined by a second connection to the same stalled host. The queue is the semaphore's:
+	// a caller's priority decides who gets the freed slot, and the one holder then waits out
+	// the spacing alone.
 	const serial = createSemaphore(1);
 	const pacer = createRateLimiter({ minSpacingMs: minIntervalMs });
 	const headers: Record<string, string> = { 'User-Agent': userAgent, Accept: 'application/json' };
@@ -103,9 +141,30 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 		await pacer.acquire();
 	}
 
+	/** The rank and the budget of one call. Call arguments: a wrong one is a `TypeError` or a
+	 *  `RangeError`, thrown before anything is queued. */
+	function readOptions(options: MusicBrainzReadOptions | undefined): { rank: number; timeoutMs: number } {
+		if (options === undefined) return { rank: 1, timeoutMs: defaultTimeoutMs };
+		if (typeof options !== 'object' || options === null) {
+			throw new TypeError(`${PROVIDER}: the options of a lookup must be an object.`);
+		}
+		// `null` is not "left out": only a missing value takes the default.
+		const rank = options.priority === undefined ? 1 : RANK_BY_PRIORITY.get(options.priority);
+		if (rank === undefined) {
+			throw new TypeError(`${PROVIDER}: \`priority\` must be "high", "normal" or "low".`);
+		}
+		const timeoutMs = options.timeoutMs === undefined ? defaultTimeoutMs : options.timeoutMs;
+		if (!isPositive(timeoutMs)) {
+			throw new RangeError(
+				`${PROVIDER}: \`timeoutMs\` must be a positive number, got ${String(timeoutMs)}.`,
+			);
+		}
+		return { rank, timeoutMs };
+	}
+
 	/** One paced attempt. A retry here would make every turn behind it wait on a host that
 	 *  just failed to answer. A failed turn leaves the queue intact. */
-	function request(url: string): Promise<JsonResponse> {
+	function request(url: string, rank: number, timeoutMs: number): Promise<JsonResponse> {
 		// Checked before queueing as well: a caller must not wait for the request in flight
 		// only to be refused when its turn comes.
 		const ahead = cooldownLeft();
@@ -128,7 +187,7 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 				cooldownUntil = Date.now() + remaining;
 				cooldownStatus = response.status;
 				pacer.pause(remaining);
-				logger.warn('musicbrainz: declined by musicbrainz.org, turns paused', {
+				logger.warn(`${PROVIDER}: declined by musicbrainz.org, turns paused`, {
 					host: 'musicbrainz.org',
 					status: response.status,
 					pauseMs,
@@ -140,28 +199,48 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 				url,
 				retryAfterMs: error.retryAfterMs,
 			});
-		});
+		}, rank);
 	}
 
-	async function findArtistIdsByUrls(urls: readonly string[]): Promise<string[]> {
+	async function findArtistIdsByUrls(
+		urls: readonly string[],
+		options?: MusicBrainzReadOptions,
+	): Promise<string[]> {
 		if (!Array.isArray(urls) || urls.some((url) => typeof url !== 'string' || url === '')) {
-			throw new TypeError('`urls` must be an array of non-empty strings.');
+			throw new TypeError(`${PROVIDER}: \`urls\` must be an array of non-empty strings.`);
 		}
 		if (urls.length > MAX_URLS_PER_LOOKUP) {
-			throw new RangeError(`At most ${MAX_URLS_PER_LOOKUP} URLs per lookup, got ${urls.length}.`);
+			throw new RangeError(
+				`${PROVIDER}: at most ${MAX_URLS_PER_LOOKUP} URLs per lookup, got ${urls.length}.`,
+			);
 		}
+		const { rank, timeoutMs } = readOptions(options);
 		const asked = [...new Set(urls as readonly string[])];
 		if (asked.length === 0) return [];
 		const resources = asked.map((url) => `resource=${encodeURIComponent(url)}`).join('&');
-		const response = await request(`${API_ROOT}/url?${resources}&inc=artist-rels&fmt=json`);
+		const response = await request(
+			`${API_ROOT}/url?${resources}&inc=artist-rels&fmt=json`,
+			rank,
+			timeoutMs,
+		);
 		// 404: none of the URLs is stored.
 		if (!response.ok) return [];
 		return parseUrlLookup(response.data, asked);
 	}
 
-	async function getArtistUrlRelations(mbid: string): Promise<MusicBrainzArtistUrlRelation[] | null> {
-		if (!isMbid(mbid)) throw new TypeError('`mbid` must be a MusicBrainz id (a UUID).');
-		const response = await request(`${API_ROOT}/artist/${mbid.toLowerCase()}?inc=url-rels&fmt=json`);
+	async function getArtistUrlRelations(
+		mbid: string,
+		options?: MusicBrainzReadOptions,
+	): Promise<MusicBrainzArtistUrlRelation[] | null> {
+		if (!isMusicBrainzId(mbid)) {
+			throw new TypeError(`${PROVIDER}: \`mbid\` must be a MusicBrainz id (a UUID).`);
+		}
+		const { rank, timeoutMs } = readOptions(options);
+		const response = await request(
+			`${API_ROOT}/artist/${mbid.toLowerCase()}?inc=url-rels&fmt=json`,
+			rank,
+			timeoutMs,
+		);
 		if (!response.ok) return null;
 		return parseArtistUrlRelations(response.data);
 	}

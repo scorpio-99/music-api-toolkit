@@ -41,7 +41,7 @@ export function parseWikimediaUrl(url: string): WikimediaTarget | null {
 	return { url, host, lane };
 }
 
-export type WikimediaVerdict =
+type WikimediaVerdict =
 	| { kind: 'value'; data: unknown }
 	/** HTTP 404: a definitive "no such page / no data". `error` is for a caller that cannot
 	 *  read it as a miss. */
