@@ -14,6 +14,7 @@ import {
 	rawAttraction,
 	rawEvent,
 	rawVenue,
+	recordingCache,
 	respond,
 	settle,
 	testClient,
@@ -124,7 +125,7 @@ describe('getEventsByAttraction', () => {
 			(_request, index) =>
 				index === 0 ? respond(200, eventsBody([rawEvent({ id: 'E1' })])) : respond(500, {}),
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 			},
 		);
 		const error = await settle(client.getEventsByAttraction(manyIds(60))).then(
@@ -249,11 +250,14 @@ describe('getEvent', () => {
 		await expect(settle(throttledClient.client.getEvent('E1'))).rejects.toBeInstanceOf(RateLimitError);
 
 		for (const status of [401, 500]) {
-			const { client } = testClient(() => respond(status, {}), { transientRetries: 0 });
+			const { client } = testClient(() => respond(status, {}), { retry: { attempts: 1 } });
 			await expect(settle(client.getEvent('E1'))).rejects.toMatchObject({ status });
 		}
 
-		const stalled = testClient(() => deferred<never>().promise, { timeoutMs: 2000, transientRetries: 0 });
+		const stalled = testClient(() => deferred<never>().promise, {
+			timeoutMs: 2000,
+			retry: { attempts: 1 },
+		});
 		await expect(settle(stalled.client.getEvent('E1'))).rejects.toBeInstanceOf(TimeoutError);
 	});
 
@@ -291,7 +295,7 @@ describe('getEvent', () => {
 		const { client, calls } = testClient(
 			listAndSingle([rawEvent({ id: 'E1', name: 'As listed' })], () => respond(500, {})),
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 			},
 		);
 		await settle(client.getEventsByVenue('V1'));
@@ -313,7 +317,7 @@ describe('getEvent', () => {
 					? respond(200, rawEvent({ id: 'E1', name: 'Stored copy' }))
 					: respond(500, {});
 			},
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		await settle(client.getEventsByVenue('V1'));
 		await settle(client.getEvent('E1', { refresh: true }));
@@ -333,7 +337,7 @@ describe('getEvent', () => {
 	});
 
 	it('throws on a failed refresh of an event nothing is known about', async () => {
-		const { client } = testClient(() => respond(500, {}), { transientRetries: 0 });
+		const { client } = testClient(() => respond(500, {}), { retry: { attempts: 1 } });
 		await expect(settle(client.getEvent('E1', { refresh: true }))).rejects.toMatchObject({ status: 500 });
 	});
 });
@@ -429,9 +433,8 @@ describe('countEventsByVenue', () => {
 			),
 		);
 		expect(await settle(client.countEventsByVenue(['V2', 'V1', 'V3', 'V1']))).toEqual({
-			V1: 2,
-			V2: 1,
-			V3: 0,
+			counts: { V1: 2, V2: 1, V3: 0 },
+			truncated: false,
 		});
 		expect(calls).toHaveLength(1);
 		expect(calls[0]?.params.get('venueId')).toBe('V1,V2,V3');
@@ -453,7 +456,7 @@ describe('countEventsByVenue', () => {
 	it('asks for 15 venue ids per request and caches the tally', async () => {
 		const ids = Array.from({ length: 32 }, (_, index) => `V${String(100 + index)}`);
 		const { client, calls } = testClient(() => respond(200, eventsBody([])));
-		const counts = await settle(client.countEventsByVenue(ids));
+		const { counts } = await settle(client.countEventsByVenue(ids));
 		expect(calls.map((call) => (call.params.get('venueId') ?? '').split(',').length)).toEqual([
 			15, 15, 2,
 		]);
@@ -464,12 +467,52 @@ describe('countEventsByVenue', () => {
 
 	it('answers no ids with nothing and throws instead of reporting zeros on a failure', async () => {
 		const empty = testClient(() => respond(200, eventsBody([])));
-		expect(await settle(empty.client.countEventsByVenue([]))).toEqual({});
+		expect(await settle(empty.client.countEventsByVenue([]))).toEqual({ counts: {}, truncated: false });
 		expect(empty.calls).toHaveLength(0);
 
-		const failing = testClient(() => respond(500, {}), { transientRetries: 0 });
+		const failing = testClient(() => respond(500, {}), { retry: { attempts: 1 } });
 		await expect(settle(failing.client.countEventsByVenue(['V1']))).rejects.toMatchObject({
 			status: 500,
+		});
+	});
+});
+
+describe('countEventsByVenue: what is counted', () => {
+	it('counts UPCOMING events: the request carries the start filter, the key only the flag', async () => {
+		const recorded = recordingCache();
+		const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent()])), {
+			cache: recorded.cache,
+		});
+		await settle(client.countEventsByVenue(['V1']));
+		expect(calls[0]?.params.get('startDateTime')).toBe('2027-01-10T12:00:00Z');
+		expect(calls[0]?.params.get('sort')).toBe('date,asc');
+		expect(recorded.keys[0]).toContain('upcomingOnly=1');
+		expect(recorded.keys[0]).not.toContain('startDateTime');
+	});
+
+	it('says truncated when the deep-paging cap cut the tally, and not otherwise', async () => {
+		let serial = 0;
+		const full = (): ReturnType<typeof respond> =>
+			respond(
+				200,
+				eventsBody(
+					Array.from({ length: 100 }, () => rawEvent({ id: `E${String(serial++)}` })),
+					5000,
+				),
+			);
+		const capped = testClient(full);
+		const tally = await settle(capped.client.countEventsByVenue(['V1']));
+		expect(capped.calls).toHaveLength(10);
+		expect(tally.truncated).toBe(true);
+		expect(tally.counts.V1).toBe(1000);
+		// The stored tally keeps the flag.
+		expect((await settle(capped.client.countEventsByVenue(['V1']))).truncated).toBe(true);
+		expect(capped.calls).toHaveLength(10);
+
+		const whole = testClient(() => respond(200, eventsBody([rawEvent()])));
+		expect(await settle(whole.client.countEventsByVenue(['V1']))).toEqual({
+			counts: { V1: 1 },
+			truncated: false,
 		});
 	});
 });
@@ -514,14 +557,14 @@ describe('date order', () => {
 	];
 	const SORTED = ['EVENING-0305', 'DAY-0306', 'EVENING-0306', 'TBA'];
 
-	it('is compareEventsByStart for a single-request attraction list', async () => {
+	it('is compareTicketmasterEventsByStart for a single-request attraction list', async () => {
 		const { client, calls } = testClient(() => respond(200, eventsBody(SHUFFLED)));
 		const list = await settle(client.getEventsByAttraction('K1', { collapseUpsells: false }));
 		expect(calls).toHaveLength(1);
 		expect(list.events.map((entry) => entry.id)).toEqual(SORTED);
 	});
 
-	it('is compareEventsByStart for a venue list and any list asked for by date', async () => {
+	it('is compareTicketmasterEventsByStart for a venue list and any list asked for by date', async () => {
 		const { client } = testClient(() => respond(200, eventsBody(SHUFFLED)));
 		const options = { collapseUpsells: false };
 		expect(
@@ -602,7 +645,7 @@ describe('error classes', () => {
 	it('are thrown by the client with their fields set', async () => {
 		const { client } = testClient(
 			(_request, index) => (index === 0 ? respond(200, eventsBody([rawEvent()])) : respond(500, {})),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		const incomplete = (await settle(
 			client.getEventsByAttraction(manyIds(60)).catch((error: unknown) => error),

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_RATE_MARGIN_MS } from '../../src/core/index';
 import { TicketmasterQuotaError } from '../../src/ticketmaster/index';
 import { createTicketmasterLimiter } from '../../src/ticketmaster/limiter';
 import type { TicketmasterLimiterOptions } from '../../src/ticketmaster/limiter';
@@ -40,7 +41,9 @@ describe('the Ticketmaster limiter', () => {
 	it('keeps the minimum gap between two dispatches', async () => {
 		const times = dispatchTimes(limiterWith({ maxPerSecond: 5, minSpacingMs: 200 }), 3);
 		await vi.advanceTimersByTimeAsync(2000);
-		expect(times).toEqual([0, 200, 400]);
+		// The core limiter adds its safety margin to the configured gap.
+		const gap = 200 + DEFAULT_RATE_MARGIN_MS;
+		expect(times).toEqual([0, gap, 2 * gap]);
 	});
 
 	it('never dispatches more than the budget inside one sliding second', async () => {

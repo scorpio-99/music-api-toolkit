@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConfigError } from '../../src/core/index';
 import {
-	isNamesakeEvent,
-	isSameArtistName,
-	isTributeAct,
-	matchAttraction,
+	TICKETMASTER_DEFAULT_GENRE_RULES,
+	isSameTicketmasterArtistName,
+	isTicketmasterNamesakeEvent,
+	isTicketmasterTributeAct,
+	matchTicketmasterAttraction,
 	toTicketmasterAttraction,
+	toTicketmasterEvent,
 } from '../../src/ticketmaster/index';
 import type { TicketmasterAttraction, TicketmasterRawAttraction } from '../../src/ticketmaster/index';
 import {
@@ -61,12 +64,12 @@ afterEach(() => {
 
 describe('name rules', () => {
 	it('treats a leading "the" on either side, case and diacritics as the same name', () => {
-		expect(isSameArtistName('Nova Lark', 'nova lark ')).toBe(true);
-		expect(isSameArtistName('The Harbor Lights', 'Harbor Lights')).toBe(true);
-		expect(isSameArtistName('Harbor Lights', 'The Harbor Lights')).toBe(true);
-		expect(isSameArtistName('Nová Lark', 'Nova Lark')).toBe(true);
-		expect(isSameArtistName('Nova Lark Trio', 'Nova Lark')).toBe(false);
-		expect(isSameArtistName('', '')).toBe(false);
+		expect(isSameTicketmasterArtistName('Nova Lark', 'nova lark ')).toBe(true);
+		expect(isSameTicketmasterArtistName('The Harbor Lights', 'Harbor Lights')).toBe(true);
+		expect(isSameTicketmasterArtistName('Harbor Lights', 'The Harbor Lights')).toBe(true);
+		expect(isSameTicketmasterArtistName('Nová Lark', 'Nova Lark')).toBe(true);
+		expect(isSameTicketmasterArtistName('Nova Lark Trio', 'Nova Lark')).toBe(false);
+		expect(isSameTicketmasterArtistName('', '')).toBe(false);
 	});
 
 	it('recognises tribute and cover acts, unless the artist is one itself', () => {
@@ -80,14 +83,16 @@ describe('name rules', () => {
 			'Salute to Nova Lark',
 			'The Nova Lark Experience',
 		]) {
-			expect(isTributeAct(name, 'Nova Lark'), name).toBe(true);
+			expect(isTicketmasterTributeAct(name, 'Nova Lark'), name).toBe(true);
 		}
-		expect(isTributeAct('Nova Lark', 'Nova Lark')).toBe(false);
-		expect(isTributeAct('The Jimi Hendrix Experience', 'The Jimi Hendrix Experience')).toBe(false);
+		expect(isTicketmasterTributeAct('Nova Lark', 'Nova Lark')).toBe(false);
+		expect(isTicketmasterTributeAct('The Jimi Hendrix Experience', 'The Jimi Hendrix Experience')).toBe(
+			false,
+		);
 	});
 });
 
-describe('matchAttraction', () => {
+describe('matchTicketmasterAttraction', () => {
 	it('picks the original behind eleven tribute-named acts with more upcoming events', () => {
 		const tributes = Array.from({ length: 11 }, (_, index) =>
 			candidate(`T${String(index)}`, `Nova Lark Tribute Show ${String(index)}`, {
@@ -95,7 +100,9 @@ describe('matchAttraction', () => {
 			}),
 		);
 		const original = candidate('A1', 'Nova Lark', { upcomingEvents: { _total: 2 } });
-		expect(matchAttraction(attractions(...tributes, original), { name: 'Nova Lark' }, [])).toMatchObject({
+		expect(
+			matchTicketmasterAttraction(attractions(...tributes, original), { name: 'Nova Lark' }, []),
+		).toMatchObject({
 			attraction: { id: 'A1' },
 			matchedBy: 'exact-name',
 		});
@@ -107,7 +114,7 @@ describe('matchAttraction', () => {
 			candidate('T2', 'Nova Lark - The Experience'),
 			candidate('T3', 'The Music of Nova Lark'),
 		);
-		expect(matchAttraction(tributes, { name: 'Nova Lark' }, [])).toBeNull();
+		expect(matchTicketmasterAttraction(tributes, { name: 'Nova Lark' }, [])).toBeNull();
 	});
 
 	it('resolves an act whose own name carries a tribute marker to itself', () => {
@@ -115,7 +122,7 @@ describe('matchAttraction', () => {
 			candidate('X1', 'The Jimi Hendrix Experience'),
 			candidate('X2', 'Jimi Hendrix'),
 		);
-		expect(matchAttraction(list, { name: 'The Jimi Hendrix Experience' }, [])).toMatchObject({
+		expect(matchTicketmasterAttraction(list, { name: 'The Jimi Hendrix Experience' }, [])).toMatchObject({
 			attraction: { id: 'X1' },
 			matchedBy: 'exact-name',
 		});
@@ -129,12 +136,12 @@ describe('matchAttraction', () => {
 				externalLinks: { musicbrainz: [{ id: MBID }] },
 			}),
 		);
-		expect(matchAttraction(list, { name: 'Nova Lark', mbid: MBID }, [])).toMatchObject({
+		expect(matchTicketmasterAttraction(list, { name: 'Nova Lark', mbid: MBID }, [])).toMatchObject({
 			attraction: { id: 'N2' },
 			matchedBy: 'musicbrainz',
 		});
 		// Without the id the name tier takes the busier namesake: the case the id exists for.
-		expect(matchAttraction(list, { name: 'Nova Lark' }, [])?.attraction.id).toBe('N1');
+		expect(matchTicketmasterAttraction(list, { name: 'Nova Lark' }, [])?.attraction.id).toBe('N1');
 	});
 
 	it('reads the id from the url, case-insensitively, and beats even a genre conflict', () => {
@@ -147,7 +154,9 @@ describe('matchAttraction', () => {
 			}),
 		);
 		expect(
-			matchAttraction(list, { name: 'Nova Lark', mbid: MBID.toUpperCase() }, ['Hip-Hop/Rap']),
+			matchTicketmasterAttraction(list, { name: 'Nova Lark', mbid: MBID.toUpperCase() }, [
+				'Hip-Hop/Rap',
+			]),
 		).toMatchObject({
 			attraction: { id: 'N2' },
 			matchedBy: 'musicbrainz',
@@ -158,10 +167,12 @@ describe('matchAttraction', () => {
 		const list = attractions(
 			candidate('N1', 'Nova Lark', { externalLinks: { musicbrainz: [{ id: MBID }] } }),
 		);
-		expect(matchAttraction(list, { name: 'Nova Lark', mbid: 'not-an-id' }, [])).toMatchObject({
-			attraction: { id: 'N1' },
-			matchedBy: 'exact-name',
-		});
+		expect(matchTicketmasterAttraction(list, { name: 'Nova Lark', mbid: 'not-an-id' }, [])).toMatchObject(
+			{
+				attraction: { id: 'N1' },
+				matchedBy: 'exact-name',
+			},
+		);
 	});
 
 	it('prefers exact over prefix over contains', () => {
@@ -169,16 +180,18 @@ describe('matchAttraction', () => {
 		const prefix = candidate('C2', 'Nova Lark & The Quay Band', { upcomingEvents: { _total: 50 } });
 		const contains = candidate('C3', 'DJ Nova Lark', { upcomingEvents: { _total: 80 } });
 		expect(
-			matchAttraction(attractions(contains, prefix, exact), { name: 'Nova Lark' }, []),
+			matchTicketmasterAttraction(attractions(contains, prefix, exact), { name: 'Nova Lark' }, []),
 		).toMatchObject({
 			attraction: { id: 'C1' },
 			matchedBy: 'exact-name',
 		});
-		expect(matchAttraction(attractions(contains, prefix), { name: 'Nova Lark' }, [])).toMatchObject({
+		expect(
+			matchTicketmasterAttraction(attractions(contains, prefix), { name: 'Nova Lark' }, []),
+		).toMatchObject({
 			attraction: { id: 'C2' },
 			matchedBy: 'name-prefix',
 		});
-		expect(matchAttraction(attractions(contains), { name: 'Nova Lark' }, [])).toMatchObject({
+		expect(matchTicketmasterAttraction(attractions(contains), { name: 'Nova Lark' }, [])).toMatchObject({
 			attraction: { id: 'C3' },
 			matchedBy: 'name-contains',
 		});
@@ -186,12 +199,18 @@ describe('matchAttraction', () => {
 
 	it('counts a "the" prefix on either side as exact', () => {
 		expect(
-			matchAttraction(attractions(candidate('H1', 'The Harbor Lights')), { name: 'Harbor Lights' }, [])
-				?.matchedBy,
+			matchTicketmasterAttraction(
+				attractions(candidate('H1', 'The Harbor Lights')),
+				{ name: 'Harbor Lights' },
+				[],
+			)?.matchedBy,
 		).toBe('exact-name');
 		expect(
-			matchAttraction(attractions(candidate('H1', 'Harbor Lights')), { name: 'The Harbor Lights' }, [])
-				?.matchedBy,
+			matchTicketmasterAttraction(
+				attractions(candidate('H1', 'Harbor Lights')),
+				{ name: 'The Harbor Lights' },
+				[],
+			)?.matchedBy,
 		).toBe('exact-name');
 	});
 
@@ -201,7 +220,7 @@ describe('matchAttraction', () => {
 			candidate('N2', 'Nova Lark', { upcomingEvents: { _total: 7 } }),
 			candidate('N3', 'Nova Lark', { upcomingEvents: undefined }),
 		);
-		expect(matchAttraction(list, { name: 'Nova Lark' }, [])?.attraction.id).toBe('N2');
+		expect(matchTicketmasterAttraction(list, { name: 'Nova Lark' }, [])?.attraction.id).toBe('N2');
 	});
 
 	it('returns null without a tier, never the first candidate', () => {
@@ -209,30 +228,38 @@ describe('matchAttraction', () => {
 			candidate('Z1', 'Eastmoor Choir', { upcomingEvents: { _total: 99 } }),
 			candidate('Z2', 'Quay Quartet'),
 		);
-		expect(matchAttraction(list, { name: 'Nova Lark' }, [])).toBeNull();
-		expect(matchAttraction([], { name: 'Nova Lark' }, [])).toBeNull();
+		expect(matchTicketmasterAttraction(list, { name: 'Nova Lark' }, [])).toBeNull();
+		expect(matchTicketmasterAttraction([], { name: 'Nova Lark' }, [])).toBeNull();
 	});
 
 	it('rejects a same-name candidate with a conflicting classification and keeps one without', () => {
-		const rapper = candidate('J1', 'Juju', {
+		const rapper = candidate('J1', 'Vexa Lumen', {
 			classifications: genre('Hip-Hop/Rap', 'Urban'),
 			upcomingEvents: { _total: 20 },
 		});
-		const unclassified = candidate('J2', 'Juju', {
+		const unclassified = candidate('J2', 'Vexa Lumen', {
 			classifications: undefined,
 			upcomingEvents: { _total: 1 },
 		});
-		expect(matchAttraction(attractions(rapper), { name: 'Juju' }, ['J-Pop'])).toBeNull();
 		expect(
-			matchAttraction(attractions(rapper, unclassified), { name: 'Juju' }, ['J-Pop'])?.attraction.id,
+			matchTicketmasterAttraction(attractions(rapper), { name: 'Vexa Lumen' }, ['J-Pop']),
+		).toBeNull();
+		expect(
+			matchTicketmasterAttraction(attractions(rapper, unclassified), { name: 'Vexa Lumen' }, ['J-Pop'])
+				?.attraction.id,
 		).toBe('J2');
 		expect(
-			matchAttraction(attractions(rapper, unclassified), { name: 'Juju' }, ['Hip-Hop/Rap'])?.attraction
-				.id,
+			matchTicketmasterAttraction(attractions(rapper, unclassified), { name: 'Vexa Lumen' }, [
+				'Hip-Hop/Rap',
+			])?.attraction.id,
 		).toBe('J1');
 		// Umbrella genres and missing genres never reject.
-		expect(matchAttraction(attractions(rapper), { name: 'Juju' }, ['Pop'])?.attraction.id).toBe('J1');
-		expect(matchAttraction(attractions(rapper), { name: 'Juju' }, [])?.attraction.id).toBe('J1');
+		expect(
+			matchTicketmasterAttraction(attractions(rapper), { name: 'Vexa Lumen' }, ['Pop'])?.attraction.id,
+		).toBe('J1');
+		expect(
+			matchTicketmasterAttraction(attractions(rapper), { name: 'Vexa Lumen' }, [])?.attraction.id,
+		).toBe('J1');
 	});
 
 	it('excludes a candidate that carries a different MusicBrainz id', () => {
@@ -241,16 +268,23 @@ describe('matchAttraction', () => {
 			externalLinks: { musicbrainz: [{ id: OTHER_MBID }] },
 		});
 		const unlinked = candidate('L2', 'Nova Lark', { upcomingEvents: { _total: 2 } });
-		expect(matchAttraction(attractions(namesake), { name: 'Nova Lark', mbid: MBID }, [])).toBeNull();
 		expect(
-			matchAttraction(attractions(namesake, unlinked), { name: 'Nova Lark', mbid: MBID }, []),
+			matchTicketmasterAttraction(attractions(namesake), { name: 'Nova Lark', mbid: MBID }, []),
+		).toBeNull();
+		expect(
+			matchTicketmasterAttraction(
+				attractions(namesake, unlinked),
+				{ name: 'Nova Lark', mbid: MBID },
+				[],
+			),
 		).toMatchObject({
 			attraction: { id: 'L2' },
 			matchedBy: 'exact-name',
 		});
 		// Without an id of the artist's own there is nothing to prove.
 		expect(
-			matchAttraction(attractions(namesake, unlinked), { name: 'Nova Lark' }, [])?.attraction.id,
+			matchTicketmasterAttraction(attractions(namesake, unlinked), { name: 'Nova Lark' }, [])
+				?.attraction.id,
 		).toBe('L1');
 	});
 });
@@ -276,10 +310,10 @@ describe('resolveAttraction', () => {
 	it('skips getArtistGenres when the artist brings genres', async () => {
 		const getArtistGenres = vi.fn(async () => ['Hip-Hop/Rap']);
 		const { client } = testClient(
-			router([candidate('J1', 'Juju', { classifications: genre('Hip-Hop/Rap') })]),
+			router([candidate('J1', 'Vexa Lumen', { classifications: genre('Hip-Hop/Rap') })]),
 			{ getArtistGenres },
 		);
-		expect(await settle(client.resolveAttraction({ name: 'Juju', genres: ['J-Pop'] }))).toBeNull();
+		expect(await settle(client.resolveAttraction({ name: 'Vexa Lumen', genres: ['J-Pop'] }))).toBeNull();
 		expect(getArtistGenres).not.toHaveBeenCalled();
 	});
 
@@ -322,35 +356,35 @@ describe('resolveAttraction', () => {
 		const getArtistGenres = vi.fn(async () => ['J-Pop']);
 		getArtistGenres.mockRejectedValueOnce(outage);
 		const { client, calls } = testClient(
-			router([candidate('J1', 'Juju', { classifications: genre('Hip-Hop/Rap') })]),
+			router([candidate('J1', 'Vexa Lumen', { classifications: genre('Hip-Hop/Rap') })]),
 			{ getArtistGenres },
 		);
-		await expect(settle(client.resolveAttraction({ name: 'Juju' }))).rejects.toBe(outage);
+		await expect(settle(client.resolveAttraction({ name: 'Vexa Lumen' }))).rejects.toBe(outage);
 
 		// The next call decides again (with the guard this time) from the stored candidates.
-		expect(await settle(client.resolveAttraction({ name: 'Juju' }))).toBeNull();
+		expect(await settle(client.resolveAttraction({ name: 'Vexa Lumen' }))).toBeNull();
 		expect(getArtistGenres).toHaveBeenCalledTimes(2);
 		expect(calls).toHaveLength(1);
 	});
 
 	it('degrades to name-only when getArtistGenres has nothing', async () => {
 		const { client } = testClient(
-			router([candidate('J1', 'Juju', { classifications: genre('Hip-Hop/Rap') })]),
+			router([candidate('J1', 'Vexa Lumen', { classifications: genre('Hip-Hop/Rap') })]),
 			{
 				getArtistGenres: async () => [],
 			},
 		);
-		expect((await settle(client.resolveAttraction({ name: 'Juju' })))?.attraction.id).toBe('J1');
+		expect((await settle(client.resolveAttraction({ name: 'Vexa Lumen' })))?.attraction.id).toBe('J1');
 	});
 
 	it('gives two artists with one name ONE candidate request and different matches', async () => {
 		const { client, calls } = testClient(
 			router([
-				candidate('J1', 'Juju', {
+				candidate('J1', 'Vexa Lumen', {
 					classifications: genre('Hip-Hop/Rap'),
 					upcomingEvents: { _total: 20 },
 				}),
-				candidate('J2', 'JUJU', {
+				candidate('J2', 'VEXA LUMEN', {
 					classifications: genre('Pop', 'J-Pop'),
 					upcomingEvents: { _total: 3 },
 				}),
@@ -358,13 +392,15 @@ describe('resolveAttraction', () => {
 		);
 		const [rapper, singer] = await settle(
 			Promise.all([
-				client.resolveAttraction({ name: 'Juju', genres: ['Hip-Hop/Rap'] }),
-				client.resolveAttraction({ name: 'juju', genres: ['J-Pop'] }),
+				client.resolveAttraction({ name: 'Vexa Lumen', genres: ['Hip-Hop/Rap'] }),
+				client.resolveAttraction({ name: 'vexa lumen', genres: ['J-Pop'] }),
 			]),
 		);
 		expect(rapper?.attraction.id).toBe('J1');
 		expect(singer?.attraction.id).toBe('J2');
-		expect(await settle(client.resolveAttraction({ name: 'JUJU ', genres: ['J-Pop'] }))).toMatchObject({
+		expect(
+			await settle(client.resolveAttraction({ name: 'VEXA LUMEN ', genres: ['J-Pop'] })),
+		).toMatchObject({
 			attraction: { id: 'J2' },
 		});
 		expect(calls).toHaveLength(1);
@@ -421,37 +457,37 @@ describe('resolveAttraction', () => {
 	});
 });
 
-describe('isNamesakeEvent', () => {
+describe('isTicketmasterNamesakeEvent', () => {
 	const rapShow = event({
-		attractions: [rawAttraction({ name: 'Juju', classifications: genre('Hip-Hop/Rap', 'Urban') })],
+		attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Hip-Hop/Rap', 'Urban') })],
 	});
 
 	it('is true when every lineup entry with the name conflicts', () => {
-		expect(isNamesakeEvent(rapShow, 'Juju', ['J-Pop'])).toBe(true);
+		expect(isTicketmasterNamesakeEvent(rapShow, 'Vexa Lumen', ['J-Pop'])).toBe(true);
 	});
 
 	it('is false for unknown or umbrella genres, and without a lineup', () => {
-		expect(isNamesakeEvent(rapShow, 'Juju', [])).toBe(false);
-		expect(isNamesakeEvent(rapShow, 'Juju', ['Pop'])).toBe(false);
-		expect(isNamesakeEvent(rapShow, 'Juju', ['Hip-Hop/Rap'])).toBe(false);
+		expect(isTicketmasterNamesakeEvent(rapShow, 'Vexa Lumen', [])).toBe(false);
+		expect(isTicketmasterNamesakeEvent(rapShow, 'Vexa Lumen', ['Pop'])).toBe(false);
+		expect(isTicketmasterNamesakeEvent(rapShow, 'Vexa Lumen', ['Hip-Hop/Rap'])).toBe(false);
 		expect(
-			isNamesakeEvent(
-				event({ attractions: [rawAttraction({ name: 'Juju', classifications: undefined })] }),
-				'Juju',
+			isTicketmasterNamesakeEvent(
+				event({ attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: undefined })] }),
+				'Vexa Lumen',
 				['J-Pop'],
 			),
 		).toBe(false);
-		expect(isNamesakeEvent(event({ attractions: [] }), 'Juju', ['J-Pop'])).toBe(false);
+		expect(isTicketmasterNamesakeEvent(event({ attractions: [] }), 'Vexa Lumen', ['J-Pop'])).toBe(false);
 	});
 
 	it('is false when one entry with the name does not conflict', () => {
 		const mixed = event({
 			attractions: [
-				rawAttraction({ id: 'J1', name: 'Juju', classifications: genre('Hip-Hop/Rap') }),
-				rawAttraction({ id: 'J2', name: 'JUJU', classifications: genre('Pop', 'J-Pop') }),
+				rawAttraction({ id: 'J1', name: 'Vexa Lumen', classifications: genre('Hip-Hop/Rap') }),
+				rawAttraction({ id: 'J2', name: 'VEXA LUMEN', classifications: genre('Pop', 'J-Pop') }),
 			],
 		});
-		expect(isNamesakeEvent(mixed, 'Juju', ['J-Pop'])).toBe(false);
+		expect(isTicketmasterNamesakeEvent(mixed, 'Vexa Lumen', ['J-Pop'])).toBe(false);
 	});
 });
 
@@ -547,38 +583,41 @@ describe('getEventsForArtist', () => {
 		const events = [
 			rawEvent({
 				id: 'RAP',
-				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Hip-Hop/Rap') })],
+				attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Hip-Hop/Rap') })],
 			}),
 			rawEvent({
 				id: 'POP',
-				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Rock', 'Pop') })],
+				attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Rock', 'Pop') })],
 			}),
 			rawEvent({
 				id: 'UNKNOWN',
-				attractions: [rawAttraction({ name: 'Juju', classifications: undefined })],
+				attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: undefined })],
 			}),
 		];
 		const guarded = testClient(router([], events), { getArtistGenres: async () => ['J-Pop'] });
 		expect(
-			(await settle(guarded.client.getEventsForArtist({ name: 'Juju' }))).events.map(
+			(await settle(guarded.client.getEventsForArtist({ name: 'Vexa Lumen' }))).events.map(
 				(entry) => entry.id,
 			),
 		).toEqual(['POP', 'UNKNOWN']);
 
 		const umbrella = testClient(router([], events));
 		expect(
-			(await settle(umbrella.client.getEventsForArtist({ name: 'Juju', genres: ['Pop'] }))).events,
+			(await settle(umbrella.client.getEventsForArtist({ name: 'Vexa Lumen', genres: ['Pop'] })))
+				.events,
 		).toHaveLength(3);
 
 		const unguarded = testClient(router([], events));
-		expect((await settle(unguarded.client.getEventsForArtist({ name: 'Juju' }))).events).toHaveLength(3);
+		expect(
+			(await settle(unguarded.client.getEventsForArtist({ name: 'Vexa Lumen' }))).events,
+		).toHaveLength(3);
 	});
 
 	it('degrades to "no genres" in the fallback when the genre source fails', async () => {
 		const events = [
 			rawEvent({
 				id: 'RAP',
-				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Hip-Hop/Rap') })],
+				attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Hip-Hop/Rap') })],
 			}),
 		];
 		// No candidate could match by name, so the resolve never asks; the fallback does.
@@ -586,7 +625,7 @@ describe('getEventsForArtist', () => {
 			throw new Error('genre source down');
 		});
 		const { client } = testClient(router([], events), { getArtistGenres });
-		const result = await settle(client.getEventsForArtist({ name: 'Juju' }));
+		const result = await settle(client.getEventsForArtist({ name: 'Vexa Lumen' }));
 		expect(getArtistGenres).toHaveBeenCalledTimes(1);
 		expect(result.events.map((entry) => entry.id)).toEqual(['RAP']);
 	});
@@ -595,16 +634,18 @@ describe('getEventsForArtist', () => {
 		const events = [
 			rawEvent({
 				id: 'RAP',
-				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Hip-Hop/Rap') })],
+				attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Hip-Hop/Rap') })],
 			}),
 			rawEvent({
 				id: 'JPOP',
-				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Pop', 'J-Pop') })],
+				attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Pop', 'J-Pop') })],
 			}),
 		];
 		const { client, calls } = testClient(router([], events));
-		const singer = await settle(client.getEventsForArtist({ name: 'Juju', genres: ['J-Pop'] }));
-		const rapper = await settle(client.getEventsForArtist({ name: 'Juju', genres: ['Hip-Hop/Rap'] }));
+		const singer = await settle(client.getEventsForArtist({ name: 'Vexa Lumen', genres: ['J-Pop'] }));
+		const rapper = await settle(
+			client.getEventsForArtist({ name: 'Vexa Lumen', genres: ['Hip-Hop/Rap'] }),
+		);
 		expect(singer.events.map((entry) => entry.id)).toEqual(['JPOP']);
 		expect(rapper.events.map((entry) => entry.id)).toEqual(['RAP']);
 		expect(calls.map((call) => call.path)).toEqual(['/attractions.json', '/events.json']);
@@ -699,14 +740,14 @@ describe('a candidate without an id', () => {
 
 	it('is never the match, and blocks the lower tiers when it is the pick of its tier', () => {
 		const band = attractions(candidate('BAND', 'Nova Lark & Band', { upcomingEvents: { _total: 9 } }));
-		expect(matchAttraction([idless, ...band], { name: 'Nova Lark' }, [])).toBeNull();
+		expect(matchTicketmasterAttraction([idless, ...band], { name: 'Nova Lark' }, [])).toBeNull();
 		// Without the exact-name record the prefix act is the answer.
-		expect(matchAttraction(band, { name: 'Nova Lark' }, [])?.attraction.id).toBe('BAND');
+		expect(matchTicketmasterAttraction(band, { name: 'Nova Lark' }, [])?.attraction.id).toBe('BAND');
 	});
 
 	it('loses to a candidate with an id and more upcoming events in the same tier', () => {
 		const touring = attractions(candidate('REAL', 'Nova Lark', { upcomingEvents: { _total: 4 } }));
-		expect(matchAttraction([idless, ...touring], { name: 'Nova Lark' }, [])).toMatchObject({
+		expect(matchTicketmasterAttraction([idless, ...touring], { name: 'Nova Lark' }, [])).toMatchObject({
 			attraction: { id: 'REAL' },
 			matchedBy: 'exact-name',
 		});
@@ -714,7 +755,7 @@ describe('a candidate without an id', () => {
 
 	it('is not an identity match', () => {
 		const linked = { ...idless, mbids: [MBID] };
-		expect(matchAttraction([linked], { name: 'Someone Else', mbid: MBID }, [])).toBeNull();
+		expect(matchTicketmasterAttraction([linked], { name: 'Someone Else', mbid: MBID }, [])).toBeNull();
 	});
 
 	it('reaches the matcher through the client: the resolve answers null', async () => {
@@ -743,19 +784,19 @@ describe('getEventsForArtist: what a call costs', () => {
 
 	it('asks the genre source once when the resolve and the fallback both need it', async () => {
 		const getArtistGenres = vi.fn(async () => ['J-Pop']);
-		const namesake = candidate('RAPPER', 'Juju', { classifications: genre('Hip-Hop/Rap') });
+		const namesake = candidate('RAPPER', 'Vexa Lumen', { classifications: genre('Hip-Hop/Rap') });
 		const events = [
 			rawEvent({
 				id: 'RAP',
-				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Hip-Hop/Rap') })],
+				attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Hip-Hop/Rap') })],
 			}),
 			rawEvent({
 				id: 'JPOP',
-				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Pop', 'J-Pop') })],
+				attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Pop', 'J-Pop') })],
 			}),
 		];
 		const { client } = testClient(router([namesake], events), { getArtistGenres });
-		const result = await settle(client.getEventsForArtist({ name: 'Juju' }));
+		const result = await settle(client.getEventsForArtist({ name: 'Vexa Lumen' }));
 		expect(result.source).toBe('keyword');
 		expect(result.events.map((entry) => entry.id)).toEqual(['JPOP']);
 		expect(getArtistGenres).toHaveBeenCalledTimes(1);
@@ -855,5 +896,135 @@ describe('the keyword fallback: one page', () => {
 			'/events.json',
 			'/events/E1.json',
 		]);
+	});
+});
+
+describe('the keyword fallback: upcomingOnly and maxItems', () => {
+	function dated(id: string, localDate: string): ReturnType<typeof rawEvent> {
+		return rawEvent({ id, dates: { start: { localDate } } });
+	}
+
+	function fallbackRouter(events: ReturnType<typeof rawEvent>[]): Router {
+		return ({ path }) =>
+			path === '/attractions.json'
+				? respond(200, attractionsBody([]))
+				: respond(200, eventsBody(events));
+	}
+
+	it('asks for upcoming events by default, like the attraction path', async () => {
+		const recorded = recordingCache();
+		const { client, calls } = testClient(fallbackRouter([rawEvent({ id: 'E1' })]), {
+			cache: recorded.cache,
+		});
+		const result = await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect(result.source).toBe('keyword');
+		expect(calls.at(-1)?.path).toBe('/events.json');
+		expect(calls.at(-1)?.params.get('startDateTime')).toBe('2027-01-10T12:00:00Z');
+		// The key holds the flag, never the instant.
+		const key = recorded.keys.find((entry) => entry.includes('artist-keyword-events'));
+		expect(key).toContain('upcomingOnly=1');
+		expect(key).not.toContain('startDateTime');
+	});
+
+	it('asks for everything with upcomingOnly: false, under a key of its own', async () => {
+		const { client, calls } = testClient(fallbackRouter([rawEvent({ id: 'E1' })]));
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }, { upcomingOnly: false }));
+		expect(calls.at(-1)?.params.has('startDateTime')).toBe(false);
+		// The upcoming read is another answer: it is not served from the unfiltered entry.
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect(calls.filter((call) => call.path === '/events.json')).toHaveLength(2);
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }, { upcomingOnly: true }));
+		expect(calls.filter((call) => call.path === '/events.json')).toHaveLength(2);
+	});
+
+	it('returns at most maxItems events, the earliest ones, and says truncated when it cut', async () => {
+		const { client, calls } = testClient(
+			fallbackRouter([
+				dated('E3', '2027-05-03'),
+				dated('E1', '2027-05-01'),
+				dated('E4', '2027-05-04'),
+				dated('E2', '2027-05-02'),
+			]),
+		);
+		const cut = await settle(client.getEventsForArtist({ name: 'Nova Lark' }, { maxItems: 2 }));
+		expect(cut.events.map((entry) => entry.id)).toEqual(['E1', 'E2']);
+		expect(cut.truncated).toBe(true);
+
+		// One stored page serves every limit; a limit the list fits in cuts nothing.
+		const whole = await settle(client.getEventsForArtist({ name: 'Nova Lark' }, { maxItems: 4 }));
+		expect(whole.events).toHaveLength(4);
+		expect(whole.truncated).toBe(false);
+		expect(calls.filter((call) => call.path === '/events.json')).toHaveLength(1);
+	});
+});
+
+describe('genreRules', () => {
+	const klassik = candidate('G1', 'Vexa Lumen', { classifications: genre('Hip-Hop/Rap', 'Urban') });
+	const rules = {
+		discriminativeMarkers: [...TICKETMASTER_DEFAULT_GENRE_RULES.discriminativeMarkers, 'Klassik'],
+		aliasGroups: [...TICKETMASTER_DEFAULT_GENRE_RULES.aliasGroups, ['klassik', 'classical']],
+	};
+
+	it('are English by default: a localised genre name gives the guard no signal', () => {
+		expect(
+			matchTicketmasterAttraction(attractions(klassik), { name: 'Vexa Lumen' }, ['Klassik'])?.attraction
+				.id,
+		).toBe('G1');
+	});
+
+	it('reject a namesake once the caller names its localised genres', async () => {
+		expect(
+			matchTicketmasterAttraction(attractions(klassik), { name: 'Vexa Lumen' }, ['Klassik'], rules),
+		).toBeNull();
+
+		const { client } = testClient(router([klassik]), { genreRules: rules });
+		expect(
+			await settle(client.resolveAttraction({ name: 'Vexa Lumen', genres: ['Klassik'] })),
+		).toBeNull();
+		const plain = testClient(router([klassik]));
+		expect(
+			(await settle(plain.client.resolveAttraction({ name: 'Vexa Lumen', genres: ['Klassik'] })))
+				?.attraction.id,
+		).toBe('G1');
+	});
+
+	it('still accept the same family across the two languages', () => {
+		const classical = candidate('G2', 'Vexa Lumen', { classifications: genre('Classical') });
+		expect(
+			matchTicketmasterAttraction(attractions(classical), { name: 'Vexa Lumen' }, ['Klassik'], rules)
+				?.attraction.id,
+		).toBe('G2');
+	});
+
+	it('reach the keyword fallback of the client and the namesake helper', async () => {
+		const namesake = rawEvent({
+			id: 'E1',
+			attractions: [rawAttraction({ name: 'Vexa Lumen', classifications: genre('Hip-Hop/Rap') })],
+		});
+		expect(isTicketmasterNamesakeEvent(toTicketmasterEvent(namesake), 'Vexa Lumen', ['Klassik'])).toBe(
+			false,
+		);
+		expect(
+			isTicketmasterNamesakeEvent(toTicketmasterEvent(namesake), 'Vexa Lumen', ['Klassik'], rules),
+		).toBe(true);
+
+		const { client } = testClient(router([], [namesake]), { genreRules: rules });
+		const result = await settle(client.getEventsForArtist({ name: 'Vexa Lumen', genres: ['Klassik'] }));
+		expect(result).toMatchObject({ source: 'keyword', events: [] });
+	});
+
+	it('are checked when the client is created', () => {
+		for (const genreRules of [
+			{ discriminativeMarkers: 'rap' },
+			{ aliasGroups: ['rap'] },
+			{ aliasGroups: [[1, 2]] },
+			{ stopWords: [null] },
+			'english',
+		]) {
+			expect(
+				() => testClient(router([]), { genreRules: genreRules as never }),
+				JSON.stringify(genreRules),
+			).toThrow(ConfigError);
+		}
 	});
 });

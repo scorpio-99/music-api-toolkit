@@ -63,9 +63,18 @@ export interface TicketmasterIncompleteResultErrorOptions {
 	cause?: unknown;
 }
 
-/** A list that needed several requests, some of which failed. `partial` may be shown; it is
- *  never cached and must not be kept as "the list": the missing part would read as "no
- *  events". `cause` is the last failure. */
+/**
+ * A list that needed several requests, some of which failed.
+ *
+ * Thrown in exactly one place: `getEventsByAttraction` called with MORE THAN 50 attraction ids
+ * (they are read in requests of 50), when at least one of those requests failed and at least
+ * one succeeded. When every request fails the call rejects with the last failure itself, and
+ * with 50 ids or fewer there is one request and this error cannot occur. `getEventsForArtist`
+ * reads one attraction and never throws it; no other method does.
+ *
+ * `partial` may be shown; it is never cached and must not be kept as "the list": the missing
+ * part would read as "no events". `cause` is the last failure.
+ */
 export class TicketmasterIncompleteResultError extends MusicApiError {
 	readonly partial: TicketmasterEvent[];
 	readonly failed: number;

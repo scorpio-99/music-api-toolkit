@@ -2,6 +2,7 @@ import { HttpError, neverStale } from '../core/index';
 import type { Cache } from '../core/index';
 import { createLru } from './lru';
 import type { TicketmasterStaleEvent, TicketmasterStaleKind } from './model';
+import { TICKETMASTER_KEY_PREFIX } from './params';
 
 export interface StoreReadOptions<T> {
 	/** What the key holds: the name a stale answer is reported under. */
@@ -45,8 +46,22 @@ export interface TicketmasterStore {
 	/** Tells the client's `onStale` that a stored copy answered the failure `error`. `cached`
 	 *  does it itself; this is for the instance's other stores of Event Content. */
 	reportStale(event: TicketmasterStaleEvent): void;
-	/** Drops the memo. The injected cache is the caller's to clear. */
+	/** Drops everything stored: the memo, and every entry of this module in the cache (all of a
+	 *  cache of the client's own; the `ticketmaster:` keys of an injected one). */
 	reset(): void;
+}
+
+export interface TicketmasterStoreOptions {
+	/** `ttl.maxStaleMs`: how old a copy may be to answer a failed request. */
+	maxStaleMs: number;
+	/** The clock of the memo, epoch ms. */
+	now: () => number;
+	/** `false`: the memo keeps nothing (`cache: false`); requests in flight are still shared. */
+	keep: boolean;
+	/** The cache is the client's own, not one the caller injected. */
+	ownsCache: boolean;
+	/** Must not throw. */
+	onStale?: (event: TicketmasterStaleEvent) => void;
 }
 
 /** Keyword searches kept per instance. */
@@ -74,12 +89,11 @@ interface Flight {
 	refresh: boolean;
 }
 
-export function createTicketmasterStore(
-	cache: Cache,
-	staleIfErrorMs: number,
-	onStale?: (event: TicketmasterStaleEvent) => void,
-): TicketmasterStore {
-	const memo = createLru<{ value: unknown; expiresAt: number }>(SEARCH_MEMO_ENTRIES);
+export function createTicketmasterStore(cache: Cache, options: TicketmasterStoreOptions): TicketmasterStore {
+	const { maxStaleMs, now, onStale } = options;
+	/** An entry expires at a fixed instant set when its value was FETCHED; a read never moves
+	 *  it. */
+	const memo = createLru<{ value: unknown; expiresAt: number }>(options.keep ? SEARCH_MEMO_ENTRIES : 0);
 	/** One flight per key for BOTH layers, registered before any await: joined callers get the
 	 *  outcome of the same request, whatever the injected cache does about de-duplication. */
 	const flights = new Map<string, Flight>();
@@ -96,9 +110,7 @@ export function createTicketmasterStore(
 	// reasonable periods only) and never after an auth failure. A spent day quota IS a failure
 	// a stored copy answers: that is the main purpose.
 	function mayAnswerFailure(error: unknown, ageMs: number): boolean {
-		return (
-			staleIfErrorMs > 0 && ageMs <= staleIfErrorMs && !isAuthFailure(error) && !isCallerMistake(error)
-		);
+		return maxStaleMs > 0 && ageMs <= maxStaleMs && !isAuthFailure(error) && !isCallerMistake(error);
 	}
 
 	function reportStale(event: TicketmasterStaleEvent): void {
@@ -188,7 +200,7 @@ export function createTicketmasterStore(
 	): Promise<StoreResult<T>> {
 		if (refresh !== true) {
 			const entry = memo.get(key);
-			if (entry !== undefined && entry.expiresAt > Date.now()) {
+			if (entry !== undefined && entry.expiresAt > now()) {
 				return Promise.resolve({ value: entry.value as T, fromNetwork: false });
 			}
 		}
@@ -196,10 +208,18 @@ export function createTicketmasterStore(
 		if (running !== undefined) return running.promise as Promise<StoreResult<T>>;
 		return start(key, true, async () => {
 			const value = await fetcher();
-			if (ttlMs > 0) memo.set(key, { value, expiresAt: Date.now() + ttlMs });
+			if (ttlMs > 0) memo.set(key, { value, expiresAt: now() + ttlMs });
 			return { value, fromNetwork: true };
 		});
 	}
 
-	return { cached, memoized, mayAnswerFailure, reportStale, reset: () => memo.clear() };
+	function reset(): void {
+		memo.clear();
+		// A request still in flight must not be joined by a read made after the reset.
+		flights.clear();
+		// An injected cache may hold other modules' entries: only this module's keys go.
+		cache.clear(options.ownsCache ? undefined : [TICKETMASTER_KEY_PREFIX]);
+	}
+
+	return { cached, memoized, mayAnswerFailure, reportStale, reset };
 }

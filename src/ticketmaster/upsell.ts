@@ -22,7 +22,10 @@ function matches(pattern: RegExp, text: string): boolean {
 }
 
 /** Whether an event name marks an upsell listing. */
-export function isUpsellName(name: string, pattern: RegExp = TICKETMASTER_UPSELL_PATTERN): boolean {
+export function isTicketmasterUpsellName(
+	name: string,
+	pattern: RegExp = TICKETMASTER_UPSELL_PATTERN,
+): boolean {
 	return matches(pattern, name);
 }
 
@@ -38,7 +41,10 @@ function isPureAddOn(event: TicketmasterEvent, pattern: RegExp): boolean {
  * Listings bill it as a suffix behind `|` (the LAST marked segment wins) or as a prefix
  * before ` - ` (only the FIRST segment counts); otherwise the trimmed full name.
  */
-export function packageLabel(name: string, pattern: RegExp = TICKETMASTER_UPSELL_PATTERN): string {
+export function ticketmasterPackageLabel(
+	name: string,
+	pattern: RegExp = TICKETMASTER_UPSELL_PATTERN,
+): string {
 	const pipeParts = name
 		.split('|')
 		.map((part) => part.trim())
@@ -102,7 +108,7 @@ function belongsTo(upsell: TicketmasterEvent, standard: TicketmasterEvent): bool
  *
  * Returns a new array; changed events are shallow copies, the inputs are not mutated.
  */
-export function collapseUpsells(
+export function collapseTicketmasterUpsells(
 	events: readonly TicketmasterEvent[],
 	options?: TicketmasterCollapseUpsellOptions,
 ): TicketmasterEvent[] {
@@ -145,7 +151,7 @@ export function collapseUpsells(
 		if (!packages.some((existing) => existing.id === event.id)) {
 			const entry: TicketmasterEventPackage = {
 				id: event.id,
-				label: packageLabel(event.name, upsellPattern),
+				label: ticketmasterPackageLabel(event.name, upsellPattern),
 				name: event.name,
 			};
 			if (event.url !== undefined) entry.url = event.url;

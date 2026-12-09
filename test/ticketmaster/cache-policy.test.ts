@@ -7,6 +7,7 @@ import {
 	createTicketmasterClient,
 } from '../../src/ticketmaster/index';
 import { createTicketmasterStore } from '../../src/ticketmaster/store';
+import type { TicketmasterStoreOptions } from '../../src/ticketmaster/store';
 import { deferred } from '../core/helpers';
 import {
 	API_KEY,
@@ -57,7 +58,7 @@ describe('what is stored', () => {
 		const { client, calls } = testClient(
 			firstThen(respond(500, {}), () => respond(200, eventsBody([rawEvent()]))),
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 			},
 		);
 		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
@@ -151,7 +152,7 @@ describe('keyword searches', () => {
 		const { client, calls } = testClient(
 			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 			},
 		);
 		await settle(client.searchEvents({ keyword: 'Nova Lark' }));
@@ -199,7 +200,7 @@ describe('refresh', () => {
 		const { client, calls } = testClient(
 			firstThen(respond(200, eventsBody([rawEvent({ name: 'Stored' })])), () => respond(500, {})),
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 			},
 		);
 		await settle(client.getEventsByVenue('V1'));
@@ -235,7 +236,7 @@ describe('a stored copy answering a failure', () => {
 	it('answers a 5xx and a timeout from a stored list', async () => {
 		const failing = testClient(
 			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(503, {})),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		await settle(failing.client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 4 * HOUR);
@@ -246,7 +247,7 @@ describe('a stored copy answering a failure', () => {
 			(_request, index) =>
 				index === 0 ? respond(200, eventsBody([rawEvent()])) : deferred<never>().promise,
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 				timeoutMs: 1000,
 			},
 		);
@@ -280,7 +281,7 @@ describe('a stored copy answering a failure', () => {
 		// A remembered "gone" past its TTL.
 		const expired = testClient(
 			firstThen(respond(404, {}), () => respond(500, {})),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		expect(await settle(expired.client.getEvent('E1'))).toBeNull();
 		vi.setSystemTime(NOW + 4 * HOUR);
@@ -290,7 +291,7 @@ describe('a stored copy answering a failure', () => {
 		vi.setSystemTime(NOW);
 		const fresh = testClient(
 			firstThen(respond(404, {}), () => respond(500, {})),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		expect(await settle(fresh.client.getEvent('E1'))).toBeNull();
 		await expect(settle(fresh.client.getEvent('E1', { refresh: true }))).rejects.toMatchObject({
@@ -304,7 +305,7 @@ describe('a stored copy answering a failure', () => {
 		vi.setSystemTime(NOW);
 		const resolve = testClient(
 			firstThen(respond(200, attractionsBody([])), () => respond(500, {})),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		expect(await settle(resolve.client.resolveAttraction({ name: 'Nova Lark' }))).toBeNull();
 		await expect(
@@ -317,20 +318,21 @@ describe('a stored copy answering a failure', () => {
 	});
 
 	it('answers a failure from a stored EVENT and from stored candidates', async () => {
-		const single = testClient(
-			firstThen(respond(200, rawEvent({ id: 'E1' })), () => respond(500, {})),
-			{ transientRetries: 0 },
-		);
-		await settle(single.client.getEvent('E1'));
-		single.client.reset();
+		// A second client on the same cache: its event index is empty, so the stored copy is
+		// what answers.
+		const cache = createMemoryCache();
+		const first = testClient(() => respond(200, rawEvent({ id: 'E1' })), { cache });
+		await settle(first.client.getEvent('E1'));
+		const single = testClient(() => respond(500, {}), { cache, retry: { attempts: 1 } });
 		vi.setSystemTime(NOW + 4 * HOUR);
 		expect(await settle(single.client.getEvent('E1'))).toMatchObject({ id: 'E1' });
+		expect(single.calls).toHaveLength(1);
 
 		vi.setSystemTime(NOW);
 		const resolve = testClient(
 			firstThen(respond(200, attractionsBody([rawAttraction()])), () => respond(500, {})),
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 				ttl: { attractionCandidatesMs: HOUR },
 			},
 		);
@@ -346,10 +348,10 @@ describe('a stored copy answering a failure', () => {
 		).rejects.toMatchObject({ status: 500 });
 	});
 
-	it('does not answer from a copy older than staleIfErrorMs', async () => {
+	it('does not answer from a copy older than maxStaleMs', async () => {
 		const { client } = testClient(
 			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		await settle(client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 24 * HOUR + 60_000);
@@ -359,8 +361,8 @@ describe('a stored copy answering a failure', () => {
 		const short = testClient(
 			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
 			{
-				transientRetries: 0,
-				staleIfErrorMs: 4 * HOUR,
+				retry: { attempts: 1 },
+				ttl: { maxStaleMs: 4 * HOUR },
 			},
 		);
 		await settle(short.client.getEventsByVenue('V1'));
@@ -370,12 +372,12 @@ describe('a stored copy answering a failure', () => {
 		await expect(settle(short.client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
 	});
 
-	it('never answers from a stored copy with staleIfErrorMs: 0', async () => {
+	it('never answers from a stored copy with maxStaleMs: 0', async () => {
 		const { client } = testClient(
 			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
 			{
-				transientRetries: 0,
-				staleIfErrorMs: 0,
+				retry: { attempts: 1 },
+				ttl: { maxStaleMs: 0 },
 			},
 		);
 		await settle(client.getEventsByVenue('V1'));
@@ -405,7 +407,7 @@ describe('cache keys', () => {
 
 		expect(new Set(recorded.keys).size).toBeGreaterThanOrEqual(12);
 		for (const key of recorded.keys) {
-			expect(key.startsWith('ticketmaster:v2:'), key).toBe(true);
+			expect(key.startsWith('ticketmaster:'), key).toBe(true);
 			expect(key).not.toContain(API_KEY);
 			expect(key.toLowerCase()).not.toContain('apikey');
 		}
@@ -437,7 +439,7 @@ describe('a failed refresh', () => {
 		const { client } = testClient(
 			(request, index) => (down ? respond(500, {}) : anything(request, index)),
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 			},
 		);
 		const reads: [string, (refresh: boolean) => Promise<unknown>][] = [
@@ -468,7 +470,7 @@ describe('a failed refresh', () => {
 		const gate = deferred<ReturnType<typeof respond>>();
 		const { client, calls } = testClient(
 			(_request, index) => (index === 0 ? respond(200, eventsBody([rawEvent()])) : gate.promise),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		await settle(client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 4 * HOUR);
@@ -497,11 +499,15 @@ describe('a failed refresh', () => {
 	});
 });
 
+function storeOptions(maxStaleMs: number): TicketmasterStoreOptions {
+	return { maxStaleMs, now: Date.now, keep: true, ownsCache: true };
+}
+
 describe('a stored miss', () => {
 	const down = (): Promise<never> => Promise.reject(new Error('down'));
 
 	it('never answers a failure: not on the first failed read and not on the second', async () => {
-		const store = createTicketmasterStore(createMemoryCache(), 24 * HOUR);
+		const store = createTicketmasterStore(createMemoryCache(), storeOptions(24 * HOUR));
 		const isMiss = (value: string[]): boolean => value.length === 0;
 		await store.cached('k', HOUR, async () => [], { kind: 'event', isMiss });
 		vi.setSystemTime(NOW + 2 * HOUR);
@@ -515,7 +521,7 @@ describe('a stored miss', () => {
 	});
 
 	it('never answers a failure when it is a stored null, on any read', async () => {
-		const store = createTicketmasterStore(createMemoryCache(), 24 * HOUR);
+		const store = createTicketmasterStore(createMemoryCache(), storeOptions(24 * HOUR));
 		await store.cached<string | null>('k', HOUR, async () => null, { kind: 'event' });
 		await expect(
 			store.cached<string | null>('k', HOUR, down, { kind: 'event', refresh: true }),
@@ -526,7 +532,7 @@ describe('a stored miss', () => {
 	});
 
 	it('still lets a stored value answer, and re-checks its age on every read', async () => {
-		const store = createTicketmasterStore(createMemoryCache(), 3 * HOUR);
+		const store = createTicketmasterStore(createMemoryCache(), storeOptions(3 * HOUR));
 		await store.cached('k', HOUR, async () => ['x'], { kind: 'event' });
 		vi.setSystemTime(NOW + 2 * HOUR);
 		expect((await store.cached('k', HOUR, down, { kind: 'event' })).value).toEqual(['x']);
@@ -542,7 +548,7 @@ describe('a stored miss', () => {
 	it('is an empty candidate list on the second failed resolve too', async () => {
 		const { client, calls } = testClient(
 			firstThen(respond(200, attractionsBody([])), () => respond(500, {})),
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		expect(await settle(client.resolveAttraction({ name: 'Nova Lark' }))).toBeNull();
 		vi.setSystemTime(NOW + 25 * HOUR);
@@ -562,7 +568,7 @@ describe('a stored miss', () => {
 				if (path === '/attractions.json') return respond(200, attractionsBody([]));
 				return respond(200, path === '/venues.json' ? venuesBody([]) : eventsBody([]));
 			},
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		const near = { latitude: 52.5, longitude: 13.4, radius: 30 };
 		const reads: [string, () => Promise<unknown>][] = [
@@ -636,14 +642,16 @@ describe('configuration in cache keys', () => {
 			);
 		const raw = testClient(route, { cache, collapseUpsells: false });
 		const folded = testClient(route, { cache });
-		expect(await settle(raw.client.countEventsByVenue(['V7']))).toEqual({ V7: 2 });
-		expect(await settle(folded.client.countEventsByVenue(['V7']))).toEqual({ V7: 1 });
+		expect(await settle(raw.client.countEventsByVenue(['V7']))).toMatchObject({ counts: { V7: 2 } });
+		expect(await settle(folded.client.countEventsByVenue(['V7']))).toMatchObject({ counts: { V7: 1 } });
 		// The number next to a venue equals the length of its list.
 		expect((await settle(folded.client.getEventsByVenue('V7'))).events).toHaveLength(1);
 		expect((await settle(raw.client.getEventsByVenue('V7'))).events).toHaveLength(2);
 
 		const samePolicy = testClient(route, { cache, collapseUpsells: true });
-		expect(await settle(samePolicy.client.countEventsByVenue(['V7']))).toEqual({ V7: 1 });
+		expect(await settle(samePolicy.client.countEventsByVenue(['V7']))).toMatchObject({
+			counts: { V7: 1 },
+		});
 		expect(samePolicy.calls).toHaveLength(0);
 	});
 
@@ -689,14 +697,14 @@ describe('TTL configuration', () => {
 			);
 		}
 		expect(() =>
-			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), staleIfErrorMs: over }),
+			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), ttl: { maxStaleMs: over } }),
 		).toThrow(ConfigError);
 		expect(() =>
 			createTicketmasterClient({
 				apiKey: API_KEY,
 				fetch: vi.fn(),
-				staleIfErrorMs: 24 * HOUR,
 				ttl: {
+					maxStaleMs: 24 * HOUR,
 					eventsMs: 24 * HOUR,
 					eventMs: 24 * HOUR,
 					searchMs: 24 * HOUR,
@@ -739,7 +747,7 @@ describe('onStale', () => {
 
 	it('is called when a failed read is answered from a stored copy, with the kind, the error and the age', async () => {
 		const onStale = vi.fn();
-		const { client } = testClient(failing(), { transientRetries: 0, onStale });
+		const { client } = testClient(failing(), { retry: { attempts: 1 }, onStale });
 		await settle(client.getEventsByVenue('V1'));
 		expect(onStale).not.toHaveBeenCalled();
 		vi.setSystemTime(NOW + 4 * HOUR);
@@ -754,7 +762,7 @@ describe('onStale', () => {
 
 	it('is called again for a later read the held copy answers without a request', async () => {
 		const onStale = vi.fn();
-		const { client, calls } = testClient(failing(), { transientRetries: 0, onStale });
+		const { client, calls } = testClient(failing(), { retry: { attempts: 1 }, onStale });
 		await settle(client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 4 * HOUR);
 		await settle(client.getEventsByVenue('V1'));
@@ -767,7 +775,7 @@ describe('onStale', () => {
 
 	it('is not called for a fresh hit, a failed refresh or a failure that surfaces', async () => {
 		const onStale = vi.fn();
-		const { client } = testClient(failing(), { transientRetries: 0, onStale });
+		const { client } = testClient(failing(), { retry: { attempts: 1 }, onStale });
 		await settle(client.getEventsByVenue('V1'));
 		await settle(client.getEventsByVenue('V1'));
 		await expect(settle(client.getEventsByVenue('V1', { refresh: true }))).rejects.toMatchObject({
@@ -784,7 +792,7 @@ describe('onStale', () => {
 		const { client } = testClient(
 			(request, index) => (down ? respond(500, {}) : anything(request, index)),
 			{
-				transientRetries: 0,
+				retry: { attempts: 1 },
 				onStale,
 			},
 		);
@@ -805,7 +813,7 @@ describe('onStale', () => {
 		const { client } = testClient(
 			({ path }) =>
 				path === '/events.json' ? respond(200, eventsBody([rawEvent()])) : respond(500, {}),
-			{ transientRetries: 0, onStale },
+			{ retry: { attempts: 1 }, onStale },
 		);
 		const list = await settle(client.getEventsByVenue('V1'));
 		const id = list.events[0]?.id ?? '';
@@ -821,7 +829,7 @@ describe('onStale', () => {
 
 	it('does not fail the read when the callback throws', async () => {
 		const { client } = testClient(failing(), {
-			transientRetries: 0,
+			retry: { attempts: 1 },
 			onStale: () => {
 				throw new Error('callback');
 			},
@@ -876,6 +884,187 @@ describe('the exported ceilings', () => {
 			expect(() =>
 				createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), coordinateDecimals }),
 			).not.toThrow();
+		}
+	});
+});
+
+describe('cache: false', () => {
+	const LISTED = [
+		rawEvent({ id: 'E1' }),
+		rawEvent({ id: 'E2', name: 'Nova Lark - Tidewater Tour | Box Seat' }),
+	];
+	const route: Router = ({ path }) =>
+		path === '/events.json' ? respond(200, eventsBody(LISTED)) : respond(200, rawEvent({ id: 'E1' }));
+
+	it('keeps no keyword search: a repeat asks again, concurrent ones still share a request', async () => {
+		const { client, calls } = testClient(anything, { cache: false });
+		await settle(client.searchVenues('arena'));
+		await settle(client.searchVenues('arena'));
+		await settle(client.searchEvents({ keyword: 'Nova Lark' }));
+		await settle(client.searchEvents({ keyword: 'Nova Lark' }));
+		await settle(client.searchAttractions('Nova Lark'));
+		await settle(client.searchAttractions('Nova Lark'));
+		expect(calls).toHaveLength(6);
+		await settle(Promise.all([client.searchVenues('hall'), client.searchVenues('hall')]));
+		expect(calls).toHaveLength(7);
+	});
+
+	it('keeps no event index: a detail read after a list asks the API', async () => {
+		const { client, calls } = testClient(route, { cache: false });
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.searchEvents({ venueId: 'V1' }));
+		expect((await settle(client.getEvent('E1')))?.id).toBe('E1');
+		expect(calls.map((call) => call.path)).toEqual(['/events.json', '/events.json', '/events/E1.json']);
+	});
+
+	it('keeps no package memo and answers no failure from memory', async () => {
+		let up = true;
+		const { client } = testClient((request, index) => (up ? route(request, index) : respond(500, {})), {
+			cache: false,
+			retry: { attempts: 1 },
+		});
+		expect((await settle(client.getEventsByVenue('V1'))).events[0]?.packages).toHaveLength(1);
+		expect((await settle(client.getEvent('E1')))?.packages).toBeUndefined();
+		up = false;
+		await expect(settle(client.getEvent('E1'))).rejects.toMatchObject({ status: 500 });
+		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
+	});
+});
+
+describe('reset()', () => {
+	it('empties the default cache of the client: the next read asks again', async () => {
+		const { client, calls } = testClient(anything);
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.getVenue('V1'));
+		await settle(client.resolveAttraction({ name: 'Nova Lark' }));
+		expect(calls).toHaveLength(3);
+		client.reset();
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.getVenue('V1'));
+		await settle(client.resolveAttraction({ name: 'Nova Lark' }));
+		expect(calls).toHaveLength(6);
+	});
+
+	it('leaves no copy that could answer a failure afterwards', async () => {
+		let up = true;
+		const { client } = testClient(
+			(request, index) => (up ? anything(request, index) : respond(500, {})),
+			{ retry: { attempts: 1 } },
+		);
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.getEvent('E1'));
+		client.reset();
+		up = false;
+		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
+		await expect(settle(client.getEvent('E1'))).rejects.toMatchObject({ status: 500 });
+	});
+
+	it('removes the Ticketmaster entries of an injected cache and nothing else in it', async () => {
+		const cache = createMemoryCache();
+		await cache.wrap('wikidata:entity:v1:Q1', HOUR, async () => 'kept');
+		const { client, calls } = testClient(anything, { cache });
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.getVenue('V1'));
+		client.reset();
+		expect((await cache.peek('wikidata:entity:v1:Q1'))?.value).toBe('kept');
+		await settle(client.getEventsByVenue('V1'));
+		await settle(client.getVenue('V1'));
+		expect(calls).toHaveLength(4);
+	});
+
+	it('keeps the quota block', async () => {
+		const { client } = testClient(() =>
+			throttled('QuotaViolation', { 'Rate-Limit-Reset': String(NOW + HOUR) }),
+		);
+		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ resetAt: NOW + HOUR });
+		client.reset();
+		expect(client.quotaBlockedUntil()).toBe(NOW + HOUR);
+	});
+});
+
+describe('the injected clock', () => {
+	it('dates the upcoming filter and every age the client keeps itself', async () => {
+		let clock = Date.parse('2031-05-01T08:00:00Z');
+		const { client, calls } = testClient(
+			({ path }) =>
+				path === '/events.json'
+					? respond(200, eventsBody([rawEvent({ id: 'E1' })]))
+					: respond(200, rawEvent({ id: 'E1', name: 'Single' })),
+			{ now: () => clock },
+		);
+		await settle(client.getEventsByVenue('V1', { upcomingOnly: true }));
+		expect(calls[0]?.params.get('startDateTime')).toBe('2031-05-01T08:00:00Z');
+		// The index answers by the injected clock: the system clock has not moved at all.
+		clock += 2 * HOUR;
+		expect((await settle(client.getEvent('E1')))?.name).not.toBe('Single');
+		clock += 2 * HOUR;
+		expect((await settle(client.getEvent('E1')))?.name).toBe('Single');
+
+		// The keyword memo expires by it as well.
+		await settle(client.searchVenues('arena'));
+		await settle(client.searchVenues('arena'));
+		expect(calls).toHaveLength(3);
+		clock += 3 * HOUR + 1;
+		await settle(client.searchVenues('arena'));
+		expect(calls).toHaveLength(4);
+	});
+
+	it('must be a function', () => {
+		expect(() => createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), now: 5 as never })).toThrow(
+			ConfigError,
+		);
+	});
+});
+
+describe('retry configuration', () => {
+	it('refuses counts below one and nonsense delays', () => {
+		for (const retry of [
+			{ attempts: 0 },
+			{ attempts: 1.5 },
+			{ throttleAttempts: 0 },
+			{ baseDelayMs: -1 },
+			{ maxDelayMs: Number.NaN },
+			{ throttleBaseDelayMs: Number.POSITIVE_INFINITY },
+		]) {
+			expect(
+				() => createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), retry }),
+				JSON.stringify(retry),
+			).toThrow(ConfigError);
+		}
+	});
+
+	it('sends a throttled request `throttleAttempts` times and caps each wait at `maxDelayMs`', async () => {
+		const sentAt: number[] = [];
+		const { client } = testClient(
+			() => {
+				sentAt.push(Date.now() - NOW);
+				return throttled('SpikeArrestViolation');
+			},
+			{
+				rateLimit: { maxPerSecond: 500, minSpacingMs: 0, spikeCooldownMs: 0 },
+				retry: { throttleAttempts: 3, throttleBaseDelayMs: 4000, maxDelayMs: 5000 },
+			},
+		);
+		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 429 });
+		// 4 s, then 8 s cut to the 5 s ceiling.
+		expect(sentAt).toEqual([0, 4000, 9000]);
+	});
+
+	it('waits `baseDelayMs`, doubled per attempt and capped, before re-sending a 5xx', async () => {
+		vi.spyOn(Math, 'random').mockReturnValue(0);
+		try {
+			const sentAt: number[] = [];
+			const { client } = testClient(
+				() => {
+					sentAt.push(Date.now() - NOW);
+					return respond(503, {});
+				},
+				{ retry: { attempts: 4, baseDelayMs: 1000, maxDelayMs: 1500 } },
+			);
+			await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 503 });
+			expect(sentAt).toEqual([0, 1000, 2500, 4000]);
+		} finally {
+			vi.restoreAllMocks();
 		}
 	});
 });

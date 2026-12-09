@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dedupeVenues, toTicketmasterVenue } from '../../src/ticketmaster/index';
+import { dedupeTicketmasterVenues, toTicketmasterVenue } from '../../src/ticketmaster/index';
 import { NOW, rawVenue, recordingCache, respond, settle, testClient, venuesBody } from './fixtures';
 
 beforeEach(() => {
@@ -34,7 +34,7 @@ describe('searchVenues', () => {
 	});
 
 	it('throws when the search fails', async () => {
-		const { client } = testClient(() => respond(500, {}), { transientRetries: 0 });
+		const { client } = testClient(() => respond(500, {}), { retry: { attempts: 1 } });
 		await expect(settle(client.searchVenues('arena'))).rejects.toMatchObject({ status: 500 });
 	});
 
@@ -113,7 +113,7 @@ describe('getVenue', () => {
 	});
 });
 
-describe('dedupeVenues', () => {
+describe('dedupeTicketmasterVenues', () => {
 	it('merges same name and city and keeps the record with the larger total', () => {
 		const venues = [
 			toTicketmasterVenue(rawVenue({ id: 'V1', name: 'Gloria', upcomingEvents: { _total: 2 } })),
@@ -131,7 +131,7 @@ describe('dedupeVenues', () => {
 				rawVenue({ id: 'V5', name: 'Gloria Theater', upcomingEvents: { _total: 4 } }),
 			),
 		];
-		expect(dedupeVenues(venues).map((venue) => venue.id)).toEqual(['V2', 'V4', 'V5']);
+		expect(dedupeTicketmasterVenues(venues).map((venue) => venue.id)).toEqual(['V2', 'V4', 'V5']);
 	});
 
 	it('keeps nameless venues apart', () => {
@@ -139,6 +139,6 @@ describe('dedupeVenues', () => {
 			toTicketmasterVenue(rawVenue({ id: 'V1', name: undefined, url: undefined })),
 			toTicketmasterVenue(rawVenue({ id: 'V2', name: undefined, url: undefined })),
 		];
-		expect(dedupeVenues(venues)).toHaveLength(2);
+		expect(dedupeTicketmasterVenues(venues)).toHaveLength(2);
 	});
 });

@@ -15,6 +15,8 @@ export interface IndexedEvent {
 
 export interface RememberedPackages {
 	packages: TicketmasterEventPackage[];
+	/** Clock reading when the OLDEST response these packages were built from arrived (a
+	 *  package is put together from several listings). Never the time of a later read. */
 	fetchedAt: number;
 }
 
@@ -29,12 +31,18 @@ export interface TicketmasterContext {
 	 * Events by id from answers that came from the NETWORK, so a detail read needs no request.
 	 * It is a store of Event Content like the cache and obeys the same rules: an entry answers
 	 * a read only while it is younger than the single-event TTL, answers a failed request only
-	 * inside `staleIfErrorMs` and never after a 401 / 403, and never answers a `refresh`.
+	 * inside `ttl.maxStaleMs` and never after a 401 / 403, and never answers a `refresh`.
 	 * An entry is replaced only by one fetched LATER: a list served from a cache, or one chunk
 	 * of it, must not put its older copy over a fresher single-event fetch.
+	 * Holds nothing with `cache: false`.
 	 */
 	eventIndex: Lru<IndexedEvent>;
-	/** Packages by standard event id, from EVERY list answer (cached ones too): the
-	 *  single-event endpoint knows nothing about sibling listings. Read for 24 h at most. */
+	/**
+	 * Packages by standard event id, from every list answer: the single-event endpoint knows
+	 * nothing about sibling listings. An entry carries the time its content was FETCHED, which
+	 * a list read from a stored copy brings along; such a read never makes an entry younger,
+	 * and an entry is replaced only by one fetched later. Read for 24 h after that time at
+	 * most. Holds nothing with `cache: false`.
+	 */
 	packageMemo: Lru<RememberedPackages>;
 }

@@ -3,12 +3,14 @@ import {
 	NetworkError,
 	TimeoutError,
 	backoffDelay,
+	redactText,
 	requestJson,
 	retry,
 	sleep,
 	toHttpError,
 } from '../core/index';
 import type { FetchLike, JsonResponse } from '../core/index';
+import { notifyCaller } from './callback';
 import type { ResolvedTicketmasterConfig } from './config';
 import { TICKETMASTER_PROVIDER } from './errors';
 import type { TicketmasterLimiter } from './limiter';
@@ -20,6 +22,7 @@ import type {
 import { queryString } from './params';
 import type { TicketmasterParams } from './params';
 import { classifyThrottle, parseTicketmasterRateLimitHeaders } from './rate-limit';
+import type { TicketmasterThrottle } from './rate-limit';
 
 export interface TicketmasterRequestOptions {
 	priority?: TicketmasterRequestPriority;
@@ -44,29 +47,36 @@ export interface TicketmasterTransport {
  * The API key exists in the URL handed to `fetch` and nowhere else: errors, log lines and
  * callback payloads carry the path only, and what a `fetch` implementation rejects with never
  * travels on (core's `NetworkError` keeps a redacted summary of it as `cause`, not the object).
+ * The key is also handed to core BY VALUE (`secrets`), so text the library does not write (a
+ * rejection message, the gateway's error code) is cleaned of it wherever it stands.
  */
 export function createTicketmasterTransport(
 	config: ResolvedTicketmasterConfig,
 	fetch: FetchLike,
 	limiter: TicketmasterLimiter,
 ): TicketmasterTransport {
-	const { apiKey, logger, rateLimit } = config;
+	const { apiKey, logger, retry: retryPolicy } = config;
+	/** The key by value, for core's redaction: what a `fetch` implementation or a server puts
+	 *  into a message is then cleaned of it in every spelling, not only as part of the URL. */
+	const secrets: readonly string[] = [apiKey];
 	let lastQuota: TicketmasterQuotaSnapshot | null = null;
 
-	// A callback of the caller must never fail a request.
-	function notify<T>(name: string, callback: ((value: T) => void) | undefined, value: T): void {
-		if (callback === undefined) return;
-		try {
-			callback(value);
-		} catch (error) {
-			logger.warn(`ticketmaster: the \`${name}\` callback threw`, {
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
+	// A callback of the caller must never fail a request, whether it throws or rejects.
+	function notify<T>(name: string, callback: ((value: T) => unknown) | undefined, value: T): void {
+		notifyCaller(logger, name, callback, value);
+	}
+
+	/** The 429 classification of a body, its error code with the key taken out: the code is
+	 *  text a server (or a proxy behind `baseUrl`) writes, and it travels into error messages,
+	 *  log lines and `onRateLimit`. */
+	function classify(body: unknown, url: string): TicketmasterThrottle {
+		const throttle = classifyThrottle(body);
+		if (throttle.errorCode === null) return throttle;
+		return { kind: throttle.kind, errorCode: redactText(throttle.errorCode, url, secrets) };
 	}
 
 	function readQuota(response: JsonResponse): TicketmasterQuotaSnapshot | null {
-		const reading = parseTicketmasterRateLimitHeaders(response.headers, Date.now());
+		const reading = parseTicketmasterRateLimitHeaders(response.headers, config.now());
 		if (reading === null) return null;
 		lastQuota = reading;
 		notify('onQuota', config.onQuota, reading);
@@ -76,15 +86,19 @@ export function createTicketmasterTransport(
 	/** Which budget a 429 reports. The body decides; where it names none, headers that say
 	 *  "nothing left until <a plausible reset>" are a spent day budget all the same: re-sending
 	 *  that request only spends more of what is not there. */
-	function throttleOf(response: JsonResponse, reading: TicketmasterQuotaSnapshot | null) {
-		const throttle = classifyThrottle(response.data);
+	function throttleOf(
+		response: JsonResponse,
+		reading: TicketmasterQuotaSnapshot | null,
+		url: string,
+	): TicketmasterThrottle {
+		const throttle = classify(response.data, url);
 		if (
 			throttle.kind === 'unknown' &&
 			reading !== null &&
 			reading.available <= 0 &&
 			limiter.isPlausibleReset(reading.resetAt)
 		) {
-			return { kind: 'quota' as const, errorCode: throttle.errorCode };
+			return { kind: 'quota', errorCode: throttle.errorCode };
 		}
 		return throttle;
 	}
@@ -101,12 +115,13 @@ export function createTicketmasterTransport(
 				provider: TICKETMASTER_PROVIDER,
 				url,
 				timeoutMs: config.timeoutMs,
+				secrets,
 			});
 			const reading = readQuota(response);
 			logger.debug(`ticketmaster: GET ${path} answered ${String(response.status)}`);
 			if (response.status !== 429) return response;
 
-			const { kind, errorCode } = throttleOf(response, reading);
+			const { kind, errorCode } = throttleOf(response, reading, url);
 			const event: TicketmasterRateLimitEvent = { kind, errorCode, path, willRetry: false };
 			if (kind === 'quota') {
 				const header = response.headers.get('Rate-Limit-Reset');
@@ -121,14 +136,14 @@ export function createTicketmasterTransport(
 			}
 
 			limiter.cooldown(kind);
-			event.willRetry = attempt < rateLimit.maxThrottleRetries;
+			event.willRetry = attempt + 1 < retryPolicy.throttleAttempts;
 			logger.warn(`ticketmaster: 429 (${kind}) on ${path}`, { errorCode, willRetry: event.willRetry });
 			notify('onRateLimit', config.onRateLimit, event);
 			if (!event.willRetry) {
 				throw toHttpError({ provider: TICKETMASTER_PROVIDER, url }, response, errorCode ?? undefined);
 			}
 			// The slot is free during the wait, and the re-send queues like any other request.
-			await sleep(rateLimit.throttleRetryBaseMs * (attempt + 1));
+			await sleep(Math.min(retryPolicy.throttleBaseDelayMs * (attempt + 1), retryPolicy.maxDelayMs));
 		}
 	}
 
@@ -139,7 +154,9 @@ export function createTicketmasterTransport(
 			error instanceof TimeoutError ||
 			error instanceof NetworkError ||
 			(error instanceof HttpError && error.status >= 500);
-		return transient ? backoffDelay(attempt) : null;
+		return transient
+			? backoffDelay(attempt, { baseMs: retryPolicy.baseDelayMs, maxMs: retryPolicy.maxDelayMs })
+			: null;
 	}
 
 	async function get(
@@ -155,10 +172,10 @@ export function createTicketmasterTransport(
 				if (response.ok) return response.data;
 				if (options?.goneIsNull === true && (response.status === 404 || response.status === 410))
 					return null;
-				const { errorCode } = classifyThrottle(response.data);
+				const { errorCode } = classify(response.data, url);
 				throw toHttpError({ provider: TICKETMASTER_PROVIDER, url }, response, errorCode ?? undefined);
 			},
-			{ attempts: config.transientRetries + 1, delay: transientDelay },
+			{ attempts: retryPolicy.attempts, delay: transientDelay },
 		);
 	}
 

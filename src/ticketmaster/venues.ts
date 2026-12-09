@@ -1,7 +1,7 @@
 import { pageInfo } from './attractions';
 import type { TicketmasterContext } from './context';
 import type {
-	TicketmasterCallOptions,
+	TicketmasterReadOptions,
 	TicketmasterGeoCircle,
 	TicketmasterPage,
 	TicketmasterVenue,
@@ -20,7 +20,7 @@ const SEARCH_PAGE_SIZE = 20;
  * name and city (lower-cased, trimmed) and keeps the record with the larger
  * `upcomingEventsTotal`; a venue without a name is kept as it is. Order: first appearance.
  */
-export function dedupeVenues(venues: readonly TicketmasterVenue[]): TicketmasterVenue[] {
+export function dedupeTicketmasterVenues(venues: readonly TicketmasterVenue[]): TicketmasterVenue[] {
 	const byKey = new Map<string, TicketmasterVenue>();
 	let nameless = 0;
 	for (const venue of venues) {
@@ -64,7 +64,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		params: TicketmasterParams,
 		size: number,
 		number: number,
-		options: TicketmasterCallOptions | undefined,
+		options: TicketmasterReadOptions | undefined,
 	): Promise<TicketmasterPage<TicketmasterVenue>> {
 		const data = (await transport.get('/venues.json', params, { priority: options?.priority })) as
 			TicketmasterRawCollection<'venues', TicketmasterRawVenue> | null | undefined;
@@ -110,7 +110,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 	/** The single-resource path is taken per Ticketmaster documentation. */
 	async function getVenue(
 		id: string,
-		options?: TicketmasterCallOptions,
+		options?: TicketmasterReadOptions,
 	): Promise<TicketmasterVenue | null> {
 		const { value } = await store.cached<TicketmasterVenue | null>(
 			keys.imageKey('venue', { id, locale: config.locale }),
@@ -131,5 +131,3 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 
 	return { searchVenues, getVenuesNear, getVenue };
 }
-
-export type TicketmasterVenuesApi = ReturnType<typeof createTicketmasterVenuesApi>;

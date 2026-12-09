@@ -72,7 +72,7 @@ function primaryOf(
 }
 
 /** Genre and sub-genre of the classification flagged `primary`, else of the first one. */
-export function classificationGenres(classifications: TicketmasterRawClassification[] | undefined): {
+function classificationGenres(classifications: TicketmasterRawClassification[] | undefined): {
 	genre?: string;
 	subGenre?: string;
 } {
@@ -96,7 +96,7 @@ function toClassification(
  * sales word, title-cased. Events that cross ticketing systems can come back with a nameless
  * venue; the slug beats showing a street address as the name. Diacritics are lost in a slug.
  */
-export function venueNameFromUrl(url: string | undefined): string | undefined {
+function venueNameFromUrl(url: string | undefined): string | undefined {
 	const slug = url?.match(/\/venue\/([^/?#]+)/)?.[1];
 	if (slug === undefined) return undefined;
 	const words = slug.replace(SLUG_SALES_WORD, '').split('-').filter(Boolean);
@@ -109,7 +109,7 @@ export function venueNameFromUrl(url: string | undefined): string | undefined {
  * `externalLinks.musicbrainz` entry and the first UUID-shaped run in its `url`. The link is
  * not a documented guarantee and most attractions have none.
  */
-export function mbidsOf(links: TicketmasterRawExternalLinks | undefined): string[] {
+function mbidsOf(links: TicketmasterRawExternalLinks | undefined): string[] {
 	const ids = new Set<string>();
 	for (const link of list(links?.musicbrainz)) {
 		const id = text(link?.id);

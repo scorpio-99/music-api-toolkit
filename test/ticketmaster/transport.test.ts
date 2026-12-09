@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, HttpError, NetworkError, RateLimitError, TimeoutError } from '../../src/core/index';
+import {
+	ConfigError,
+	DEFAULT_RATE_MARGIN_MS,
+	HttpError,
+	NetworkError,
+	RateLimitError,
+	TimeoutError,
+} from '../../src/core/index';
 import type { Logger } from '../../src/core/index';
 import {
 	TICKETMASTER_MUSIC_SEGMENT_ID,
@@ -64,10 +71,14 @@ describe('configuration', () => {
 			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), rateLimit: { maxPerSecond: 0 } }),
 		).toThrow(ConfigError);
 		expect(() =>
-			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), transientRetries: -1 }),
+			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), retry: { attempts: 0 } }),
 		).toThrow(ConfigError);
 		expect(() =>
-			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), staleIfErrorMs: Number.NaN }),
+			createTicketmasterClient({
+				apiKey: API_KEY,
+				fetch: vi.fn(),
+				ttl: { maxStaleMs: Number.NaN },
+			}),
 		).toThrow(ConfigError);
 	});
 
@@ -165,7 +176,7 @@ describe('the API key stays in the request URL', () => {
 				if (index === 2) return respond(500, { fault: { faultstring: 'boom' } });
 				return throttled('QuotaViolation');
 			},
-			{ logger, onQuota, transientRetries: 0 },
+			{ logger, onQuota, retry: { attempts: 1 } },
 		);
 		await settle(client.searchEvents({ countryCode: 'DE' }));
 		await failure(client.searchEvents({ countryCode: 'FR' }));
@@ -184,7 +195,7 @@ describe('the API key stays in the request URL', () => {
 			throttled('QuotaViolation'),
 		];
 		for (const response of responses) {
-			const { client } = testClient(() => response, { transientRetries: 0 });
+			const { client } = testClient(() => response, { retry: { attempts: 1 } });
 			const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as HttpError;
 			expect(error).toBeInstanceOf(HttpError);
 			expect(error.url).toBe(`${BASE_URL}/events.json`);
@@ -200,7 +211,7 @@ describe('the API key stays in the request URL', () => {
 			({ url }) => {
 				throw new TypeError(`request to ${url} failed, reason: socket hang up`);
 			},
-			{ transientRetries: 0 },
+			{ retry: { attempts: 1 } },
 		);
 		const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as NetworkError;
 		expect(error).toBeInstanceOf(NetworkError);
@@ -253,7 +264,7 @@ describe('429 handling', () => {
 				sentAt.push(Date.now() - NOW);
 				return index < 2 ? throttled('SpikeArrestViolation') : respond(200, eventsBody([]));
 			},
-			{ rateLimit: { maxPerSecond: 500, minSpacingMs: 0 } },
+			{ retry: { throttleBaseDelayMs: undefined } },
 		);
 		await settle(client.searchEvents({ countryCode: 'DE' }));
 		// Defaults: 2 s, then 4 s (each longer than the 1 s pause of every lane).
@@ -267,7 +278,7 @@ describe('429 handling', () => {
 				sentAt[`${params.get('countryCode') ?? ''}-${String(index)}`] = Date.now() - NOW;
 				return index === 0 ? throttled('SpikeArrestViolation') : respond(200, eventsBody([]));
 			},
-			{ rateLimit: { maxPerSecond: 500, minSpacingMs: 0, throttleRetryBaseMs: 5000 } },
+			{ retry: { throttleBaseDelayMs: 5000 } },
 		);
 		const first = client.searchEvents({ countryCode: 'DE' });
 		await vi.advanceTimersByTimeAsync(0);
@@ -447,12 +458,12 @@ describe('status mapping', () => {
 		expect(recovering.calls).toHaveLength(2);
 	});
 
-	it('re-sends a 500 as often as transientRetries says', async () => {
-		const none = testClient(() => respond(500, {}), { transientRetries: 0 });
+	it('sends a 500 as often as retry.attempts says', async () => {
+		const none = testClient(() => respond(500, {}), { retry: { attempts: 1 } });
 		await failure(none.client.searchEvents({ countryCode: 'DE' }));
 		expect(none.calls).toHaveLength(1);
 
-		const three = testClient(() => respond(502, {}), { transientRetries: 3 });
+		const three = testClient(() => respond(502, {}), { retry: { attempts: 4 } });
 		await failure(three.client.searchEvents({ countryCode: 'DE' }));
 		expect(three.calls).toHaveLength(4);
 	});
@@ -469,7 +480,7 @@ describe('status mapping', () => {
 	it('rejects a stalled request with TimeoutError', async () => {
 		const { client, calls } = testClient(() => deferred<never>().promise, {
 			timeoutMs: 4000,
-			transientRetries: 0,
+			retry: { attempts: 1 },
 		});
 		const started = Date.now();
 		const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as TimeoutError;
@@ -551,7 +562,7 @@ describe('quota readings', () => {
 });
 
 describe('pacing in the client', () => {
-	it('spaces requests 500 ms apart by default (2 per second)', async () => {
+	it('spaces requests at least 500 ms apart by default (2 per second)', async () => {
 		const sentAt: number[] = [];
 		const fetch = vi.fn(async () => {
 			sentAt.push(Date.now() - NOW);
@@ -561,7 +572,9 @@ describe('pacing in the client', () => {
 		await settle(
 			Promise.all(['DE', 'FR', 'NL', 'BE'].map((countryCode) => client.searchEvents({ countryCode }))),
 		);
-		expect(sentAt).toEqual([0, 500, 1000, 1500]);
+		// 500 ms, plus the safety margin the core limiter adds to every gap.
+		const gap = 500 + DEFAULT_RATE_MARGIN_MS;
+		expect(sentAt).toEqual([0, gap, 2 * gap, 3 * gap]);
 	});
 
 	it('does not make a cache hit wait', async () => {
