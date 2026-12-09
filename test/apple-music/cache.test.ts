@@ -377,3 +377,26 @@ describe('apple-music cache: a queued refresh and a reader that outranks it', ()
 		expect(held.calls).toHaveLength(5);
 	});
 });
+
+describe('a per-call cache.ttlMs', () => {
+	it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '60' as unknown as number])(
+		'throws RangeError for %s before any request',
+		async (ttlMs) => {
+			const fake = fakeFetch([{ body: page([album()]), repeat: true }]);
+			const client = testClient(fake.fetch);
+			await expect(client.getAlbum('5001', { cache: { ttlMs } })).rejects.toBeInstanceOf(RangeError);
+			await expect(client.request('/albums/5001', { cache: { ttlMs } })).rejects.toBeInstanceOf(
+				RangeError,
+			);
+			expect(fake.calls).toHaveLength(0);
+		},
+	);
+
+	it('accepts 0: the answer is fetched and not stored', async () => {
+		const fake = fakeFetch([{ body: page([album()]), repeat: true }]);
+		const client = testClient(fake.fetch);
+		await client.getAlbum('5001', { cache: { ttlMs: 0 } });
+		await client.getAlbum('5001', { cache: { ttlMs: 0 } });
+		expect(fake.calls).toHaveLength(2);
+	});
+});

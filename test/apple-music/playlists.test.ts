@@ -5,6 +5,7 @@ import type {
 	AppleMusicNested,
 	AppleMusicPlaylistResource,
 	AppleMusicSongResource,
+	AppleMusicTrackList,
 	AppleMusicTrackResource,
 } from '../../src/apple-music/index';
 import { fakeFetch, musicVideo, page, playlist, song, testClient, withoutType } from './fixtures';
@@ -94,7 +95,10 @@ describe('apple-music playlists', () => {
 			{ status: 404 },
 		]);
 		const client = testClient(fake.fetch);
-		const tracks = await client.getPlaylistTracks('pl.test0001');
+		const list = await client.getPlaylistTracks('pl.test0001');
+		expectTypeOf(list).toEqualTypeOf<AppleMusicTrackList>();
+		expect(list.truncated).toBe(false);
+		const tracks = list.data;
 		expectTypeOf(tracks).toEqualTypeOf<AppleMusicTrackResource[]>();
 		expect(tracks.map((track) => [track.id, track.type, track.attributes.name])).toEqual([
 			['1001', 'songs', 'Test Song A'],
@@ -106,7 +110,36 @@ describe('apple-music playlists', () => {
 		// The entry of getPlaylist(id, { include: ['tracks'] }) is shared.
 		await client.getPlaylist('pl.test0001', { include: ['tracks'] });
 		expect(fake.paths()).toEqual(['/us/playlists/pl.test0001?include=tracks']);
-		await expect(client.getPlaylistTracks('pl.none')).resolves.toEqual([]);
+		await expect(client.getPlaylistTracks('pl.none')).resolves.toEqual({ data: [], truncated: false });
+	});
+
+	it('getPlaylistTracks follows the next of the tracks relationship up to maxPages', async () => {
+		const next = (offset: number): string =>
+			`/v1/catalog/us/playlists/pl.test0001/tracks?offset=${String(offset)}`;
+		const fake = fakeFetch([
+			{
+				body: page([
+					{
+						...playlist(),
+						relationships: { tracks: { data: [song({ id: '1' })], next: next(1) } },
+					},
+				]),
+			},
+			{ body: page([song({ id: '2' })], next(2)) },
+			{ body: page([song({ id: '3' })]) },
+		]);
+		const client = testClient(fake.fetch);
+		const cut = await client.getPlaylistTracks('pl.test0001', { maxPages: 2 });
+		expect(cut.data.map((track) => track.id)).toEqual(['1', '2']);
+		expect(cut).toMatchObject({ truncated: true, next: next(2) });
+		const whole = await client.getPlaylistTracks('pl.test0001');
+		expect(whole.data.map((track) => track.id)).toEqual(['1', '2', '3']);
+		expect(whole.truncated).toBe(false);
+		expect(fake.paths()).toEqual([
+			'/us/playlists/pl.test0001?include=tracks',
+			'/us/playlists/pl.test0001/tracks?offset=1',
+			'/us/playlists/pl.test0001/tracks?offset=2',
+		]);
 	});
 
 	it('answers null for an unknown playlist', async () => {

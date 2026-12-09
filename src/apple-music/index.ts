@@ -7,6 +7,7 @@ export {
 	APPLE_MUSIC_DEFAULT_RETRY,
 	APPLE_MUSIC_DEFAULT_TTL,
 	APPLE_MUSIC_ID_CAPS,
+	APPLE_MUSIC_TRACK_PAGE_CAP,
 	type AppleMusicAlbumOptions,
 	type AppleMusicAlbumRelationship,
 	type AppleMusicArtistBatchOptions,
@@ -35,10 +36,16 @@ export {
 	type AppleMusicSongRelationship,
 	type AppleMusicSuggestionsOptions,
 	type AppleMusicTokenRequest,
+	type AppleMusicTracksOptions,
 	type AppleMusicTtlConfig,
 	type AppleMusicUnauthorizedEvent,
 } from './options';
-export { AppleMusicError, isEmptyRelationship, type AppleMusicErrorOptions } from './errors';
+export {
+	AppleMusicError,
+	AppleMusicRateLimitError,
+	isEmptyRelationship,
+	type AppleMusicErrorOptions,
+} from './errors';
 export {
 	MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS,
 	decodeDeveloperToken,
@@ -90,5 +97,6 @@ export type {
 	AppleMusicSongAttributes,
 	AppleMusicSongResource,
 	AppleMusicStorefrontResource,
+	AppleMusicTrackList,
 	AppleMusicTrackResource,
 } from './types';

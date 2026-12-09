@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AppleMusicError } from '../../src/apple-music/index';
+import { AppleMusicError, AppleMusicRateLimitError } from '../../src/apple-music/index';
 import { RateLimitError } from '../../src/core/index';
 import { album, errorBody, fakeFetch, page, testClient } from './fixtures';
 
@@ -122,7 +122,14 @@ describe('apple-music retry lane', () => {
 		await vi.advanceTimersByTimeAsync(60_000);
 		const error = (await failure) as RateLimitError;
 		expect(error).toBeInstanceOf(RateLimitError);
+		// The module's own class, with the fields its other HTTP errors carry.
+		expect(error).toBeInstanceOf(AppleMusicRateLimitError);
 		expect(error).toMatchObject({
+			name: 'AppleMusicRateLimitError',
+			path: '/albums/5001',
+			storefront: 'us',
+			title: 'Too Many Requests',
+			detail: 'slow down',
 			status: 429,
 			retryAfterMs: 4000,
 			code: '42900',

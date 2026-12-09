@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppleMusicError, createAppleMusicClient } from '../../src/apple-music/index';
+import type { AppleMusicRateLimitError } from '../../src/apple-music/index';
 import { ConfigError, NetworkError, RateLimitError, TimeoutError } from '../../src/core/index';
 import { fakeResponse, flush, heldFetch } from '../core/helpers';
 import { BASE, album, errorBody, fakeFetch, page, testClient } from './fixtures';
@@ -226,12 +227,15 @@ describe('apple-music transport: failures', () => {
 			.catch((error: unknown) => error)) as AppleMusicError;
 		expect(failure).toBeInstanceOf(AppleMusicError);
 		expect(failure.message).toBe('apple-music: HTTP 400 (40005) Invalid Parameter Value on /search');
-		// The field keeps the full path: it is the caller's own request.
-		expect(failure.path).toContain('term=private+words');
+		// Nor in a field: an error travels to logs and crash reporters whole.
+		expect(failure.path).toBe('/search');
+		expect(JSON.stringify({ ...failure })).not.toContain('private');
 		const limited = client.searchSuggestions('private words').catch((error: unknown) => error);
 		await vi.advanceTimersByTimeAsync(10);
-		const rateLimit = (await limited) as RateLimitError;
+		const rateLimit = (await limited) as AppleMusicRateLimitError;
 		expect(rateLimit).toBeInstanceOf(RateLimitError);
+		expect(rateLimit.path).toBe('/search/suggestions');
+		expect(JSON.stringify({ ...rateLimit })).not.toContain('private');
 		expect(rateLimit.message).toBe('apple-music: HTTP 429 on /search/suggestions');
 		expect(rateLimit.url).not.toContain('private');
 		const lines = JSON.stringify([...logger.warn.mock.calls, ...logger.debug.mock.calls]);
@@ -259,7 +263,7 @@ describe('apple-music transport: failures', () => {
 			name: 'AppleMusicError',
 			provider: 'apple-music',
 			status: 400,
-			path: '/artists?ids=1,3&l=de-DE',
+			path: '/artists',
 			storefront: 'de',
 			code: '40005',
 			title: 'Invalid Parameter Value',
@@ -278,7 +282,7 @@ describe('apple-music transport: failures', () => {
 			.catch((error: unknown) => error)) as AppleMusicError;
 		expect(failure).toBeInstanceOf(AppleMusicError);
 		expect(failure.status).toBe(403);
-		expect(failure.path).toBe('/artists?ids=1');
+		expect(failure.path).toBe('/artists');
 		expect(failure.code).toBeUndefined();
 		expect(failure.title).toBeUndefined();
 	});

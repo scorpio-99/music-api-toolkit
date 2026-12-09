@@ -82,6 +82,12 @@ export interface AppleMusicPage<T> {
 	next?: string;
 }
 
+/** The tracks of an album or a playlist, in the shape of a page: `truncated` says the page cap
+ *  cut the list, and `next` is then Apple's href for the first page that was not read. */
+export interface AppleMusicTrackList extends AppleMusicPage<AppleMusicTrackResource> {
+	truncated: boolean;
+}
+
 export interface AppleMusicSongAttributes {
 	name: string;
 	/** The flattened credit string, NOT a list of performers: a band whose name contains a

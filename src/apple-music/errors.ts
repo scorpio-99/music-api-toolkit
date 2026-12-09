@@ -1,4 +1,4 @@
-import { HttpError } from '../core/index';
+import { HttpError, RateLimitError } from '../core/index';
 
 export const APPLE_MUSIC_PROVIDER = 'apple-music';
 
@@ -17,10 +17,11 @@ export interface AppleMusicErrorOptions {
 	cause?: unknown;
 }
 
-/** A non-ok catalog response left after the retries (a final 429 is core's `RateLimitError`
- *  instead). Never carries the token: not in the message, not in a field. */
+/** A non-ok catalog response left after the retries; a final 429 is `AppleMusicRateLimitError`
+ *  with the same fields. Never carries the token: not in the message, not in a field. */
 export class AppleMusicError extends HttpError {
-	/** What follows the storefront in the URL, query included. */
+	/** What follows the storefront in the URL, WITHOUT the query: a query carries what a user
+	 *  typed into a search, and an error travels to logs and crash reporters. */
 	readonly path: string;
 	/** Empty for the storefront-less routes (`/v1/storefronts`). */
 	readonly storefront: string;
@@ -38,6 +39,36 @@ export class AppleMusicError extends HttpError {
 			cause: options.cause,
 		});
 		this.name = 'AppleMusicError';
+		this.path = options.path;
+		this.storefront = options.storefront;
+		this.title = options.title;
+		this.detail = options.detail;
+	}
+}
+
+/**
+ * A 429 left after the retries, or one whose `Retry-After` is above `retry.maxDelayMs`. It
+ * extends core's `RateLimitError` (so `instanceof RateLimitError` and `retryAfterMs` work as
+ * in every module) and carries the fields of `AppleMusicError`. A class has one parent: this
+ * one is NOT `instanceof AppleMusicError`; branch on `RateLimitError` or on `status` first.
+ */
+export class AppleMusicRateLimitError extends RateLimitError {
+	/** See `AppleMusicError.path`. */
+	readonly path: string;
+	readonly storefront: string;
+	readonly title?: string;
+	readonly detail?: string;
+
+	constructor(message: string, options: AppleMusicErrorOptions) {
+		super(message, {
+			provider: APPLE_MUSIC_PROVIDER,
+			status: options.status,
+			url: options.url,
+			code: options.code,
+			retryAfterMs: options.retryAfterMs,
+			cause: options.cause,
+		});
+		this.name = 'AppleMusicRateLimitError';
 		this.path = options.path;
 		this.storefront = options.storefront;
 		this.title = options.title;

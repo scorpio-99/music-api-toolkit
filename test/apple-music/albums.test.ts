@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fakeResponse } from '../core/helpers';
 import { album, fakeFetch, musicVideo, page, song, testClient, withoutType } from './fixtures';
 
 describe('apple-music albums', () => {
@@ -50,7 +51,9 @@ describe('apple-music albums', () => {
 		]);
 		const client = testClient(fake.fetch);
 		const result = await client.getAlbumTracks('5001');
-		expect(result.map((track) => [track.id, track.type])).toEqual([
+		expect(result.truncated).toBe(false);
+		expect(result.next).toBeUndefined();
+		expect(result.data.map((track) => [track.id, track.type])).toEqual([
 			['1', 'songs'],
 			['7', 'music-videos'],
 			['2', 'songs'],
@@ -60,9 +63,87 @@ describe('apple-music albums', () => {
 		expect(fake.paths()).toEqual(['/us/albums/5001?include=tracks']);
 	});
 
-	it('answers [] for the tracks of an unknown album', async () => {
+	it('answers an empty, whole list for the tracks of an unknown album', async () => {
 		const fake = fakeFetch([{ status: 404 }]);
-		await expect(testClient(fake.fetch).getAlbumTracks('404404')).resolves.toEqual([]);
+		await expect(testClient(fake.fetch).getAlbumTracks('404404')).resolves.toEqual({
+			data: [],
+			truncated: false,
+		});
+	});
+
+	it('follows the next of the tracks relationship so a long album comes back whole', async () => {
+		const fake = fakeFetch([
+			{
+				body: page([
+					{
+						...album(),
+						relationships: {
+							tracks: {
+								data: [song({ id: '1' }), song({ id: '2' })],
+								next: '/v1/catalog/us/albums/5001/tracks?offset=2',
+							},
+						},
+					},
+				]),
+			},
+			{
+				body: page(
+					[musicVideo({ id: '7' }), withoutType(song({ id: '3' }))],
+					'/v1/catalog/us/albums/5001/tracks?offset=4',
+				),
+			},
+			{ body: page([song({ id: '5' })]) },
+		]);
+		const client = testClient(fake.fetch, { language: 'en-GB' });
+		const result = await client.getAlbumTracks('5001');
+		expect(result.data.map((track) => [track.id, track.type])).toEqual([
+			['1', 'songs'],
+			['2', 'songs'],
+			['7', 'music-videos'],
+			['3', 'songs'],
+			['5', 'songs'],
+		]);
+		expect(result).toMatchObject({ truncated: false });
+		expect(result.next).toBeUndefined();
+		// The first request's `include` does not travel to the relationship route.
+		expect(fake.paths()).toEqual([
+			'/us/albums/5001?include=tracks&l=en-GB',
+			'/us/albums/5001/tracks?l=en-GB&offset=2',
+			'/us/albums/5001/tracks?l=en-GB&offset=4',
+		]);
+		// Every page is a cache entry: the repeat sends nothing.
+		await client.getAlbumTracks('5001');
+		expect(fake.calls).toHaveLength(3);
+	});
+
+	it('stops at the page cap and says so: truncated, with the next that was not followed', async () => {
+		const { APPLE_MUSIC_TRACK_PAGE_CAP } = await import('../../src/apple-music/index');
+		expect(APPLE_MUSIC_TRACK_PAGE_CAP).toBe(10);
+		let offset = 0;
+		const endless = (): { data: unknown[]; next: string } => {
+			offset += 1;
+			return {
+				data: [song({ id: String(offset) })],
+				next: `/v1/catalog/us/albums/5001/tracks?offset=${String(offset)}`,
+			};
+		};
+		const fetch = vi.fn(async (url: string) => {
+			const body = url.includes('/tracks')
+				? endless()
+				: page([{ ...album(), relationships: { tracks: endless() } }]);
+			return fakeResponse({ body });
+		});
+		const client = testClient(fetch);
+		const capped = await client.getAlbumTracks('5001');
+		expect(fetch).toHaveBeenCalledTimes(APPLE_MUSIC_TRACK_PAGE_CAP);
+		expect(capped.data).toHaveLength(APPLE_MUSIC_TRACK_PAGE_CAP);
+		expect(capped.truncated).toBe(true);
+		expect(capped.next).toBe('/v1/catalog/us/albums/5001/tracks?offset=10');
+
+		const two = await client.getAlbumTracks('5001', { maxPages: 2, cache: false });
+		expect(two.data).toHaveLength(2);
+		expect(two.truncated).toBe(true);
+		await expect(client.getAlbumTracks('5001', { maxPages: 0 })).rejects.toBeInstanceOf(RangeError);
 	});
 
 	it('keeps an album for six hours by default', async () => {
