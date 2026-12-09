@@ -56,6 +56,14 @@ export default tseslint.config(
 		rules: { 'no-restricted-syntax': 'off' },
 	},
 	{
+		// The examples are plain Node ESM scripts outside the TypeScript project: the JavaScript
+		// rules only, no type information, and the scripts may print.
+		files: ['examples/**/*.mjs'],
+		extends: [tseslint.configs.disableTypeChecked],
+		languageOptions: { globals: { console: 'readonly', process: 'readonly' } },
+		rules: { 'no-console': 'off' },
+	},
+	{
 		files: ['test/**/*.ts'],
 		rules: {
 			'@typescript-eslint/unbound-method': 'off',
