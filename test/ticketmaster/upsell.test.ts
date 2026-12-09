@@ -1,0 +1,286 @@
+import { describe, expect, it } from 'vitest';
+import { collapseUpsells, isUpsellName, packageLabel } from '../../src/ticketmaster/index';
+import type { TicketmasterEvent } from '../../src/ticketmaster/index';
+import { event, rawAttraction, rawVenue } from './fixtures';
+
+interface Listing {
+	day?: string;
+	dateTime?: string;
+	city?: string;
+	venueId?: string;
+	venueName?: string;
+	acts?: string[];
+	undated?: boolean;
+}
+
+/** One listing: by default Nova Lark at the Northgate Arena in Harborview on 2027-03-05. */
+function listing(id: string, name: string, options: Listing = {}): TicketmasterEvent {
+	const day = options.day ?? '2027-03-05';
+	return event({
+		id,
+		name,
+		url: `https://tickets.example/event/${id}`,
+		priceRanges: [{ currency: 'EUR', min: 50, max: 90 }],
+		dates: {
+			start:
+				options.undated === true
+					? { dateTBA: true }
+					: { localDate: day, dateTime: options.dateTime ?? `${day}T19:00:00Z` },
+		},
+		venue: rawVenue({
+			id: options.venueId ?? 'V1',
+			name: options.venueName ?? 'Northgate Arena',
+			city: { name: options.city ?? 'Harborview' },
+		}),
+		attractions: (options.acts ?? ['Nova Lark']).map((act, index) =>
+			rawAttraction({ id: `A-${act}-${String(index)}`, name: act }),
+		),
+	});
+}
+
+const STANDARD = listing('E1', 'Nova Lark - Tidewater Tour');
+
+describe('collapseUpsells', () => {
+	it('folds a box-seat listing into the standard event as a package', () => {
+		const collapsed = collapseUpsells([STANDARD, listing('E2', 'Nova Lark - Tidewater Tour | Box-Seat')]);
+		expect(collapsed).toHaveLength(1);
+		expect(collapsed[0]?.id).toBe('E1');
+		expect(collapsed[0]?.packages).toEqual([
+			{
+				id: 'E2',
+				label: 'Box-Seat',
+				name: 'Nova Lark - Tidewater Tour | Box-Seat',
+				url: 'https://tickets.example/event/E2',
+				priceRanges: [{ currency: 'EUR', min: 50, max: 90 }],
+			},
+		]);
+	});
+
+	it('collects VIP, premium and package listings onto one standard event', () => {
+		const collapsed = collapseUpsells([
+			listing('E2', 'Nova Lark | VIP Packages'),
+			STANDARD,
+			listing('E3', 'Northgate Premium - Nova Lark - Tidewater Tour'),
+			listing('E4', 'Nova Lark - Tidewater Tour | Comfort Seat'),
+		]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
+		expect(collapsed[0]?.packages?.map((entry) => entry.label)).toEqual([
+			'VIP Packages',
+			'Northgate Premium',
+			'Comfort Seat',
+		]);
+	});
+
+	it('groups by city, so an add-on at a sibling venue is caught', () => {
+		const addOn = listing('E2', 'Vinyl Room Access - Nova Lark (concert ticket not incl.)', {
+			venueId: 'V2',
+			venueName: 'Vinyl Room Harborview',
+		});
+		const collapsed = collapseUpsells([STANDARD, addOn]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
+		expect(collapsed[0]?.packages?.[0]?.id).toBe('E2');
+	});
+
+	it('keeps an upsell-named event when no standard sibling exists', () => {
+		const collapsed = collapseUpsells([listing('E2', 'Nova Lark | Platinum')]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E2']);
+	});
+
+	it('does not group across days or artists', () => {
+		const otherDay = listing('E2', 'Nova Lark | VIP Packages', { day: '2027-03-06' });
+		const otherAct = listing('E3', 'The Harbor Lights | VIP Packages', { acts: ['The Harbor Lights'] });
+		const otherCity = listing('E4', 'Nova Lark | VIP Packages', { city: 'Eastmoor' });
+		const collapsed = collapseUpsells([STANDARD, otherDay, otherAct, otherCity]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1', 'E2', 'E3', 'E4']);
+		expect(collapsed[0]?.packages).toBeUndefined();
+	});
+
+	it('does not mutate the inputs', () => {
+		const standard = listing('E1', 'Nova Lark - Tidewater Tour');
+		const orphan = listing('E9', 'The Harbor Lights | Platinum', { acts: ['The Harbor Lights'] });
+		const input = [standard, listing('E2', 'Nova Lark | Box Seat'), orphan];
+		const snapshot = JSON.stringify(input);
+		const collapsed = collapseUpsells(input);
+		expect(JSON.stringify(input)).toBe(snapshot);
+		expect(input).toHaveLength(3);
+		expect(collapsed[0]).not.toBe(standard);
+		expect(collapsed[1]).not.toBe(orphan);
+	});
+
+	it('leaves ordinary tour names alone', () => {
+		const names = [
+			'Nova Lark - Tidewater Tour',
+			'The Harbor Lights: Boxed In',
+			'Premiere Night with Nova Lark',
+			'Sweet Suiters Live',
+		];
+		for (const name of names) expect(isUpsellName(name), name).toBe(false);
+		const events = names.map((name, index) => listing(`E${String(index)}`, name));
+		expect(collapseUpsells(events)).toEqual(events);
+	});
+
+	it('matches via a shared lineup attraction when the first attraction is the package', () => {
+		const upsell = listing('E2', 'Northgate Premium Experience', {
+			acts: ['Northgate Premium', 'Nova Lark'],
+		});
+		const collapsed = collapseUpsells([STANDARD, upsell]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
+		expect(collapsed[0]?.packages?.[0]?.id).toBe('E2');
+	});
+
+	it('matches via the headliner in the billed name when no attraction is shared', () => {
+		const upsell = listing('E2', 'Vinyl Room Access - Nova Lark - Tidewater Tour', {
+			acts: ['Vinyl Room Harborview'],
+		});
+		const collapsed = collapseUpsells([STANDARD, upsell]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
+		expect(collapsed[0]?.packages?.[0]?.label).toBe('Vinyl Room Access');
+	});
+
+	it('catches fast-track, shuttle and platinum listings', () => {
+		const collapsed = collapseUpsells([
+			STANDARD,
+			listing('E2', 'Nova Lark | Fast Track'),
+			listing('E3', 'Shuttlebus to Nova Lark'),
+			listing('E4', 'Nova Lark - Platinum'),
+			listing('E5', 'Nova Lark | Fast-Track Upgrade'),
+		]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
+		expect(collapsed[0]?.packages?.map((entry) => entry.id)).toEqual(['E2', 'E3', 'E4', 'E5']);
+	});
+
+	it('drops orphan pure add-ons, which are never a standalone ticket', () => {
+		const collapsed = collapseUpsells([
+			listing('E2', 'Vinyl Room - Northgate Arena', { acts: ['Vinyl Room Harborview'] }),
+			listing('E3', 'Shuttlebus to the arena', { acts: [] }),
+			listing('E4', 'Parking - Nova Lark'),
+			listing('E5', 'Lounge Access', { venueName: 'Vinyl Room Harborview', acts: [] }),
+		]);
+		expect(collapsed).toEqual([]);
+	});
+
+	it('drops an orphan whose only marker is a spelled-out "ticket not included"', () => {
+		expect(isUpsellName('Backstage Tour (Concert ticket not included)')).toBe(true);
+		expect(collapseUpsells([listing('E2', 'Backstage Tour (Concert ticket not included)')])).toEqual([]);
+	});
+
+	it('keeps orphan add-ons with dropOrphanAddOns: false', () => {
+		const collapsed = collapseUpsells([listing('E4', 'Parking - Nova Lark')], {
+			dropOrphanAddOns: false,
+		});
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E4']);
+		expect(collapsed[0]?.isPackageListing).toBe(true);
+	});
+
+	it('flags orphan ticket variants as package listings and never flags standards', () => {
+		const collapsed = collapseUpsells([
+			STANDARD,
+			listing('E7', 'The Harbor Lights | Box Seat', { acts: ['The Harbor Lights'] }),
+			listing('E8', 'Nova Lark | Platinum', { day: '2027-04-01' }),
+		]);
+		expect(collapsed.map((entry) => [entry.id, entry.isPackageListing])).toEqual([
+			['E1', undefined],
+			['E7', true],
+			['E8', true],
+		]);
+	});
+
+	it('still folds an add-on onto its standard sibling as a package', () => {
+		const collapsed = collapseUpsells([STANDARD, listing('E4', 'Parking - Nova Lark')]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
+		expect(collapsed[0]?.packages?.[0]).toMatchObject({ id: 'E4', label: 'Parking' });
+	});
+
+	it('never folds an upsell onto a different artist in the same city that day', () => {
+		const other = listing('E5', 'The Harbor Lights - Low Tide Tour', {
+			acts: ['The Harbor Lights'],
+			venueId: 'V3',
+		});
+		const upsell = listing('E6', 'The Harbor Lights | VIP Packages', {
+			acts: ['The Harbor Lights'],
+			venueId: 'V3',
+		});
+		const collapsed = collapseUpsells([STANDARD, other, upsell]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1', 'E5']);
+		expect(collapsed[0]?.packages).toBeUndefined();
+		expect(collapsed[1]?.packages?.[0]?.id).toBe('E6');
+	});
+
+	it('uses the venue day: a show and its add-on on two UTC days but one local date fold', () => {
+		const show = listing('E1', 'Nova Lark - Tidewater Tour', {
+			day: '2027-03-05',
+			dateTime: '2027-03-05T23:30:00Z',
+		});
+		const addOn = listing('E2', 'Nova Lark | Lounge', {
+			day: '2027-03-05',
+			dateTime: '2027-03-06T00:30:00Z',
+		});
+		const collapsed = collapseUpsells([show, addOn]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1']);
+		expect(collapsed[0]?.packages?.[0]?.id).toBe('E2');
+	});
+
+	it('passes undated events through untouched', () => {
+		const undatedStandard = listing('E1', 'Nova Lark - Tidewater Tour', { undated: true });
+		const undatedUpsell = listing('E2', 'Nova Lark | VIP Packages', { undated: true });
+		const undatedAddOn = listing('E3', 'Parking - Nova Lark', { undated: true });
+		const input = [undatedStandard, undatedUpsell, undatedAddOn];
+		const collapsed = collapseUpsells(input);
+		expect(collapsed).toEqual(input);
+		expect(collapsed[1]).toBe(undatedUpsell);
+	});
+
+	it('keeps packages an event already carries and adds no duplicate', () => {
+		const upsell = listing('E2', 'Nova Lark | Box Seat');
+		const once = collapseUpsells([STANDARD, upsell]);
+		const twice = collapseUpsells([...once, upsell, listing('E3', 'Nova Lark | VIP')]);
+		expect(twice[0]?.packages?.map((entry) => entry.id)).toEqual(['E2', 'E3']);
+	});
+
+	it('replaces the default pattern with a custom one', () => {
+		const golden = listing('E2', 'Nova Lark | Golden Circle');
+		const vip = listing('E3', 'Nova Lark | VIP Packages');
+		expect(collapseUpsells([STANDARD, golden]).map((entry) => entry.id)).toEqual(['E1', 'E2']);
+
+		// A global flag on the caller's pattern must not make every second test miss.
+		const collapsed = collapseUpsells(
+			[STANDARD, golden, vip, listing('E4', 'Nova Lark | Golden Circle Early')],
+			{
+				upsellPattern: /golden circle/gi,
+			},
+		);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1', 'E3']);
+		expect(collapsed[0]?.packages?.map((entry) => entry.label)).toEqual([
+			'Golden Circle',
+			'Golden Circle Early',
+		]);
+	});
+
+	it('replaces the add-on pattern with a custom one', () => {
+		const orphan = listing('E2', 'Nova Lark | Lounge');
+		expect(collapseUpsells([orphan]).map((entry) => entry.id)).toEqual(['E2']);
+		expect(collapseUpsells([orphan], { addOnPattern: /lounge/i })).toEqual([]);
+	});
+});
+
+describe('packageLabel', () => {
+	it('takes the marked segment behind the pipe, the last one of several', () => {
+		expect(packageLabel('Nova Lark - Tidewater Tour | Box-Seat')).toBe('Box-Seat');
+		expect(packageLabel('Nova Lark | VIP Packages | Premium Lounge')).toBe('Premium Lounge');
+		expect(packageLabel('VIP | Nova Lark')).toBe('VIP');
+	});
+
+	it('takes the marked prefix before the dash', () => {
+		expect(packageLabel('Northgate Premium - Nova Lark - Tidewater Tour')).toBe('Northgate Premium');
+	});
+
+	it('falls back to the trimmed full name', () => {
+		expect(packageLabel('  Nova Lark - Tidewater Tour  ')).toBe('Nova Lark - Tidewater Tour');
+		expect(packageLabel('Nova Lark - Platinum')).toBe('Nova Lark - Platinum');
+		expect(packageLabel('Nova Lark | Tidewater Tour')).toBe('Nova Lark | Tidewater Tour');
+	});
+
+	it('uses a custom pattern', () => {
+		expect(packageLabel('Nova Lark | Golden Circle', /golden circle/i)).toBe('Golden Circle');
+	});
+});
