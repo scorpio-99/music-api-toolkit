@@ -32,8 +32,9 @@ const REDACTED = '[redacted]';
 const MIN_SECRET_LENGTH = 4;
 
 /** Anything URL-shaped inside running text: a scheme, or two slashes, up to the next
- *  whitespace, quote or angle bracket. */
-const URL_IN_TEXT = /(?:[a-z][a-z0-9+.-]*:[\\/]*|[\\/]{2})[^\s"'<>`]+/gi;
+ *  whitespace, quote or angle bracket. The scheme is read up to 32 characters back from its
+ *  colon: unbounded, a long run of letters without one costs the square of its length. */
+const URL_IN_TEXT = /(?:[a-z][a-z0-9+.-]{0,31}:[\\/]*|[\\/]{2})[^\s"'<>`]+/gi;
 /** A query string on its own (a relative URL in a message). */
 const QUERY_IN_TEXT = /\?[^\s"'<>`=&]+=[^\s"'<>`]*/g;
 
@@ -73,16 +74,133 @@ function secretsOf(url: string): string[] {
 	return [...all].sort((a, b) => b.length - a.length);
 }
 
-/** `text` (a foreign error message, a log detail) with everything that may be a secret taken
- *  out: every URL inside it is cut down as `redactUrl` does, a bare query string is dropped,
- *  and, when the request's `url` is given, each literal occurrence of that URL's query string,
- *  fragment, userinfo and parameter values of four characters or more is replaced. */
-export function redactText(text: string, url?: string): string {
+const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** The UTF-8 bytes of `text`. Written out: `TextEncoder` is not a global on every runtime the
+ *  library runs on. An unpaired surrogate is encoded as it stands, which no decoder accepts
+ *  and which therefore matches nothing. */
+function utf8(text: string): number[] {
+	const bytes: number[] = [];
+	for (const character of text) {
+		const code = character.codePointAt(0) as number;
+		if (code < 0x80) bytes.push(code);
+		else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+		else if (code < 0x10000) {
+			bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+		} else {
+			bytes.push(
+				0xf0 | (code >> 18),
+				0x80 | ((code >> 12) & 0x3f),
+				0x80 | ((code >> 6) & 0x3f),
+				0x80 | (code & 0x3f),
+			);
+		}
+	}
+	return bytes;
+}
+
+/** `text` in base64, standard alphabet, without padding. */
+function base64(text: string): string {
+	const bytes = utf8(text);
+	let result = '';
+	for (let index = 0; index < bytes.length; index += 3) {
+		const first = bytes[index] as number;
+		const second = bytes[index + 1];
+		const third = bytes[index + 2];
+		result += BASE64.charAt(first >> 2);
+		result += BASE64.charAt(((first & 3) << 4) | ((second ?? 0) >> 4));
+		if (second === undefined) break;
+		result += BASE64.charAt(((second & 15) << 2) | ((third ?? 0) >> 6));
+		if (third === undefined) break;
+		result += BASE64.charAt(third & 63);
+	}
+	return result;
+}
+
+function encoded(text: string): string {
+	try {
+		return encodeURIComponent(text);
+	} catch {
+		return text;
+	}
+}
+
+/** The spellings of the caller's `secrets` that are looked for: each value as given, trimmed,
+ *  percent-encoded (and the form-encoded variant with `+` for a space), and in base64 with the
+ *  standard and the URL-safe alphabet. Values under four characters are skipped. */
+function spellingsOf(secrets: readonly string[]): string[] {
+	const all = new Set<string>();
+	for (const secret of secrets) {
+		if (typeof secret !== 'string') continue;
+		for (const value of [secret, secret.trim()]) {
+			if (value.length < MIN_SECRET_LENGTH) continue;
+			const percent = encoded(value);
+			const plain = base64(value);
+			const urlSafe = plain.replace(/\+/g, '-').replace(/\//g, '_');
+			const padding = '='.repeat((4 - (plain.length % 4)) % 4);
+			for (const form of [
+				value,
+				percent,
+				percent.replace(/%20/g, '+'),
+				// With and without the padding: the unpadded form alone would leave the `=` behind.
+				plain + padding,
+				plain,
+				urlSafe + padding,
+				urlSafe,
+			]) {
+				all.add(form);
+			}
+		}
+	}
+	return [...all].sort((a, b) => b.length - a.length);
+}
+
+/** A credential by its position, whatever its value: what follows `Authorization` (as a
+ *  header line, a JSON field or an object dump), and a `Bearer` / `Basic` scheme with a
+ *  credential of eight characters or more wherever it stands. */
+const AUTHORIZATION_IN_TEXT = /((?:proxy-)?authorization["']?\s*[:=]\s*)(["']?)[^\r\n"',;}]+/gi;
+const SCHEME_IN_TEXT = /\b(Bearer|Basic)(\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+/** A value by the name it is given under: `apikey=…`, `"api_key": "…"`, `x-api-key: …`,
+ *  `access_token=…`, `Music-User-Token: …`, `client_secret=…`, `password=…`, `token=…`. */
+const NAMED_SECRET_IN_TEXT =
+	/((?:\b|_)(?:api[-_ ]?key|token|secret|password|passwd)["']?\s*[:=]\s*)(["']?)(?:\[redacted\]|[^\s"'&,;<>}\]]+)/gi;
+
+/**
+ * `text` (a foreign error message, a log detail) with everything that may be a secret taken
+ * out:
+ *
+ * - each occurrence of a value in `secrets` (the caller's token or key), as given,
+ *   percent-encoded and in base64, standard and URL-safe;
+ * - when the request's `url` is given, each literal occurrence of that URL's query string,
+ *   fragment, userinfo and parameter values of four characters or more;
+ * - what follows `Authorization:` and a `Bearer …` / `Basic …` credential, and the value
+ *   after a name such as `apikey=`, `api_key:`, `access_token=`, `token=`, `secret=`,
+ *   `password=`;
+ * - every URL inside it is cut down as `redactUrl` does, and a bare query string is dropped.
+ *
+ * The limits. A value in `secrets` is found only in the spellings above: not in another letter
+ * case, not cut in two (a message that quotes the first ten characters of a body), not hashed
+ * or encrypted, not in base64 as PART of a longer encoded string (`user:secret` encoded as one
+ * is a different text), and not when it is shorter than four characters. The patterns by
+ * position see only the names listed; a secret under another name, or bare in running text,
+ * passes unless it is in `secrets` or in `url`. Text that merely resembles a credential
+ * (`token: expected`) loses the word after the name. This is damage control for messages the
+ * library does not write; it is not a reason to put a secret where it need not be.
+ */
+export function redactText(text: string, url?: string, secrets?: readonly string[]): string {
 	let result = text;
 	// Literal secrets first: once a URL in the text is cut, what is left of it no longer
 	// lines up with the request's own spelling.
+	if (secrets !== undefined) {
+		for (const secret of spellingsOf(secrets)) result = result.split(secret).join(REDACTED);
+	}
 	if (url !== undefined) {
 		for (const secret of secretsOf(url)) result = result.split(secret).join(REDACTED);
 	}
-	return result.replace(URL_IN_TEXT, (match) => redactUrl(match)).replace(QUERY_IN_TEXT, '');
+	return result
+		.replace(URL_IN_TEXT, (match) => redactUrl(match))
+		.replace(QUERY_IN_TEXT, '')
+		.replace(AUTHORIZATION_IN_TEXT, `$1$2${REDACTED}`)
+		.replace(SCHEME_IN_TEXT, `$1$2${REDACTED}`)
+		.replace(NAMED_SECRET_IN_TEXT, `$1$2${REDACTED}`);
 }

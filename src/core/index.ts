@@ -1,3 +1,9 @@
+// The `core` module: what every provider module is built from, and usable on its own. The
+// errors, the one-attempt JSON request with its timeout, the retry and back-off arithmetic,
+// redaction of URLs and secrets, the cache contract with an in-memory implementation, the
+// semaphore and the rate limiter, the logger and the User-Agent helpers. Depends on nothing;
+// every other module depends on it. Every exported name is unique package-wide (the root entry
+// re-exports all modules).
 export {
 	ConfigError,
 	HttpError,
@@ -43,8 +49,13 @@ export {
 export { neverStale, type Cache, type CachePeek, type CacheWrapOptions } from './cache';
 export { createMemoryCache, resolveCache, type MemoryCacheOptions } from './memory-cache';
 export { createSemaphore, type Semaphore } from './semaphore';
-export { createRateLimiter, type RateLimiter, type RateLimiterOptions } from './rate-limiter';
-export { silentLogger, type Logger } from './logger';
+export {
+	DEFAULT_RATE_MARGIN_MS,
+	createRateLimiter,
+	type RateLimiter,
+	type RateLimiterOptions,
+} from './rate-limiter';
+export { safeLogger, silentLogger, type Logger } from './logger';
 export { assertUserAgent, createUserAgent, type UserAgentParts } from './user-agent';
 export { decodeHtmlEntities, foldName } from './text';
 export { mapWithConcurrency } from './concurrency';

@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	ConfigError,
+	DEFAULT_RATE_MARGIN_MS,
 	MAX_TIMER_MS,
 	RateLimitError,
 	createRateLimiter,
 	type RateLimiter,
 } from '../../src/core/index';
+
+/** The margin every spacing and window carries by default. */
+const M = DEFAULT_RATE_MARGIN_MS;
 
 /** Queues `count` acquires in one tick and records when each is granted. */
 function acquireAll(limiter: RateLimiter, count: number, priority?: number): number[] {
@@ -31,10 +35,12 @@ describe('rate limiter', () => {
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(granted).toHaveLength(6);
 		for (let index = 1; index < granted.length; index++) {
-			expect((granted[index] as number) - (granted[index - 1] as number)).toBeGreaterThanOrEqual(250);
+			expect((granted[index] as number) - (granted[index - 1] as number)).toBeGreaterThan(250);
 		}
-		// Four gaps of 250 ms fill the window exactly; the sixth turn opens with the window.
-		expect(granted.map((at) => at - 1_000_000)).toEqual([0, 250, 500, 750, 1000, 1250]);
+		// Each gap is the spacing plus the margin; the window (1000 + M after the first turn)
+		// has opened by the time the spacing lets the sixth turn through.
+		const gap = 250 + M;
+		expect(granted.map((at) => at - 1_000_000)).toEqual([0, gap, 2 * gap, 3 * gap, 4 * gap, 5 * gap]);
 	});
 
 	it('never dispatches more than maxPerWindow in any window', async () => {
@@ -43,12 +49,64 @@ describe('rate limiter', () => {
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(granted).toHaveLength(12);
 		for (const start of granted) {
-			const inWindow = granted.filter((at) => at >= start && at < start + 1000);
+			// Both ends included: a turn exactly one window after another shares a span with it.
+			const inWindow = granted.filter((at) => at >= start && at <= start + 1000);
 			expect(inWindow.length).toBeLessThanOrEqual(5);
 		}
+		const next = 1000 + M;
 		expect(granted.map((at) => at - 1_000_000)).toEqual([
-			0, 0, 0, 0, 0, 1000, 1000, 1000, 1000, 1000, 2000, 2000,
+			...Array<number>(5).fill(0),
+			...Array<number>(5).fill(next),
+			...Array<number>(2).fill(2 * next),
 		]);
+	});
+
+	it('a full window opens only once its oldest turn is the window PLUS the margin old', async () => {
+		const limiter = createRateLimiter({ maxPerWindow: 2, windowMs: 1000 });
+		const granted = acquireAll(limiter, 3);
+		await vi.advanceTimersByTimeAsync(1000);
+		// Exactly one window later the two turns still count: a third would make three inside
+		// a span of 1000 ms with both ends included.
+		expect(granted).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(M - 1);
+		expect(granted).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(granted.map((at) => at - 1_000_000)).toEqual([0, 0, 1000 + M]);
+	});
+
+	it('marginMs is configurable: 0 is the bare arithmetic, a negative or non-finite one is refused', async () => {
+		const bare = createRateLimiter({ maxPerWindow: 1, windowMs: 1000, minSpacingMs: 100, marginMs: 0 });
+		const granted = acquireAll(bare, 2);
+		await vi.advanceTimersByTimeAsync(999);
+		expect(granted).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(granted.map((at) => at - 1_000_000)).toEqual([0, 1000]);
+
+		const wide = createRateLimiter({ minSpacingMs: 100, marginMs: 40 });
+		const spaced = acquireAll(wide, 2);
+		await vi.advanceTimersByTimeAsync(139);
+		expect(spaced).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(spaced).toHaveLength(2);
+
+		expect(() => createRateLimiter({ minSpacingMs: 100, marginMs: -1 })).toThrow(ConfigError);
+		expect(() => createRateLimiter({ minSpacingMs: 100, marginMs: Number.NaN })).toThrow(ConfigError);
+		expect(() => createRateLimiter({ minSpacingMs: 100, marginMs: Infinity })).toThrow(ConfigError);
+	});
+
+	it('a timer that fires early is not believed: the turn waits for the clock', async () => {
+		const limiter = createRateLimiter({ maxPerWindow: 1, windowMs: 1000 });
+		const arm = globalThis.setTimeout;
+		const armed = vi.spyOn(globalThis, 'setTimeout');
+		// The first wake-up comes a millisecond before it was asked for.
+		armed.mockImplementationOnce((callback: () => void, ms?: number) => arm(callback, (ms ?? 0) - 1));
+		const granted = acquireAll(limiter, 2);
+		await vi.advanceTimersByTimeAsync(1000 + M - 1);
+		expect(granted).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(granted.map((at) => at - 1_000_000)).toEqual([0, 1000 + M]);
+		expect(armed).toHaveBeenCalledTimes(2);
 	});
 
 	it('spacing only: one per interval however many callers wait', async () => {
@@ -56,20 +114,21 @@ describe('rate limiter', () => {
 		const granted = acquireAll(limiter, 3);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(granted).toHaveLength(1);
-		await vi.advanceTimersByTimeAsync(1099);
+		const gap = 1100 + M;
+		await vi.advanceTimersByTimeAsync(gap - 1);
 		expect(granted).toHaveLength(1);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(granted).toHaveLength(2);
-		await vi.advanceTimersByTimeAsync(1100);
-		expect(granted.map((at) => at - 1_000_000)).toEqual([0, 1100, 2200]);
+		await vi.advanceTimersByTimeAsync(gap);
+		expect(granted.map((at) => at - 1_000_000)).toEqual([0, gap, 2 * gap]);
 
 		// The gap is start to start: a caller arriving later waits out only the remainder.
 		await vi.advanceTimersByTimeAsync(600);
 		const late = acquireAll(limiter, 1);
-		await vi.advanceTimersByTimeAsync(499);
+		await vi.advanceTimersByTimeAsync(gap - 600 - 1);
 		expect(late).toHaveLength(0);
 		await vi.advanceTimersByTimeAsync(1);
-		expect(late).toEqual([1_003_300]);
+		expect(late).toEqual([1_000_000 + 3 * gap]);
 	});
 
 	it('the first acquire on an idle limiter resolves without a timer', async () => {
@@ -107,8 +166,8 @@ describe('rate limiter', () => {
 
 		await vi.advanceTimersByTimeAsync(1);
 		expect(order).toEqual(['interactive@2000']);
-		await vi.advanceTimersByTimeAsync(100);
-		expect(order).toEqual(['interactive@2000', 'background@2100']);
+		await vi.advanceTimersByTimeAsync(100 + M);
+		expect(order).toEqual(['interactive@2000', `background@${2100 + M}`]);
 	});
 
 	it('block rejects new acquires with the given error until the time', async () => {
@@ -208,7 +267,7 @@ describe('rate limiter', () => {
 		vi.setSystemTime(Date.now() - 3_600_000);
 		let granted = false;
 		void limiter.acquire().then(() => (granted = true));
-		await vi.advanceTimersByTimeAsync(99);
+		await vi.advanceTimersByTimeAsync(99 + M);
 		expect(granted).toBe(false);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(granted).toBe(true);
@@ -222,7 +281,7 @@ describe('rate limiter', () => {
 		vi.setSystemTime(Date.now() - 3_600_000);
 		let granted = false;
 		void limiter.acquire().then(() => (granted = true));
-		await vi.advanceTimersByTimeAsync(999);
+		await vi.advanceTimersByTimeAsync(999 + M);
 		expect(granted).toBe(false);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(granted).toBe(true);

@@ -6,8 +6,9 @@ export interface Semaphore {
 	/** Runs `task` once a slot is free and releases the slot when it settles. Waiters are
 	 *  served by ascending `priority` (default 0), first come first served within one. */
 	run<T>(task: () => Promise<T>, priority?: number): Promise<T>;
-	/** Holds back every task that has not started yet for `ms` from now (the longer of this
-	 *  and a pause already in force). Running tasks are not touched. A change of the system
+	/** Holds back, for `ms` from now (the longer of this and a pause already in force), every
+	 *  task that gets its slot from now on. Running tasks are not touched, and neither is a task
+	 *  that already holds a slot and is waiting out an earlier pause. A change of the system
 	 *  clock never makes the pause longer than `ms`. */
 	pause(ms: number): void;
 }

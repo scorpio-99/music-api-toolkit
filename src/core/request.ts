@@ -10,9 +10,17 @@ export interface JsonRequest {
 	/** Short module name, carried on every error. */
 	provider: string;
 	url: string;
+	/** Sent as they are. Default: none; the call adds no header of its own. */
 	headers?: Record<string, string>;
-	/** Default `DEFAULT_TIMEOUT_MS`. Covers the request and the body read. */
+	/** Default `DEFAULT_TIMEOUT_MS` (15 000). Covers the request and the body read: without a
+	 *  budget a stalled connection holds its caller for as long as the platform lets it. */
 	timeoutMs?: number;
+	/** Every token or key this request carries outside its URL (an `Authorization` header, a
+	 *  key header), as the plain values. Default: none. They are sent nowhere and stored
+	 *  nowhere: a `NetworkError` or `ParseError` this call throws has them taken out of its
+	 *  message and of every level of its `cause` (see `redactText` for the spellings that are
+	 *  recognised and for what is not). The query values of `url` need no entry here. */
+	secrets?: readonly string[];
 }
 
 export interface JsonResponse {
@@ -24,16 +32,31 @@ export interface JsonResponse {
 	readonly data: unknown;
 }
 
+/** What a JSON parser's error may say of the body it could not read: its name and its message
+ *  with the quoted piece of the body taken out. Parsers quote the first characters of the
+ *  text, whole when it is short, and the body of an answer is not the library's to repeat (a
+ *  server or proxy may echo the request's key in it). Everything between the first and the
+ *  last double quote goes; a single quoted character (`Unexpected token 'T'`) stays. */
+function withoutBodyQuote(error: unknown): unknown {
+	if (typeof error !== 'object' || error === null) return undefined;
+	const { name, message } = error as { name?: unknown; message?: unknown };
+	return {
+		name: typeof name === 'string' ? name : 'SyntaxError',
+		message: typeof message === 'string' ? message.replace(/"[\s\S]*"/, '"…"') : '',
+	};
+}
+
 /**
  * One GET, one attempt, no limiter: the transport floor every provider client builds on.
  * Never throws for an HTTP status — the caller decides which statuses are definitive misses
  * (cacheable `null`) and which are failures (`toHttpError`). Throws `TimeoutError`,
- * `NetworkError` (the request or the body read failed; its `cause` is a redacted summary of
- * what the fetch implementation threw, never that object), or `ParseError` (ok status, body not
- * JSON). Sends no header of its own.
+ * `NetworkError` (the request or the body read failed, or what `fetch` resolved with is not a
+ * response) or `ParseError` (ok status, body not JSON); the `cause` of both is a redacted
+ * summary of what was thrown, never that object, with the query values of `url` and the
+ * request's `secrets` taken out. Sends no header of its own.
  */
 export function requestJson(fetch: FetchLike, request: JsonRequest): Promise<JsonResponse> {
-	const { provider, url } = request;
+	const { provider, url, secrets } = request;
 	const init: FetchInitLike = {};
 	if (request.headers !== undefined) init.headers = request.headers;
 
@@ -49,7 +72,22 @@ export function requestJson(fetch: FetchLike, request: JsonRequest): Promise<Jso
 				throw new NetworkError(`${provider}: request to ${redactUrl(url)} failed`, {
 					provider,
 					url,
+					secrets,
 					cause,
+				});
+			}
+			// A fetch replacement that resolves with something else would otherwise fail a few
+			// lines on with a `TypeError` that names no provider and reads like a bug here.
+			if (
+				typeof response !== 'object' ||
+				response === null ||
+				typeof response.status !== 'number' ||
+				typeof response.headers?.get !== 'function'
+			) {
+				throw new NetworkError(`${provider}: \`fetch\` answered ${redactUrl(url)} with no response`, {
+					provider,
+					url,
+					secrets,
 				});
 			}
 			const { ok, status, headers } = response;
@@ -74,6 +112,7 @@ export function requestJson(fetch: FetchLike, request: JsonRequest): Promise<Jso
 				throw new NetworkError(`${provider}: reading the answer of ${redactUrl(url)} failed`, {
 					provider,
 					url,
+					secrets,
 					cause,
 				});
 			}
@@ -84,7 +123,8 @@ export function requestJson(fetch: FetchLike, request: JsonRequest): Promise<Jso
 				throw new ParseError(`${provider}: the answer of ${redactUrl(url)} is not valid JSON`, {
 					provider,
 					url,
-					cause,
+					secrets,
+					cause: withoutBodyQuote(cause),
 				});
 			}
 			return { ok, status, headers, data };
