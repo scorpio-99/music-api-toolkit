@@ -1,0 +1,71 @@
+import type { WikipediaArticle } from './types';
+
+const LANG_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const LANG_MAX_LENGTH = 20;
+/** `|` is the Action API's multi-value separator: a title carrying it would query several
+ *  pages. The others cannot occur in a title, and a control character never belongs in a
+ *  request. */
+// eslint-disable-next-line no-control-regex
+const TITLE_FORBIDDEN = /[|#<>[\]{}\u0000-\u001f\u007f]/;
+
+/**
+ * The edition subdomain, checked. It becomes part of a host name and of a pageview project,
+ * so nothing but the subdomain form passes. Uppercase and a Wikidata site id (`be_x_oldwiki`)
+ * are rejected rather than repaired: both are a caller bug worth surfacing.
+ */
+export function assertLang(lang: string): string {
+	if (typeof lang !== 'string' || lang.length > LANG_MAX_LENGTH || !LANG_PATTERN.test(lang)) {
+		throw new TypeError(
+			`Invalid Wikipedia language code ${JSON.stringify(lang)}: expected an edition subdomain such as "en" or "zh-min-nan".`,
+		);
+	}
+	return lang;
+}
+
+/** The title in its space form, trimmed. Underscores and spaces are equivalent in a title;
+ *  the space form is the one cache keys use. */
+export function normalizeTitle(title: string): string {
+	if (typeof title !== 'string') {
+		throw new TypeError('A Wikipedia article title must be a string.');
+	}
+	const normalized = title.replace(/_/g, ' ').trim();
+	if (normalized === '') throw new TypeError('A Wikipedia article title must not be empty.');
+	if (TITLE_FORBIDDEN.test(normalized)) {
+		throw new TypeError(
+			`Invalid Wikipedia article title ${JSON.stringify(title)}: it contains a character no title can carry.`,
+		);
+	}
+	return normalized;
+}
+
+/** The article with a checked language and a normalised title. */
+export function normalizeArticle(article: WikipediaArticle): WikipediaArticle {
+	if (typeof article !== 'object' || article === null) {
+		throw new TypeError('An article is an object of `lang` and `title`.');
+	}
+	return { lang: assertLang(article.lang), title: normalizeTitle(article.title) };
+}
+
+/** Identity of an article inside one call: same edition, same normalised title. */
+export function articleId(article: WikipediaArticle): string {
+	return `${article.lang}:${article.title}`;
+}
+
+/**
+ * The canonical article URL, for an attribution link.
+ * Spaces become underscores; "/" and ":" stay readable, everything else is percent-encoded.
+ * Throws `TypeError` for an invalid language code or an empty title.
+ */
+export function articleUrl(lang: string, title: string): string {
+	const path = encodeURIComponent(normalizeTitle(title).replace(/ /g, '_'))
+		.replace(/%2F/g, '/')
+		.replace(/%3A/g, ':');
+	return `https://${assertLang(lang)}.wikipedia.org/wiki/${path}`;
+}
+
+/** The title as ONE path segment of the pageview endpoint. Unlike in `articleUrl` the slash is
+ *  escaped: a raw one would split the path ("AC/DC" must travel as "AC%2FDC"). Expects a
+ *  normalised title. */
+export function pageviewTitleSegment(title: string): string {
+	return encodeURIComponent(title.replace(/ /g, '_'));
+}

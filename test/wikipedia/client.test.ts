@@ -1,0 +1,168 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ConfigError } from '../../src/core/index';
+import * as wikipediaModule from '../../src/wikipedia/index';
+import { createWikipediaClient, type WikipediaClientConfig } from '../../src/wikipedia/index';
+import { deferred, flush } from '../core/helpers';
+import {
+	at,
+	extractAnswer,
+	fakeWikimedia,
+	pageviewAnswer,
+	paragraphs,
+	prose,
+	recordingCache,
+} from './fixtures';
+
+const NOW = at('2026-10-26T12:00:00Z');
+const DAY = 86_400_000;
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+describe('createWikipediaClient', () => {
+	it('throws ConfigError without a Wikimedia client', () => {
+		expect(() => createWikipediaClient({} as WikipediaClientConfig)).toThrow(ConfigError);
+		expect(() => createWikipediaClient(undefined as unknown as WikipediaClientConfig)).toThrow(
+			ConfigError,
+		);
+		expect(() =>
+			createWikipediaClient({ wikimedia: { action: () => {} } } as unknown as WikipediaClientConfig),
+		).toThrow(/wikimedia/);
+	});
+
+	it.each<[string, Partial<WikipediaClientConfig>]>([
+		['an uppercase language', { languages: ['EN'] }],
+		['an empty language list', { languages: [] }],
+		['a zero extract length', { biography: { maxChars: 0 } }],
+		['a negative minimum length', { biography: { minLength: -1 } }],
+		['an empty sentence terminator', { biography: { sentenceTerminators: ['.', ''] } }],
+		['a zero TTL', { ttl: { biography: 0 } }],
+		['a negative publishing lag', { pageviews: { dayPublishLagDays: -1 } }],
+		['an unknown access', { pageviews: { access: 'tablet' as 'desktop' } }],
+		['a malformed default window', { pageviews: { window: { kind: 'months', count: 0 } } }],
+	])('throws ConfigError for %s', (_name, extra) => {
+		const wikimedia = fakeWikimedia();
+		expect(() => createWikipediaClient({ wikimedia: wikimedia.client, ...extra })).toThrow(ConfigError);
+	});
+
+	it('sends nothing at construction', () => {
+		const wikimedia = fakeWikimedia();
+		createWikipediaClient({ wikimedia: wikimedia.client });
+		expect(wikimedia.actions).toEqual([]);
+		expect(wikimedia.json).toEqual([]);
+	});
+
+	it('passes the default TTLs to the cache', async () => {
+		const wikimedia = fakeWikimedia({
+			action: (call) =>
+				call.params.titles === 'Missing'
+					? extractAnswer({ title: 'Missing', missing: true })
+					: extractAnswer({ title: 'T', html: paragraphs(prose(4)) }),
+			json: () => pageviewAnswer([['20260901', 5]]),
+		});
+		const cache = recordingCache();
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
+
+		await wikipedia.getBiography({ lang: 'en', title: 'T' });
+		await wikipedia.getBiography({ lang: 'en', title: 'Missing' });
+		await wikipedia.getPageviews({ lang: 'en', title: 'T' });
+		await wikipedia.getPageviews({ lang: 'en', title: 'T' }, { window: { kind: 'days', count: 7 } });
+
+		expect(cache.writes.map((write) => write.ttlMs)).toEqual([7 * DAY, 7 * DAY, 7 * DAY, DAY]);
+		expect(cache.keys().every((key) => key.startsWith('wikipedia:'))).toBe(true);
+	});
+
+	it('takes the TTLs from the configuration', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const cache = recordingCache();
+		const wikipedia = createWikipediaClient({
+			wikimedia: wikimedia.client,
+			cache,
+			now: () => NOW,
+			ttl: { pageviewsMonthly: 111, pageviewsDaily: 222 },
+		});
+		await wikipedia.getPageviews({ lang: 'en', title: 'T' });
+		await wikipedia.getPageviews({ lang: 'en', title: 'T' }, { window: { kind: 'days', count: 7 } });
+		expect(cache.writes.map((write) => write.ttlMs)).toEqual([111, 222]);
+	});
+
+	it('two clients share neither stored answers nor requests in flight', async () => {
+		const gates = [deferred<unknown>(), deferred<unknown>()];
+		const wikimedia = fakeWikimedia({ json: (_call, index) => gates[index]?.promise });
+		const first = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		const second = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+
+		const one = first.getPageviews({ lang: 'en', title: 'T' });
+		const two = second.getPageviews({ lang: 'en', title: 'T' });
+		await flush();
+		expect(wikimedia.json).toHaveLength(2);
+
+		gates[0]?.resolve(pageviewAnswer([['20260901', 1]]));
+		gates[1]?.resolve(pageviewAnswer([['20260901', 2]]));
+		expect((await one).total).toBe(1);
+		expect((await two).total).toBe(2);
+		// Each answers from its own store afterwards.
+		expect((await first.getPageviews({ lang: 'en', title: 'T' })).total).toBe(1);
+		expect((await second.getPageviews({ lang: 'en', title: 'T' })).total).toBe(2);
+		expect(wikimedia.json).toHaveLength(2);
+	});
+
+	it('is silent by default and reports through the given logger', async () => {
+		const debug = vi.spyOn(console, 'debug').mockImplementation(() => {});
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		const wikimedia = fakeWikimedia({
+			action: () => extractAnswer({ title: 'T', missing: true }),
+			json: () => null,
+		});
+
+		const silent = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		await silent.getBiography({ lang: 'en', title: 'T' });
+		await silent.getPageviews({ lang: 'en', title: 'T' });
+		expect(debug).not.toHaveBeenCalled();
+		expect(warn).not.toHaveBeenCalled();
+		expect(log).not.toHaveBeenCalled();
+
+		const messages: string[] = [];
+		const logged = createWikipediaClient({
+			wikimedia: wikimedia.client,
+			now: () => NOW,
+			logger: { debug: (message) => messages.push(message), warn: () => {} },
+		});
+		await logged.getBiography({ lang: 'en', title: 'T' });
+		await logged.getPageviews({ lang: 'en', title: 'T' });
+		expect(messages).toHaveLength(2);
+	});
+
+	it('uses the wall clock when none is given', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(NOW);
+		try {
+			const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
+			expect((await wikipedia.getPageviews({ lang: 'en', title: 'T' })).window.end).toBe('20260930');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe('the module surface', () => {
+	it('exports the documented values', () => {
+		expect(Object.keys(wikipediaModule).sort()).toEqual([
+			'PAGEVIEWS_FIRST_DAY',
+			'WIKIMEDIA_PAGEVIEWS_LICENSE',
+			'WIKIPEDIA_TEXT_LICENSE',
+			'WikipediaResponseError',
+			'articleUrl',
+			'cleanBiographyExtract',
+			'createWikipediaClient',
+			'deBiographyCleanup',
+			'enBiographyCleanup',
+			'measurePageviewSpike',
+			'mergeCleanupRules',
+			'resolvePageviewWindow',
+		]);
+	});
+});
