@@ -693,3 +693,167 @@ describe('getEventsForArtist', () => {
 		});
 	});
 });
+
+describe('a candidate without an id', () => {
+	const idless = { ...toTicketmasterAttraction(candidate('X', 'Nova Lark')), id: '' };
+
+	it('is never the match, and blocks the lower tiers when it is the pick of its tier', () => {
+		const band = attractions(candidate('BAND', 'Nova Lark & Band', { upcomingEvents: { _total: 9 } }));
+		expect(matchAttraction([idless, ...band], { name: 'Nova Lark' }, [])).toBeNull();
+		// Without the exact-name record the prefix act is the answer.
+		expect(matchAttraction(band, { name: 'Nova Lark' }, [])?.attraction.id).toBe('BAND');
+	});
+
+	it('loses to a candidate with an id and more upcoming events in the same tier', () => {
+		const touring = attractions(candidate('REAL', 'Nova Lark', { upcomingEvents: { _total: 4 } }));
+		expect(matchAttraction([idless, ...touring], { name: 'Nova Lark' }, [])).toMatchObject({
+			attraction: { id: 'REAL' },
+			matchedBy: 'exact-name',
+		});
+	});
+
+	it('is not an identity match', () => {
+		const linked = { ...idless, mbids: [MBID] };
+		expect(matchAttraction([linked], { name: 'Someone Else', mbid: MBID }, [])).toBeNull();
+	});
+
+	it('reaches the matcher through the client: the resolve answers null', async () => {
+		// Off contract: the raw type says every record has an id.
+		const withoutId = {
+			...candidate('X', 'Nova Lark'),
+			id: undefined,
+		} as unknown as TicketmasterRawAttraction;
+		const { client } = testClient(
+			router([withoutId, candidate('BAND', 'Nova Lark & Band', { upcomingEvents: { _total: 9 } })]),
+		);
+		expect(await settle(client.resolveAttraction({ name: 'Nova Lark' }))).toBeNull();
+	});
+});
+
+describe('getEventsForArtist: what a call costs', () => {
+	it('does not re-fetch the candidates on refresh, while resolveAttraction does', async () => {
+		const { client, calls } = testClient(router([candidate('A1', 'Nova Lark')], [rawEvent()]));
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }, { refresh: true }));
+		expect(calls.map((call) => call.path)).toEqual(['/attractions.json', '/events.json', '/events.json']);
+
+		await settle(client.resolveAttraction({ name: 'Nova Lark' }, { refresh: true }));
+		expect(calls.filter((call) => call.path === '/attractions.json')).toHaveLength(2);
+	});
+
+	it('asks the genre source once when the resolve and the fallback both need it', async () => {
+		const getArtistGenres = vi.fn(async () => ['J-Pop']);
+		const namesake = candidate('RAPPER', 'Juju', { classifications: genre('Hip-Hop/Rap') });
+		const events = [
+			rawEvent({
+				id: 'RAP',
+				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Hip-Hop/Rap') })],
+			}),
+			rawEvent({
+				id: 'JPOP',
+				attractions: [rawAttraction({ name: 'Juju', classifications: genre('Pop', 'J-Pop') })],
+			}),
+		];
+		const { client } = testClient(router([namesake], events), { getArtistGenres });
+		const result = await settle(client.getEventsForArtist({ name: 'Juju' }));
+		expect(result.source).toBe('keyword');
+		expect(result.events.map((entry) => entry.id)).toEqual(['JPOP']);
+		expect(getArtistGenres).toHaveBeenCalledTimes(1);
+	});
+
+	it('rejects when the genre source rejects during the resolve', async () => {
+		const { client, calls } = testClient(router([candidate('A1', 'Nova Lark')], [rawEvent()]), {
+			getArtistGenres: async () => {
+				throw new Error('catalog down');
+			},
+		});
+		await expect(settle(client.getEventsForArtist({ name: 'Nova Lark' }))).rejects.toThrow(
+			'catalog down',
+		);
+		expect(calls.map((call) => call.path)).toEqual(['/attractions.json']);
+	});
+});
+
+describe('the keyword fallback: one page', () => {
+	function hits(count: number): ReturnType<typeof rawEvent>[] {
+		return Array.from({ length: count }, (_, index) => rawEvent({ id: `K${String(index)}` }));
+	}
+
+	function fallbackRouter(events: ReturnType<typeof rawEvent>[], total?: number): Router {
+		return ({ path }) =>
+			path === '/attractions.json'
+				? respond(200, attractionsBody([]))
+				: respond(200, eventsBody(events, total));
+	}
+
+	it('reports truncated for a full page and for a total beyond the page', async () => {
+		const full = testClient(fallbackRouter(hits(50), 400));
+		const result = await settle(full.client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect(result.source).toBe('keyword');
+		expect(result.events).toHaveLength(50);
+		expect(result.truncated).toBe(true);
+		expect(full.calls.at(-1)?.params.get('size')).toBe('50');
+
+		const fullWithoutTotal = testClient(fallbackRouter(hits(50)));
+		expect(
+			(await settle(fullWithoutTotal.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated,
+		).toBe(true);
+
+		// Fewer records than the total says (junk dropped on the way): still more out there.
+		const short = testClient(fallbackRouter(hits(49), 400));
+		expect((await settle(short.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated).toBe(true);
+	});
+
+	it('reports a complete list as not truncated, and remembers the flag with the list', async () => {
+		const complete = testClient(fallbackRouter(hits(49), 49));
+		expect((await settle(complete.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated).toBe(
+			false,
+		);
+		const bare = testClient(fallbackRouter(hits(3)));
+		expect((await settle(bare.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated).toBe(false);
+
+		const cached = testClient(fallbackRouter(hits(50), 400));
+		await settle(cached.client.getEventsForArtist({ name: 'Nova Lark' }));
+		const again = await settle(cached.client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect(again.truncated).toBe(true);
+		expect(cached.calls.filter((call) => call.path === '/events.json')).toHaveLength(1);
+	});
+
+	it('returns its events sorted by start whatever order the search answers in', async () => {
+		const at = (id: string, dateTime: string): ReturnType<typeof rawEvent> =>
+			rawEvent({ id, dates: { start: { dateTime, localDate: dateTime.slice(0, 10) } } });
+		const { client } = testClient(
+			fallbackRouter([
+				at('JUNE', '2027-06-01T19:00:00Z'),
+				at('FEBRUARY', '2027-02-01T19:00:00Z'),
+				at('APRIL', '2027-04-01T19:00:00Z'),
+			]),
+		);
+		const result = await settle(
+			client.getEventsForArtist({ name: 'Nova Lark' }, { collapseUpsells: false }),
+		);
+		expect(result.events.map((entry) => entry.id)).toEqual(['FEBRUARY', 'APRIL', 'JUNE']);
+	});
+
+	it('does not let a keyword list read from the cache replace a fresher single-event fetch', async () => {
+		const { client, calls } = testClient(({ path }) => {
+			if (path === '/attractions.json') return respond(200, attractionsBody([]));
+			if (path === '/events.json')
+				return respond(200, eventsBody([rawEvent({ id: 'E1', name: 'Listed' })]));
+			return respond(200, rawEvent({ id: 'E1', name: 'Fetched later' }));
+		});
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		// Indexed by the network answer of the keyword search.
+		expect((await settle(client.getEvent('E1')))?.name).toBe('Listed');
+		vi.setSystemTime(NOW + 60_000);
+		expect((await settle(client.getEvent('E1', { refresh: true })))?.name).toBe('Fetched later');
+		vi.setSystemTime(NOW + 120_000);
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect((await settle(client.getEvent('E1')))?.name).toBe('Fetched later');
+		expect(calls.map((call) => call.path)).toEqual([
+			'/attractions.json',
+			'/events.json',
+			'/events/E1.json',
+		]);
+	});
+});

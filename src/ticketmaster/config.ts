@@ -1,6 +1,7 @@
 import { ConfigError, DEFAULT_TIMEOUT_MS, silentLogger } from '../core/index';
 import type { Cache, FetchLike, Logger } from '../core/index';
 import { TICKETMASTER_PROVIDER } from './errors';
+import { DEFAULT_BASE_URL } from './params';
 import type {
 	TicketmasterArtistRef,
 	TicketmasterCollapseUpsellOptions,
@@ -36,23 +37,28 @@ export interface TicketmasterRateLimitConfig {
 
 export interface TicketmasterTtlConfig {
 	/** Event lists (by attraction, location, venue) and venue counts. Default 3 h. */
-	events?: number;
-	/** A single event by id, and its remembered "gone". Default 3 h. */
-	event?: number;
+	eventsMs: number;
+	/** A single event by id, and its remembered "gone"; also how long an event read in a list
+	 *  answers `getEvent` without a request. Default 3 h. */
+	eventMs: number;
 	/** Keyword searches (events, attractions, venues); instance memory only. Default 3 h. */
-	search?: number;
+	searchMs: number;
 	/** Attraction candidates behind `resolveAttraction`. Default 7 d (attractions are not
 	 *  Event Content). */
-	attractionCandidates?: number;
+	attractionCandidatesMs: number;
 	/** An EMPTY candidate list. Default 24 h: an artist gains an attraction with a tour. */
-	attractionMiss?: number;
+	attractionMissMs: number;
 	/** An empty keyword-fallback result. Default 6 h. */
-	emptyArtistEvents?: number;
+	emptyArtistEventsMs: number;
 	/** Venue lists near a point, single venues, single attractions. Default 6 h. */
-	venues?: number;
+	venuesMs: number;
 }
 
-export interface TicketmasterConfig {
+/** The longest an answer holding Event Content is kept or served: the provider's terms allow
+ *  storing it "for reasonable periods" only. */
+export const TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export interface TicketmasterClientConfig {
 	/** REQUIRED: the caller's own Discovery API key. The library ships none. It is sent as the
 	 *  `apikey` query parameter (the API's only form) and appears nowhere else. */
 	apiKey: string;
@@ -78,11 +84,13 @@ export interface TicketmasterConfig {
 	/** Re-sends after a 5xx, a timeout or a network failure. Default 1; 0 disables. Each one
 	 *  spends a unit of the day budget. */
 	transientRetries?: number;
-	/** Defaults are hours on purpose (event data changes on a daily cadence), and none for
-	 *  Event Content is above 24 h. */
-	ttl?: TicketmasterTtlConfig;
-	/** How old a stored copy may be to answer a failed request. Default 24 h; 0 = never. Never
-	 *  applies after a 401 or 403. */
+	/** Defaults are hours on purpose (event data changes on a daily cadence). The ones that
+	 *  hold Event Content (`eventsMs`, `eventMs`, `searchMs`, `emptyArtistEventsMs`) are refused
+	 *  with a `ConfigError` above 24 h. */
+	ttl?: Partial<TicketmasterTtlConfig>;
+	/** How old a stored copy may be to answer a failed request. Default 24 h, which is also the
+	 *  most (`ConfigError` above it); 0 = never. Never applies after a 401 or 403, to a read
+	 *  with `refresh`, or to a stored miss. */
 	staleIfErrorMs?: number;
 	/** Decimal places coordinates are rounded to, in the REQUEST and in the cache key alike.
 	 *  Default 2 (about 1.1 km). */
@@ -111,7 +119,7 @@ export interface ResolvedTicketmasterConfig {
 	timeoutMs: number;
 	rateLimit: Required<TicketmasterRateLimitConfig>;
 	transientRetries: number;
-	ttl: Required<TicketmasterTtlConfig>;
+	ttl: TicketmasterTtlConfig;
 	staleIfErrorMs: number;
 	coordinateDecimals: number;
 	collapseUpsells: boolean | TicketmasterCollapseUpsellOptions;
@@ -131,6 +139,15 @@ function nonNegative(name: string, value: number | undefined, fallback: number):
 	return value;
 }
 
+/** A duration that holds Event Content. */
+function eventContentMs(name: string, value: number | undefined, fallback: number): number {
+	const resolved = nonNegative(name, value, fallback);
+	if (resolved > TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS) {
+		fail(`\`${name}\` must not exceed 24 hours: Event Content may be kept for reasonable periods only.`);
+	}
+	return resolved;
+}
+
 function wholeNumber(name: string, value: number | undefined, fallback: number): number {
 	const resolved = nonNegative(name, value, fallback);
 	if (!Number.isInteger(resolved)) fail(`\`${name}\` must be a whole number.`);
@@ -139,7 +156,7 @@ function wholeNumber(name: string, value: number | undefined, fallback: number):
 
 /** Validates the configuration and fills in the defaults. The key is checked here, when the
  *  factory runs: a client without one would answer every call with a 401. */
-export function resolveTicketmasterConfig(config: TicketmasterConfig): ResolvedTicketmasterConfig {
+export function resolveTicketmasterConfig(config: TicketmasterClientConfig): ResolvedTicketmasterConfig {
 	const apiKey = typeof config?.apiKey === 'string' ? config.apiKey.trim() : '';
 	if (apiKey === '') fail('`apiKey` is required: pass your own Discovery API key.');
 
@@ -153,7 +170,7 @@ export function resolveTicketmasterConfig(config: TicketmasterConfig): ResolvedT
 	return {
 		apiKey,
 		logger: config.logger ?? silentLogger,
-		baseUrl: (config.baseUrl ?? 'https://app.ticketmaster.com/discovery/v2').replace(/\/+$/, ''),
+		baseUrl: (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, ''),
 		locale: config.locale ?? '*',
 		segmentId: config.segmentId === undefined ? TICKETMASTER_MUSIC_SEGMENT_ID : config.segmentId,
 		timeoutMs,
@@ -192,23 +209,23 @@ export function resolveTicketmasterConfig(config: TicketmasterConfig): ResolvedT
 		},
 		transientRetries: wholeNumber('transientRetries', config.transientRetries, 1),
 		ttl: {
-			events: nonNegative('ttl.events', config.ttl?.events, 3 * HOUR_MS),
-			event: nonNegative('ttl.event', config.ttl?.event, 3 * HOUR_MS),
-			search: nonNegative('ttl.search', config.ttl?.search, 3 * HOUR_MS),
-			attractionCandidates: nonNegative(
-				'ttl.attractionCandidates',
-				config.ttl?.attractionCandidates,
+			eventsMs: eventContentMs('ttl.eventsMs', config.ttl?.eventsMs, 3 * HOUR_MS),
+			eventMs: eventContentMs('ttl.eventMs', config.ttl?.eventMs, 3 * HOUR_MS),
+			searchMs: eventContentMs('ttl.searchMs', config.ttl?.searchMs, 3 * HOUR_MS),
+			attractionCandidatesMs: nonNegative(
+				'ttl.attractionCandidatesMs',
+				config.ttl?.attractionCandidatesMs,
 				7 * 24 * HOUR_MS,
 			),
-			attractionMiss: nonNegative('ttl.attractionMiss', config.ttl?.attractionMiss, 24 * HOUR_MS),
-			emptyArtistEvents: nonNegative(
-				'ttl.emptyArtistEvents',
-				config.ttl?.emptyArtistEvents,
+			attractionMissMs: nonNegative('ttl.attractionMissMs', config.ttl?.attractionMissMs, 24 * HOUR_MS),
+			emptyArtistEventsMs: eventContentMs(
+				'ttl.emptyArtistEventsMs',
+				config.ttl?.emptyArtistEventsMs,
 				6 * HOUR_MS,
 			),
-			venues: nonNegative('ttl.venues', config.ttl?.venues, 6 * HOUR_MS),
+			venuesMs: nonNegative('ttl.venuesMs', config.ttl?.venuesMs, 6 * HOUR_MS),
 		},
-		staleIfErrorMs: nonNegative('staleIfErrorMs', config.staleIfErrorMs, 24 * HOUR_MS),
+		staleIfErrorMs: eventContentMs('staleIfErrorMs', config.staleIfErrorMs, 24 * HOUR_MS),
 		coordinateDecimals: Math.min(6, wholeNumber('coordinateDecimals', config.coordinateDecimals, 2)),
 		collapseUpsells: config.collapseUpsells ?? true,
 		images: config.images ?? 'all',

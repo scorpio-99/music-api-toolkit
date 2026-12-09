@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TicketmasterDeepPagingError, createTicketmasterClient } from '../../src/ticketmaster/index';
 import {
+	assertExtraParams,
 	cacheKey,
+	collapseSignature,
+	createTicketmasterKeys,
 	eventParams,
 	formatDateTime,
 	geoParams,
 	idList,
+	imagesSignature,
 	queryString,
 } from '../../src/ticketmaster/params';
 import type { EventParamDefaults } from '../../src/ticketmaster/params';
@@ -86,8 +91,12 @@ describe('the geo filter', () => {
 		expect(geoParams({ latitude: 1, longitude: 2, radius: 30, unit: 'miles' }, 2).unit).toBe('miles');
 	});
 
-	it('refuses a point that is not a number', () => {
+	it('refuses a point that is not a number with a RangeError', () => {
 		expect(() => geoParams({ latitude: Number.NaN, longitude: 2, radius: 5 }, 2)).toThrow(/finite/);
+		expect(() => geoParams({ latitude: Number.NaN, longitude: 2, radius: 5 }, 2)).toThrow(RangeError);
+		expect(() => geoParams({ latitude: 1, longitude: 2, radius: Number.POSITIVE_INFINITY }, 2)).toThrow(
+			RangeError,
+		);
 	});
 });
 
@@ -104,15 +113,16 @@ describe('id lists and the query', () => {
 	it('merges extra last and makes it part of the key', () => {
 		const plain = eventParams({ countryCode: 'DE', sort: 'date,asc' }, DEFAULTS);
 		const extra = eventParams(
-			{ countryCode: 'DE', sort: 'date,asc', extra: { classificationName: 'jazz', sort: 'name,asc' } },
+			{ countryCode: 'DE', sort: 'date,asc', extra: { classificationName: 'jazz', dmaId: '7' } },
 			DEFAULTS,
 		);
 		expect(extra.params).toMatchObject({
 			classificationName: 'jazz',
-			sort: 'name,asc',
+			dmaId: '7',
+			sort: 'date,asc',
 			countryCode: 'DE',
 		});
-		expect(Object.keys(extra.params).at(-1)).toBe('classificationName');
+		expect(Object.keys(extra.params).at(-1)).toBe('dmaId');
 		expect(cacheKey('x', extra.keyParams)).not.toBe(cacheKey('x', plain.keyParams));
 		expect(cacheKey('x', extra.keyParams)).toContain('classificationName=jazz');
 	});
@@ -137,7 +147,7 @@ describe('id lists and the query', () => {
 	});
 
 	it('builds keys under the module prefix, independent of the parameter order', () => {
-		expect(cacheKey('events:list', { b: '2', a: '1' })).toBe('ticketmaster:v1:events:list:a=1&b=2');
+		expect(cacheKey('events:list', { b: '2', a: '1' })).toBe('ticketmaster:v2:events:list:a=1&b=2');
 		expect(cacheKey('events:list', { a: '1', b: '2' })).toBe(cacheKey('events:list', { b: '2', a: '1' }));
 	});
 });
@@ -201,5 +211,176 @@ describe('requests built by the client', () => {
 		expect(new Set(recorded.keys).size).toBe(1);
 		expect(recorded.keys[0]).toContain(encodeURIComponent('50.94,6.96'));
 		expect(recorded.keys[0]).not.toContain('2027-01-10');
+	});
+});
+
+describe('extra parameters', () => {
+	const RESERVED = [
+		'apikey',
+		'size',
+		'page',
+		'locale',
+		'segmentId',
+		'sort',
+		'keyword',
+		'attractionId',
+		'venueId',
+		'geoPoint',
+		'latlong',
+		'radius',
+		'unit',
+		'countryCode',
+		'startDateTime',
+		'endDateTime',
+	];
+
+	it('refuses every name the client sets itself, in any casing, with a TypeError', () => {
+		for (const name of RESERVED) {
+			for (const spelled of [name, name.toUpperCase(), ` ${name} `]) {
+				expect(() => assertExtraParams({ [spelled]: '1' }), spelled).toThrow(TypeError);
+				expect(() => eventParams({ extra: { [spelled]: '1' } }, DEFAULTS), spelled).toThrow(
+					TypeError,
+				);
+			}
+		}
+	});
+
+	it('refuses an empty name and a value that is not a string', () => {
+		expect(() => assertExtraParams({ '': 'x' })).toThrow(TypeError);
+		expect(() => assertExtraParams({ dmaId: 7 as never })).toThrow(TypeError);
+		expect(() => assertExtraParams({ classificationName: 'jazz', dmaId: '7' })).not.toThrow();
+	});
+
+	describe('through the client', () => {
+		beforeEach(() => {
+			vi.useFakeTimers();
+			vi.setSystemTime(NOW);
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('cannot pass the deep-paging cap: nothing is sent', async () => {
+			const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent()])));
+			await expect(
+				settle(client.searchEvents({ extra: { page: '9', size: '200' } })),
+			).rejects.toBeInstanceOf(TypeError);
+			await expect(settle(client.listEvents({ extra: { size: '200' } }))).rejects.toBeInstanceOf(
+				TypeError,
+			);
+			await expect(settle(client.listEvents({ extra: { Page: '9' } }))).rejects.toBeInstanceOf(
+				TypeError,
+			);
+			expect(calls).toHaveLength(0);
+			// The typed fields still meet the cap.
+			await expect(settle(client.searchEvents({ size: 200, page: 5 }))).rejects.toBeInstanceOf(
+				TicketmasterDeepPagingError,
+			);
+			expect(calls).toHaveLength(0);
+		});
+
+		it('cannot replace the API key', async () => {
+			const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent()])));
+			await expect(settle(client.searchEvents({ extra: { apikey: 'other' } }))).rejects.toBeInstanceOf(
+				TypeError,
+			);
+			await expect(settle(client.listEvents({ extra: { APIKEY: 'other' } }))).rejects.toBeInstanceOf(
+				TypeError,
+			);
+			expect(calls).toHaveLength(0);
+		});
+
+		it('still sends a parameter the type does not model', async () => {
+			const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent()])));
+			await settle(client.searchEvents({ extra: { classificationName: 'jazz' } }));
+			expect(calls[0]?.params.get('classificationName')).toBe('jazz');
+		});
+	});
+});
+
+describe('configuration in cache keys', () => {
+	it('gives equal selections equal text and different ones different text', () => {
+		expect(imagesSignature('all')).toBe('all');
+		expect(imagesSignature('none')).toBe('none');
+		expect(imagesSignature([{ minWidth: 300 }])).toBe(
+			imagesSignature([{ minWidth: 300, maxWidth: Number.POSITIVE_INFINITY, prefer: 'largest' }]),
+		);
+		expect(imagesSignature([{ ratio: '16_9' }])).toBe(imagesSignature([{ ratio: ['16_9'] }]));
+		const distinct = [
+			imagesSignature('all'),
+			imagesSignature('none'),
+			imagesSignature([]),
+			imagesSignature([{ minWidth: 300 }]),
+			imagesSignature([{ minWidth: 301 }]),
+			imagesSignature([{ minWidth: 300, maxWidth: 900 }]),
+			imagesSignature([{ minWidth: 300, ratio: '16_9' }]),
+			imagesSignature([{ minWidth: 300, ratio: ['16_9', '3_2'] }]),
+			imagesSignature([{ minWidth: 300, prefer: 'smallest' }]),
+			imagesSignature([{ minWidth: 300, excludeFallback: true }]),
+			imagesSignature([{ minWidth: 300 }, { minWidth: 300 }]),
+		];
+		expect(new Set(distinct).size).toBe(distinct.length);
+	});
+
+	it('tells the collapse settings apart', () => {
+		const distinct = [
+			collapseSignature(true),
+			collapseSignature(false),
+			collapseSignature({}),
+			collapseSignature({ dropOrphanAddOns: false }),
+			collapseSignature({ upsellPattern: /vip/i }),
+			collapseSignature({ upsellPattern: /vip/ }),
+			collapseSignature({ addOnPattern: /vip/i }),
+		];
+		expect(new Set(distinct).size).toBe(distinct.length);
+	});
+
+	it('keeps the default root out of the key and a credential of another root too', () => {
+		const settings = { images: 'all', collapseUpsells: true } as const;
+		const standard = createTicketmasterKeys({
+			...settings,
+			baseUrl: 'https://app.ticketmaster.com/discovery/v2',
+		});
+		expect(standard.key('venue', { id: 'V1' })).toBe('ticketmaster:v2:venue:id=V1');
+		expect(standard.imageKey('venue', { id: 'V1' })).toBe('ticketmaster:v2:venue:id=V1&~images=all');
+		expect(standard.collapseKey('venue-counts', { venueId: 'V1' })).toBe(
+			'ticketmaster:v2:venue-counts:venueId=V1&~collapse=on',
+		);
+
+		const proxied = createTicketmasterKeys({
+			...settings,
+			baseUrl: 'https://user:hunter2@proxy.example/tm?token=hunter3',
+		});
+		const key = proxied.key('venue', { id: 'V1' });
+		expect(key).not.toBe(standard.key('venue', { id: 'V1' }));
+		expect(key).toContain(encodeURIComponent('https://proxy.example/tm'));
+		expect(key).not.toContain('hunter');
+	});
+
+	it('keeps a configured base URL credential out of every key the client asks for', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(NOW);
+		try {
+			const recorded = recordingCache();
+			const fetch = vi.fn(async () => respond(200, eventsBody([rawEvent()])));
+			const client = createTicketmasterClient({
+				apiKey: 'synthetic-key',
+				baseUrl: 'https://user:hunter2@proxy.example/tm',
+				fetch,
+				cache: recorded.cache,
+				rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+			});
+			await settle(client.getEventsByVenue('V1'));
+			await settle(client.countEventsByVenue(['V1']));
+			expect(recorded.keys.length).toBeGreaterThanOrEqual(2);
+			for (const key of recorded.keys) {
+				expect(key).toContain('~base=');
+				expect(key).not.toContain('hunter2');
+				expect(key).not.toContain('synthetic-key');
+			}
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

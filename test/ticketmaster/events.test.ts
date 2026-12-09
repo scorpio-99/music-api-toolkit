@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HttpError, RateLimitError, TimeoutError, createMemoryCache } from '../../src/core/index';
-import { TicketmasterIncompleteResultError, TicketmasterQuotaError } from '../../src/ticketmaster/index';
+import {
+	TicketmasterDeepPagingError,
+	TicketmasterIncompleteResultError,
+	TicketmasterQuotaError,
+} from '../../src/ticketmaster/index';
 import type { TicketmasterRawEvent } from '../../src/ticketmaster/index';
 import { deferred } from '../core/helpers';
 import {
 	NOW,
+	event,
 	eventsBody,
 	rawAttraction,
 	rawEvent,
@@ -282,7 +287,7 @@ describe('getEvent', () => {
 		expect(calls.map((call) => call.path)).toEqual(['/events.json', '/events/E1.json']);
 	});
 
-	it('asks past the index on refresh and falls back to the indexed event when the ask fails', async () => {
+	it('asks past the index on refresh, and a failed refresh surfaces', async () => {
 		const { client, calls } = testClient(
 			listAndSingle([rawEvent({ id: 'E1', name: 'As listed' })], () => respond(500, {})),
 			{
@@ -290,11 +295,14 @@ describe('getEvent', () => {
 			},
 		);
 		await settle(client.getEventsByVenue('V1'));
-		expect((await settle(client.getEvent('E1', { refresh: true })))?.name).toBe('As listed');
+		await expect(settle(client.getEvent('E1', { refresh: true }))).rejects.toMatchObject({ status: 500 });
 		expect(calls.map((call) => call.path)).toEqual(['/events.json', '/events/E1.json']);
+		// The indexed copy is still there for a read that does not ask for the network.
+		expect((await settle(client.getEvent('E1')))?.name).toBe('As listed');
+		expect(calls).toHaveLength(2);
 	});
 
-	it('prefers the stored copy over the indexed event when a refresh fails', async () => {
+	it('lets a later list replace an earlier single fetch in the index; a failed refresh surfaces past both', async () => {
 		let listed = 'Listed first';
 		let singles = 0;
 		const { client } = testClient(
@@ -312,7 +320,7 @@ describe('getEvent', () => {
 		listed = 'Listed again';
 		await settle(client.getEventsByVenue('V2'));
 		expect((await settle(client.getEvent('E1')))?.name).toBe('Listed again');
-		expect((await settle(client.getEvent('E1', { refresh: true })))?.name).toBe('Stored copy');
+		await expect(settle(client.getEvent('E1', { refresh: true }))).rejects.toMatchObject({ status: 500 });
 	});
 
 	it('drops the index entry when a refresh finds the event gone', async () => {
@@ -463,5 +471,152 @@ describe('countEventsByVenue', () => {
 		await expect(settle(failing.client.countEventsByVenue(['V1']))).rejects.toMatchObject({
 			status: 500,
 		});
+	});
+});
+
+describe('duplicates', () => {
+	it('are dropped across the pages of ONE drained query', async () => {
+		const { client, calls } = testClient(({ params }) =>
+			Number(params.get('page') ?? '0') === 0
+				? respond(200, eventsBody(page('P0-', 100)))
+				: // The snapshot shifted between the two requests.
+					respond(200, eventsBody([rawEvent({ id: 'P0-99' }), ...page('P1-', 20)])),
+		);
+		const list = await settle(client.getEventsByVenue('V1', { collapseUpsells: false }));
+		expect(calls).toHaveLength(2);
+		expect(list.events).toHaveLength(120);
+		expect(new Set(list.events.map((entry) => entry.id)).size).toBe(120);
+	});
+
+	it('are dropped across the chunks of an attraction list', async () => {
+		// An event with attractions in both chunks comes back from both requests.
+		const { client, calls } = testClient((_request, index) =>
+			respond(200, eventsBody([rawEvent({ id: 'SHARED' }), rawEvent({ id: `OWN-${String(index)}` })])),
+		);
+		const list = await settle(client.getEventsByAttraction(manyIds(60), { collapseUpsells: false }));
+		expect(calls).toHaveLength(2);
+		expect(list.events.map((entry) => entry.id).sort()).toEqual(['OWN-0', 'OWN-1', 'SHARED']);
+	});
+});
+
+describe('date order', () => {
+	const instant = (id: string, dateTime: string): TicketmasterRawEvent =>
+		rawEvent({ id, dates: { start: { dateTime, localDate: dateTime.slice(0, 10) } } });
+	const dayOnly = (id: string, localDate: string): TicketmasterRawEvent =>
+		rawEvent({ id, dates: { start: { localDate } } });
+	// As a server could order them: the date-only event behind the evening of its own day.
+	// The instants are far enough from midnight to hold in every time zone the suite runs in.
+	const SHUFFLED = [
+		instant('EVENING-0306', '2027-03-06T23:00:00Z'),
+		dayOnly('DAY-0306', '2027-03-06'),
+		rawEvent({ id: 'TBA', dates: { start: { dateTBA: true } } }),
+		instant('EVENING-0305', '2027-03-05T02:00:00Z'),
+	];
+	const SORTED = ['EVENING-0305', 'DAY-0306', 'EVENING-0306', 'TBA'];
+
+	it('is compareEventsByStart for a single-request attraction list', async () => {
+		const { client, calls } = testClient(() => respond(200, eventsBody(SHUFFLED)));
+		const list = await settle(client.getEventsByAttraction('K1', { collapseUpsells: false }));
+		expect(calls).toHaveLength(1);
+		expect(list.events.map((entry) => entry.id)).toEqual(SORTED);
+	});
+
+	it('is compareEventsByStart for a venue list and any list asked for by date', async () => {
+		const { client } = testClient(() => respond(200, eventsBody(SHUFFLED)));
+		const options = { collapseUpsells: false };
+		expect(
+			(await settle(client.getEventsByVenue('V1', options))).events.map((entry) => entry.id),
+		).toEqual(SORTED);
+		expect(
+			(await settle(client.listEvents({ countryCode: 'DE', sort: 'date,asc' }, options))).events.map(
+				(entry) => entry.id,
+			),
+		).toEqual(SORTED);
+	});
+
+	it("stays the server's for every other sort, with the undated events last", async () => {
+		const { client } = testClient(() => respond(200, eventsBody(SHUFFLED)));
+		const kept = ['EVENING-0306', 'DAY-0306', 'EVENING-0305', 'TBA'];
+		const near = { latitude: 52.5, longitude: 13.4, radius: 30 };
+		const options = { collapseUpsells: false };
+		expect((await settle(client.getEventsNear(near, options))).events.map((entry) => entry.id)).toEqual(
+			kept,
+		);
+		expect(
+			(await settle(client.getEventsByVenue('V1', { ...options, sort: 'name,asc' }))).events.map(
+				(entry) => entry.id,
+			),
+		).toEqual(kept);
+		expect(
+			(await settle(client.listEvents({ countryCode: 'DE' }, options))).events.map((entry) => entry.id),
+		).toEqual(kept);
+	});
+});
+
+describe('error classes', () => {
+	it('take a message and an options object', () => {
+		const quota = new TicketmasterQuotaError('spent', {
+			resetAt: NOW + 1000,
+			url: 'https://app.ticketmaster.com/discovery/v2/events.json?apikey=synthetic',
+			code: 'policies.ratelimit.QuotaViolation',
+		});
+		expect(quota).toBeInstanceOf(RateLimitError);
+		expect(quota).toMatchObject({
+			name: 'TicketmasterQuotaError',
+			message: 'spent',
+			provider: 'ticketmaster',
+			status: 429,
+			resetAt: NOW + 1000,
+			url: 'https://app.ticketmaster.com/discovery/v2/events.json',
+			code: 'policies.ratelimit.QuotaViolation',
+		});
+
+		const paging = new TicketmasterDeepPagingError('too deep', { size: 200, page: 5 });
+		expect(paging).toMatchObject({
+			name: 'TicketmasterDeepPagingError',
+			message: 'too deep',
+			provider: 'ticketmaster',
+			size: 200,
+			page: 5,
+		});
+
+		const cause = new Error('last failure');
+		const partial = [event({ id: 'E1' })];
+		const incomplete = new TicketmasterIncompleteResultError('1 of 2 failed', {
+			partial,
+			failed: 1,
+			total: 2,
+			cause,
+		});
+		expect(incomplete).toMatchObject({
+			name: 'TicketmasterIncompleteResultError',
+			message: '1 of 2 failed',
+			provider: 'ticketmaster',
+			failed: 1,
+			total: 2,
+		});
+		expect(incomplete.partial).toBe(partial);
+		expect(incomplete.cause).toBe(cause);
+	});
+
+	it('are thrown by the client with their fields set', async () => {
+		const { client } = testClient(
+			(_request, index) => (index === 0 ? respond(200, eventsBody([rawEvent()])) : respond(500, {})),
+			{ transientRetries: 0 },
+		);
+		const incomplete = (await settle(
+			client.getEventsByAttraction(manyIds(60)).catch((error: unknown) => error),
+		)) as TicketmasterIncompleteResultError;
+		expect(incomplete).toBeInstanceOf(TicketmasterIncompleteResultError);
+		expect(incomplete).toMatchObject({ failed: 1, total: 2, cause: { status: 500 } });
+		expect(incomplete.message).toContain('1 of 2');
+		expect(incomplete.partial).toHaveLength(1);
+
+		const paging = (await settle(
+			client.searchEvents({ size: 200, page: 5 }).catch((error: unknown) => error),
+		)) as TicketmasterDeepPagingError;
+		expect(paging).toBeInstanceOf(TicketmasterDeepPagingError);
+		expect(paging).toMatchObject({ size: 200, page: 5 });
+		expect(paging.message).toContain('page 5 at size 200');
 	});
 });

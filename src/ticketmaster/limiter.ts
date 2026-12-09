@@ -12,7 +12,8 @@ export interface TicketmasterLimiterOptions {
 
 export interface TicketmasterLimiter {
 	/** Resolves when ONE request may be sent; rejects with `TicketmasterQuotaError` while the
-	 *  day budget is known spent. Foreground waiters are served before background ones. */
+	 *  day budget is known spent. Waiters are served by lane ('high', 'normal', 'low'), in
+	 *  arrival order within one. Default 'normal'. */
 	acquire(priority?: TicketmasterRequestPriority): Promise<void>;
 	/** A per-second (or unclassified) 429: no lane dispatches for the cooldown. */
 	cooldown(kind: 'spike' | 'unknown'): void;
@@ -21,13 +22,18 @@ export interface TicketmasterLimiter {
 	blockForQuota(resetAt: number | undefined, url: string, code?: string): TicketmasterQuotaError;
 	/** Epoch ms calls are refused until, or 0. */
 	quotaBlockedUntil: () => number;
+	/** Whether `resetAt` (epoch ms) reads as the reset of a day counter: ahead of the clock and
+	 *  no further out than a day counter can be. */
+	isPlausibleReset(resetAt: number | undefined): resetAt is number;
 }
+
+const LANES: Record<TicketmasterRequestPriority, number> = { high: 0, normal: 1, low: 2 };
 
 /** A reset further out than this is not a day counter (that one resets at a fixed time of
  *  day), so it is not believed. */
 const MAX_QUOTA_BLOCK_MS = 25 * 60 * 60 * 1000;
 
-/** The module's use of the core rate limiter: two priorities, the shared pause after a 429
+/** The module's use of the core rate limiter: three lanes, the shared pause after a 429
  *  and the quota block. One per client instance, in front of real network requests only. */
 export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): TicketmasterLimiter {
 	const limiter = createRateLimiter({
@@ -36,8 +42,18 @@ export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): 
 		minSpacingMs: options.minSpacingMs,
 	});
 
-	function acquire(priority: TicketmasterRequestPriority = 'foreground'): Promise<void> {
-		return limiter.acquire(priority === 'background' ? 1 : 0);
+	function acquire(priority: TicketmasterRequestPriority = 'normal'): Promise<void> {
+		return limiter.acquire(LANES[priority] ?? LANES.normal);
+	}
+
+	function isPlausibleReset(resetAt: number | undefined): resetAt is number {
+		const now = Date.now();
+		return (
+			resetAt !== undefined &&
+			Number.isFinite(resetAt) &&
+			resetAt > now &&
+			resetAt - now <= MAX_QUOTA_BLOCK_MS
+		);
 	}
 
 	// The pause holds EVERY lane: a retry that backs off only the throttled call lets every
@@ -47,17 +63,20 @@ export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): 
 	}
 
 	function blockForQuota(resetAt: number | undefined, url: string, code?: string): TicketmasterQuotaError {
-		const now = Date.now();
-		const usable =
-			resetAt !== undefined &&
-			Number.isFinite(resetAt) &&
-			resetAt > now &&
-			resetAt - now <= MAX_QUOTA_BLOCK_MS;
-		const until = usable ? resetAt : now + options.quotaBlockFallbackMs;
-		const error = new TicketmasterQuotaError(until, url, code);
+		const until = isPlausibleReset(resetAt) ? resetAt : Date.now() + options.quotaBlockFallbackMs;
+		const error = new TicketmasterQuotaError(
+			'ticketmaster: the day quota of this key is spent; no request is sent until it resets',
+			{ resetAt: until, url, code },
+		);
 		limiter.block(until, error);
 		return error;
 	}
 
-	return { acquire, cooldown, blockForQuota, quotaBlockedUntil: () => limiter.blockedUntil() };
+	return {
+		acquire,
+		cooldown,
+		blockForQuota,
+		quotaBlockedUntil: () => limiter.blockedUntil(),
+		isPlausibleReset,
+	};
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMemoryCache } from '../../src/core/index';
-import { TicketmasterQuotaError } from '../../src/ticketmaster/index';
+import { ConfigError, createMemoryCache } from '../../src/core/index';
+import { TicketmasterQuotaError, createTicketmasterClient } from '../../src/ticketmaster/index';
+import { createTicketmasterStore } from '../../src/ticketmaster/store';
 import { deferred } from '../core/helpers';
 import {
 	API_KEY,
@@ -72,7 +73,7 @@ describe('what is stored', () => {
 
 	it('honours configured TTLs', async () => {
 		const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent()])), {
-			ttl: { events: 60_000 },
+			ttl: { eventsMs: 60_000 },
 		});
 		await settle(client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 61_000);
@@ -189,7 +190,7 @@ describe('refresh', () => {
 		expect(calls).toHaveLength(2);
 	});
 
-	it('answers with the stored copy when the request fails, and keeps it', async () => {
+	it('surfaces the failure when the request fails, and keeps the stored copy', async () => {
 		const { client, calls } = testClient(
 			firstThen(respond(200, eventsBody([rawEvent({ name: 'Stored' })])), () => respond(500, {})),
 			{
@@ -197,11 +198,12 @@ describe('refresh', () => {
 			},
 		);
 		await settle(client.getEventsByVenue('V1'));
-		expect((await settle(client.getEventsByVenue('V1', { refresh: true }))).events[0]?.name).toBe(
-			'Stored',
-		);
+		await expect(settle(client.getEventsByVenue('V1', { refresh: true }))).rejects.toMatchObject({
+			status: 500,
+		});
 		expect(calls).toHaveLength(2);
 		expect((await settle(client.getEventsByVenue('V1'))).events[0]?.name).toBe('Stored');
+		expect(calls).toHaveLength(2);
 	});
 });
 
@@ -324,14 +326,19 @@ describe('a stored copy answering a failure', () => {
 			firstThen(respond(200, attractionsBody([rawAttraction()])), () => respond(500, {})),
 			{
 				transientRetries: 0,
-				staleIfErrorMs: 30 * 24 * HOUR,
+				ttl: { attractionCandidatesMs: HOUR },
 			},
 		);
 		await settle(resolve.client.resolveAttraction({ name: 'Nova Lark' }));
-		expect(
-			(await settle(resolve.client.resolveAttraction({ name: 'Nova Lark' }, { refresh: true })))
-				?.attraction.id,
-		).toBe('A1');
+		vi.setSystemTime(NOW + 2 * HOUR);
+		expect((await settle(resolve.client.resolveAttraction({ name: 'Nova Lark' })))?.attraction.id).toBe(
+			'A1',
+		);
+		expect(resolve.calls).toHaveLength(2);
+		// Not for a refresh: that failure surfaces.
+		await expect(
+			settle(resolve.client.resolveAttraction({ name: 'Nova Lark' }, { refresh: true })),
+		).rejects.toMatchObject({ status: 500 });
 	});
 
 	it('does not answer from a copy older than staleIfErrorMs', async () => {
@@ -393,7 +400,7 @@ describe('cache keys', () => {
 
 		expect(new Set(recorded.keys).size).toBeGreaterThanOrEqual(12);
 		for (const key of recorded.keys) {
-			expect(key.startsWith('ticketmaster:v1:'), key).toBe(true);
+			expect(key.startsWith('ticketmaster:v2:'), key).toBe(true);
 			expect(key).not.toContain(API_KEY);
 			expect(key.toLowerCase()).not.toContain('apikey');
 		}
@@ -415,5 +422,302 @@ describe('cache keys', () => {
 		const otherKey = testClient(route, { cache, apiKey: 'another-synthetic-key' });
 		await settle(otherKey.client.getEventsByVenue('V1'));
 		expect(otherKey.calls).toHaveLength(0);
+	});
+});
+
+describe('a failed refresh', () => {
+	it('surfaces on every cached read, whatever is stored', async () => {
+		const near = { latitude: 52.5, longitude: 13.4, radius: 30 };
+		let down = false;
+		const { client } = testClient(
+			(request, index) => (down ? respond(500, {}) : anything(request, index)),
+			{
+				transientRetries: 0,
+			},
+		);
+		const reads: [string, (refresh: boolean) => Promise<unknown>][] = [
+			['searchEvents', (refresh) => client.searchEvents({ countryCode: 'DE' }, { refresh })],
+			['listEvents', (refresh) => client.listEvents({ countryCode: 'DE' }, { refresh })],
+			['getEventsByAttraction', (refresh) => client.getEventsByAttraction('K1', { refresh })],
+			['getEventsNear', (refresh) => client.getEventsNear(near, { refresh })],
+			['getEventsByVenue', (refresh) => client.getEventsByVenue('V1', { refresh })],
+			['getEvent', (refresh) => client.getEvent('E1', { refresh })],
+			['countEventsByVenue', (refresh) => client.countEventsByVenue(['V1'], { refresh })],
+			['getAttraction', (refresh) => client.getAttraction('A1', { refresh })],
+			['getVenuesNear', (refresh) => client.getVenuesNear(near, { refresh })],
+			['getVenue', (refresh) => client.getVenue('V1', { refresh })],
+			['resolveAttraction', (refresh) => client.resolveAttraction({ name: 'Nova Lark' }, { refresh })],
+			['searchVenues', (refresh) => client.searchVenues('arena', { refresh })],
+			['searchAttractions', (refresh) => client.searchAttractions('nova', { refresh })],
+		];
+		for (const [, read] of reads) await settle(read(false));
+		down = true;
+		for (const [name, read] of reads) {
+			await expect(settle(read(true)), name).rejects.toMatchObject({ status: 500 });
+			// The stored copy is untouched and still answers a read that does not ask for the network.
+			await expect(settle(read(false)), name).resolves.toBeDefined();
+		}
+	});
+
+	it('surfaces for a refresh that joined a plain read answered from a stale copy', async () => {
+		const gate = deferred<ReturnType<typeof respond>>();
+		const { client, calls } = testClient(
+			(_request, index) => (index === 0 ? respond(200, eventsBody([rawEvent()])) : gate.promise),
+			{ transientRetries: 0 },
+		);
+		await settle(client.getEventsByVenue('V1'));
+		vi.setSystemTime(NOW + 4 * HOUR);
+		const plain = client.getEventsByVenue('V1');
+		const refreshed = client.getEventsByVenue('V1', { refresh: true });
+		const outcomes = Promise.allSettled([plain, refreshed]);
+		await vi.advanceTimersByTimeAsync(0);
+		gate.resolve(respond(500, {}));
+		const [stale, surfaced] = await settle(outcomes);
+		expect(calls).toHaveLength(2);
+		expect(stale).toMatchObject({ status: 'fulfilled' });
+		expect(surfaced).toMatchObject({ status: 'rejected', reason: { status: 500 } });
+	});
+
+	it('goes to the network although a plain read of the same key is being answered from the cache', async () => {
+		let name = 'First';
+		const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent({ name })])));
+		await settle(client.getEventsByVenue('V1'));
+		name = 'Second';
+		const [plain, refreshed] = await settle(
+			Promise.all([client.getEventsByVenue('V1'), client.getEventsByVenue('V1', { refresh: true })]),
+		);
+		expect(plain.events[0]?.name).toBe('First');
+		expect(refreshed.events[0]?.name).toBe('Second');
+		expect(calls).toHaveLength(2);
+	});
+});
+
+describe('a stored miss', () => {
+	const down = (): Promise<never> => Promise.reject(new Error('down'));
+
+	it('never answers a failure: not on the first failed read and not on the second', async () => {
+		const store = createTicketmasterStore(createMemoryCache(), 24 * HOUR);
+		const isMiss = (value: string[]): boolean => value.length === 0;
+		await store.cached('k', HOUR, async () => [], { isMiss });
+		vi.setSystemTime(NOW + 2 * HOUR);
+		await expect(store.cached('k', HOUR, down, { isMiss })).rejects.toThrow('down');
+		await expect(store.cached('k', HOUR, down, { isMiss })).rejects.toThrow('down');
+		vi.setSystemTime(NOW + 2 * HOUR + 60_000);
+		await expect(store.cached('k', HOUR, down, { isMiss })).rejects.toThrow('down');
+		await expect(store.cached('k', HOUR, down, { isMiss, refresh: true })).rejects.toThrow('down');
+	});
+
+	it('never answers a failure when it is a stored null, on any read', async () => {
+		const store = createTicketmasterStore(createMemoryCache(), 24 * HOUR);
+		await store.cached<string | null>('k', HOUR, async () => null);
+		await expect(store.cached<string | null>('k', HOUR, down, { refresh: true })).rejects.toThrow('down');
+		vi.setSystemTime(NOW + 2 * HOUR);
+		await expect(store.cached<string | null>('k', HOUR, down)).rejects.toThrow('down');
+		await expect(store.cached<string | null>('k', HOUR, down)).rejects.toThrow('down');
+	});
+
+	it('still lets a stored value answer, and re-checks its age on every read', async () => {
+		const store = createTicketmasterStore(createMemoryCache(), 3 * HOUR);
+		await store.cached('k', HOUR, async () => ['x']);
+		vi.setSystemTime(NOW + 2 * HOUR);
+		expect((await store.cached('k', HOUR, down)).value).toEqual(['x']);
+		expect(await store.cached('k', HOUR, down)).toEqual({ value: ['x'], fromNetwork: false });
+		// Inside the cache's hold after that failure, yet past the bound: the copy is refused.
+		vi.setSystemTime(NOW + 3 * HOUR + 1000);
+		await expect(store.cached('k', HOUR, down)).rejects.toThrow('down');
+	});
+
+	it('is an empty candidate list on the second failed resolve too', async () => {
+		const { client, calls } = testClient(
+			firstThen(respond(200, attractionsBody([])), () => respond(500, {})),
+			{ transientRetries: 0 },
+		);
+		expect(await settle(client.resolveAttraction({ name: 'Nova Lark' }))).toBeNull();
+		vi.setSystemTime(NOW + 25 * HOUR);
+		for (let attempt = 0; attempt < 3; attempt++) {
+			await expect(settle(client.resolveAttraction({ name: 'Nova Lark' }))).rejects.toMatchObject({
+				status: 500,
+			});
+		}
+		expect(calls).toHaveLength(4);
+	});
+
+	it('is an empty list, an empty page, an empty keyword result and an all-zero tally', async () => {
+		let down = false;
+		const { client } = testClient(
+			({ path }) => {
+				if (down) return respond(500, {});
+				if (path === '/attractions.json') return respond(200, attractionsBody([]));
+				return respond(200, path === '/venues.json' ? venuesBody([]) : eventsBody([]));
+			},
+			{ transientRetries: 0 },
+		);
+		const near = { latitude: 52.5, longitude: 13.4, radius: 30 };
+		const reads: [string, () => Promise<unknown>][] = [
+			['getEventsByVenue', () => client.getEventsByVenue('V1')],
+			['searchEvents', () => client.searchEvents({ countryCode: 'DE' })],
+			['getEventsForArtist', () => client.getEventsForArtist({ name: 'Nova Lark' })],
+			['countEventsByVenue', () => client.countEventsByVenue(['V1'])],
+			['getVenuesNear', () => client.getVenuesNear(near)],
+		];
+		for (const [, read] of reads) await settle(read());
+		down = true;
+		vi.setSystemTime(NOW + 7 * HOUR);
+		for (const [name, read] of reads) {
+			await expect(settle(read()), name).rejects.toMatchObject({ status: 500 });
+			await expect(settle(read()), `${name}, second read`).rejects.toMatchObject({ status: 500 });
+		}
+	});
+});
+
+describe('configuration in cache keys', () => {
+	const IMAGES = [
+		{ url: 'https://img.example/a.jpg', width: 2048, height: 1152, ratio: '16_9' },
+		{ url: 'https://img.example/b.jpg', width: 300, height: 200, ratio: '3_2' },
+	];
+
+	it('keeps answers trimmed by one image selection away from a client with another', async () => {
+		const cache = createMemoryCache();
+		const route: Router = ({ path }) => {
+			if (path === '/events.json') return respond(200, eventsBody([rawEvent({ images: IMAGES })]));
+			if (path.startsWith('/events/')) return respond(200, rawEvent({ id: 'E9', images: IMAGES }));
+			if (path === '/venues.json') return respond(200, venuesBody([rawVenue({ images: IMAGES })]));
+			if (path.startsWith('/venues/')) return respond(200, rawVenue({ images: IMAGES }));
+			return respond(200, rawAttraction({ images: IMAGES }));
+		};
+		const near = { latitude: 52.5, longitude: 13.4, radius: 30 };
+		const bare = testClient(route, { cache, images: 'none' });
+		const full = testClient(route, { cache });
+		const picked = testClient(route, { cache, images: [{ maxWidth: 400 }] });
+		for (const { client } of [bare, full, picked]) {
+			const counts = [
+				(await settle(client.getEventsByVenue('V1'))).events[0]?.images.length,
+				(await settle(client.searchEvents({ countryCode: 'DE' }))).items[0]?.images.length,
+				(await settle(client.getEvent('E9')))?.images.length,
+				(await settle(client.getVenuesNear(near))).items[0]?.images.length,
+				(await settle(client.getVenue('V1')))?.images.length,
+				(await settle(client.getAttraction('A1')))?.images.length,
+				(await settle(client.getEventsForArtist({ name: 'Nova Lark' }))).events[0]?.images.length,
+			];
+			const expected = client === bare.client ? 0 : client === full.client ? 2 : 1;
+			expect(counts).toEqual(Array.from({ length: 7 }, () => expected));
+		}
+		// An equal selection shares the entries.
+		const again = testClient(route, { cache, images: [{ maxWidth: 400, prefer: 'largest' }] });
+		await settle(again.client.getEventsByVenue('V1'));
+		expect(again.calls).toHaveLength(0);
+	});
+
+	it('keeps a tally counted with one collapse setting away from a client with another', async () => {
+		const cache = createMemoryCache();
+		const route: Router = () =>
+			respond(
+				200,
+				eventsBody([
+					rawEvent({ id: 'S', venue: rawVenue({ id: 'V7' }) }),
+					rawEvent({
+						id: 'U',
+						name: 'Nova Lark - Tidewater Tour | VIP',
+						venue: rawVenue({ id: 'V7' }),
+					}),
+				]),
+			);
+		const raw = testClient(route, { cache, collapseUpsells: false });
+		const folded = testClient(route, { cache });
+		expect(await settle(raw.client.countEventsByVenue(['V7']))).toEqual({ V7: 2 });
+		expect(await settle(folded.client.countEventsByVenue(['V7']))).toEqual({ V7: 1 });
+		// The number next to a venue equals the length of its list.
+		expect((await settle(folded.client.getEventsByVenue('V7'))).events).toHaveLength(1);
+		expect((await settle(raw.client.getEventsByVenue('V7'))).events).toHaveLength(2);
+
+		const samePolicy = testClient(route, { cache, collapseUpsells: true });
+		expect(await settle(samePolicy.client.countEventsByVenue(['V7']))).toEqual({ V7: 1 });
+		expect(samePolicy.calls).toHaveLength(0);
+	});
+
+	it('keeps the answers of one API root away from a client on another', async () => {
+		const cache = createMemoryCache();
+		const fetchOf = (name: string) => vi.fn(async () => respond(200, eventsBody([rawEvent({ name })])));
+		const options = { apiKey: API_KEY, cache, rateLimit: { maxPerSecond: 500, minSpacingMs: 0 } };
+		const live = fetchOf('Live');
+		const staging = fetchOf('Staging');
+		const one = createTicketmasterClient({ ...options, fetch: live });
+		const two = createTicketmasterClient({
+			...options,
+			fetch: staging,
+			baseUrl: 'https://staging.example/v2/',
+		});
+		expect((await settle(one.getEventsByVenue('V1'))).events[0]?.name).toBe('Live');
+		expect((await settle(two.getEventsByVenue('V1'))).events[0]?.name).toBe('Staging');
+		expect(staging).toHaveBeenCalledTimes(1);
+
+		// The same root, spelled with or without the trailing slash, shares the entries.
+		const third = fetchOf('Third');
+		const three = createTicketmasterClient({
+			...options,
+			fetch: third,
+			baseUrl: 'https://staging.example/v2',
+		});
+		expect((await settle(three.getEventsByVenue('V1'))).events[0]?.name).toBe('Staging');
+		expect(third).not.toHaveBeenCalled();
+	});
+});
+
+describe('TTL configuration', () => {
+	it('refuses more than 24 h for anything that holds Event Content', () => {
+		const over = 24 * HOUR + 1;
+		for (const ttl of [
+			{ eventsMs: over },
+			{ eventMs: over },
+			{ searchMs: over },
+			{ emptyArtistEventsMs: over },
+		]) {
+			expect(() => createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), ttl })).toThrow(
+				ConfigError,
+			);
+		}
+		expect(() =>
+			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), staleIfErrorMs: over }),
+		).toThrow(ConfigError);
+		expect(() =>
+			createTicketmasterClient({
+				apiKey: API_KEY,
+				fetch: vi.fn(),
+				staleIfErrorMs: 24 * HOUR,
+				ttl: {
+					eventsMs: 24 * HOUR,
+					eventMs: 24 * HOUR,
+					searchMs: 24 * HOUR,
+					emptyArtistEventsMs: 24 * HOUR,
+					// Not Event Content: no bound.
+					attractionCandidatesMs: 30 * 24 * HOUR,
+					attractionMissMs: 3 * 24 * HOUR,
+					venuesMs: 3 * 24 * HOUR,
+				},
+			}),
+		).not.toThrow();
+	});
+
+	it('reads every TTL from its `…Ms` field', async () => {
+		const { client, calls } = testClient(anything, {
+			ttl: { eventMs: 1000, venuesMs: 2000, attractionCandidatesMs: 3000, searchMs: 4000 },
+		});
+		const reads: [number, () => Promise<unknown>][] = [
+			[1000, () => client.getEvent('E1')],
+			[2000, () => client.getVenue('V1')],
+			[3000, () => client.resolveAttraction({ name: 'Nova Lark', mbid: MBID })],
+			[4000, () => client.searchVenues('arena')],
+		];
+		for (const [ttl, read] of reads) {
+			vi.setSystemTime(NOW);
+			const before = calls.length;
+			await settle(read());
+			vi.setSystemTime(NOW + ttl - 1);
+			await settle(read());
+			expect(calls.length - before, String(ttl)).toBe(1);
+			vi.setSystemTime(NOW + ttl + 1);
+			await settle(read());
+			expect(calls.length - before, String(ttl)).toBe(2);
+		}
 	});
 });

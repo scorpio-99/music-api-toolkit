@@ -3,6 +3,16 @@ import type { TicketmasterEvent } from './model';
 
 export const TICKETMASTER_PROVIDER = 'ticketmaster';
 
+export interface TicketmasterQuotaErrorOptions {
+	/** Epoch ms the instance refuses calls until. */
+	resetAt: number;
+	/** The URL of the request that reported the spent budget; stored redacted. */
+	url: string;
+	/** The gateway's error code, when the body carried one. */
+	code?: string;
+	cause?: unknown;
+}
+
 /** The day budget of the key is spent. Thrown by the 429 that reports it and by every later
  *  call, without sending, until `resetAt`: nothing succeeds before the counter resets, and
  *  each attempt would still be counted. */
@@ -10,16 +20,23 @@ export class TicketmasterQuotaError extends RateLimitError {
 	/** Epoch ms the instance refuses calls until. */
 	readonly resetAt: number;
 
-	constructor(resetAt: number, url: string, code?: string) {
-		super('ticketmaster: the day quota of this key is spent; no request is sent until it resets', {
+	constructor(message: string, options: TicketmasterQuotaErrorOptions) {
+		super(message, {
 			provider: TICKETMASTER_PROVIDER,
 			status: 429,
-			url,
-			code,
+			url: options.url,
+			code: options.code,
+			cause: options.cause,
 		});
 		this.name = 'TicketmasterQuotaError';
-		this.resetAt = resetAt;
+		this.resetAt = options.resetAt;
 	}
+}
+
+export interface TicketmasterDeepPagingErrorOptions {
+	size: number;
+	page: number;
+	cause?: unknown;
 }
 
 /** A request for a page past the deep-paging cap, refused before it is sent: the API answers
@@ -28,15 +45,22 @@ export class TicketmasterDeepPagingError extends MusicApiError {
 	readonly size: number;
 	readonly page: number;
 
-	constructor(size: number, page: number) {
-		super(
-			`ticketmaster: page ${String(page)} at size ${String(size)} is past the deep-paging cap ((page + 1) * size must be <= 1000)`,
-			{ provider: TICKETMASTER_PROVIDER },
-		);
+	constructor(message: string, options: TicketmasterDeepPagingErrorOptions) {
+		super(message, { provider: TICKETMASTER_PROVIDER, cause: options.cause });
 		this.name = 'TicketmasterDeepPagingError';
-		this.size = size;
-		this.page = page;
+		this.size = options.size;
+		this.page = options.page;
 	}
+}
+
+export interface TicketmasterIncompleteResultErrorOptions {
+	/** The events of the requests that succeeded. */
+	partial: TicketmasterEvent[];
+	/** How many of the `total` requests failed. */
+	failed: number;
+	total: number;
+	/** The last failure. */
+	cause?: unknown;
 }
 
 /** A list that needed several requests, some of which failed. `partial` may be shown; it is
@@ -47,14 +71,11 @@ export class TicketmasterIncompleteResultError extends MusicApiError {
 	readonly failed: number;
 	readonly total: number;
 
-	constructor(partial: TicketmasterEvent[], failed: number, total: number, cause: unknown) {
-		super(`ticketmaster: ${String(failed)} of ${String(total)} requests of this list failed`, {
-			provider: TICKETMASTER_PROVIDER,
-			cause,
-		});
+	constructor(message: string, options: TicketmasterIncompleteResultErrorOptions) {
+		super(message, { provider: TICKETMASTER_PROVIDER, cause: options.cause });
 		this.name = 'TicketmasterIncompleteResultError';
-		this.partial = partial;
-		this.failed = failed;
-		this.total = total;
+		this.partial = options.partial;
+		this.failed = options.failed;
+		this.total = options.total;
 	}
 }

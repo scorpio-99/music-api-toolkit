@@ -1,3 +1,4 @@
+import { TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS } from './config';
 import type { TicketmasterContext } from './context';
 import { compareEventsByStart, undatedLast } from './dates';
 import { TicketmasterIncompleteResultError } from './errors';
@@ -16,7 +17,7 @@ import type {
 } from './model';
 import { assertPageAllowed, clampPageSize, collectPages, maxPagesFor } from './paging';
 import type { PageBatch } from './paging';
-import { cacheKey, chunk, eventParams, uniqueSorted } from './params';
+import { chunk, eventParams, uniqueSorted } from './params';
 import type { EventParams, TicketmasterParams } from './params';
 import type { TicketmasterRawCollection, TicketmasterRawEvent, TicketmasterRawPage } from './raw';
 import type { StoreResult } from './store';
@@ -38,8 +39,13 @@ interface StoredEventList {
 	truncated: boolean;
 }
 
+/** When the events of a list answer arrived from the network: one clock reading for all of
+ *  them, a reading per event id (a list merged from several requests), or `undefined` for an
+ *  answer read from a stored copy. Only an event with a reading enters the event index. */
+export type EventArrival = number | ReadonlyMap<string, number> | undefined;
+
 export function createTicketmasterEventsApi(context: TicketmasterContext) {
-	const { config, transport, store, eventIndex, packageMemo } = context;
+	const { config, transport, store, keys, eventIndex, packageMemo } = context;
 
 	function paramsOf(query: TicketmasterEventQuery, size = LIST_PAGE_SIZE): EventParams {
 		return eventParams(query, {
@@ -72,23 +78,48 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 	}
 
 	function rememberPackages(events: readonly TicketmasterEvent[]): void {
+		const fetchedAt = Date.now();
 		for (const event of events) {
-			if (event.packages !== undefined && event.id !== '') packageMemo.set(event.id, event.packages);
+			if (event.packages !== undefined && event.id !== '') {
+				packageMemo.set(event.id, { packages: event.packages, fetchedAt });
+			}
 		}
 	}
 
 	function withPackages(event: TicketmasterEvent): TicketmasterEvent {
 		if (event.packages !== undefined) return event;
-		const packages = packageMemo.get(event.id);
-		return packages === undefined ? event : { ...event, packages };
+		const remembered = packageMemo.get(event.id);
+		if (
+			remembered === undefined ||
+			Date.now() - remembered.fetchedAt > TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS
+		) {
+			return event;
+		}
+		return { ...event, packages: remembered.packages };
+	}
+
+	/** Puts an event into the index unless the index holds a copy fetched LATER. */
+	function indexEvent(event: TicketmasterEvent, fetchedAt: number): void {
+		if (event.id === '') return;
+		const held = eventIndex.get(event.id);
+		if (held !== undefined && held.fetchedAt > fetchedAt) return;
+		eventIndex.set(event.id, { event, fetchedAt });
+	}
+
+	function indexEvents(events: readonly TicketmasterEvent[], arrival: EventArrival): void {
+		if (arrival === undefined) return;
+		for (const event of events) {
+			const fetchedAt = typeof arrival === 'number' ? arrival : arrival.get(event.id);
+			if (fetchedAt !== undefined) indexEvent(event, fetchedAt);
+		}
 	}
 
 	/** The steps every list answer goes through: undated filter, upsell collapse, undated
-	 *  last, package memo, and (for a network answer) the event index. */
+	 *  last, package memo, and (for what arrived from the network) the event index. */
 	function finishEvents(
 		stored: readonly TicketmasterEvent[],
 		options: TicketmasterListOptions | undefined,
-		fromNetwork: boolean,
+		arrival: EventArrival,
 	): TicketmasterEvent[] {
 		let events =
 			options?.includeUndated === false
@@ -100,9 +131,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		rememberPackages(events);
 		// Indexed AFTER the collapse, so a detail read by the standard id gets the object that
 		// carries `packages`.
-		if (fromNetwork) {
-			for (const event of events) if (event.id !== '') eventIndex.set(event.id, event);
-		}
+		indexEvents(events, arrival);
 		return events;
 	}
 
@@ -139,14 +168,19 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		const built = paramsOf(query, size);
 		const keyParams =
 			maxItems === undefined ? built.keyParams : { ...built.keyParams, maxItems: String(maxItems) };
-		const key = cacheKey('events:list', keyParams);
+		const key = keys.imageKey('events:list', keyParams);
 		function fetcher(): Promise<StoredEventList> {
 			return drain(built, maxItems, options?.priority);
 		}
 		if (built.params.keyword !== undefined) {
-			return store.memoized(key, config.ttl.search, fetcher, options?.refresh);
+			return store.memoized(key, config.ttl.searchMs, fetcher, options?.refresh);
 		}
-		return store.cached(key, config.ttl.events, fetcher, { refresh: options?.refresh });
+		// An empty list past its TTL is no answer to a failed request: "no events" would be a
+		// guess. The same holds for every empty answer below.
+		return store.cached(key, config.ttl.eventsMs, fetcher, {
+			refresh: options?.refresh,
+			isMiss: (list) => list.events.length === 0,
+		});
 	}
 
 	async function listEvents(
@@ -154,10 +188,11 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		options?: TicketmasterListOptions,
 	): Promise<TicketmasterEventList> {
 		const { value, fromNetwork } = await loadList(query, options);
-		const list: TicketmasterEventList = {
-			events: finishEvents(value.events, options, fromNetwork),
-			truncated: value.truncated,
-		};
+		const events = finishEvents(value.events, options, fromNetwork ? Date.now() : undefined);
+		// The server's date order places a date-only event by its own reading of the day; the
+		// order promised here is `compareEventsByStart`'s. Any other sort stays the server's.
+		if (query.sort === 'date,asc') events.sort(compareEventsByStart);
+		const list: TicketmasterEventList = { events, truncated: value.truncated };
 		if (value.total !== undefined) list.total = value.total;
 		return list;
 	}
@@ -171,7 +206,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		// Refused here: the API answers a page past the cap with a 400 that is still counted.
 		assertPageAllowed(built.size, number);
 		const params = number === 0 ? built.params : { ...built.params, page: String(number) };
-		const key = cacheKey('events:page', { ...built.keyParams, page: String(number) });
+		const key = keys.imageKey('events:page', { ...built.keyParams, page: String(number) });
 		async function fetcher(): Promise<TicketmasterPage<TicketmasterEvent>> {
 			const batch = await fetchEventPage(params, options?.priority);
 			return {
@@ -186,8 +221,11 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		}
 		const { value, fromNetwork } =
 			built.params.keyword !== undefined
-				? await store.memoized(key, config.ttl.search, fetcher, options?.refresh)
-				: await store.cached(key, config.ttl.events, fetcher, { refresh: options?.refresh });
+				? await store.memoized(key, config.ttl.searchMs, fetcher, options?.refresh)
+				: await store.cached(key, config.ttl.eventsMs, fetcher, {
+						refresh: options?.refresh,
+						isMiss: (page) => page.items.length === 0,
+					});
 		// A page keeps the API's order: the undated events are not moved.
 		const collapse = config.collapseUpsells;
 		const items =
@@ -195,7 +233,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 				? [...value.items]
 				: collapseUpsells(value.items, collapse === true ? undefined : collapse);
 		rememberPackages(items);
-		if (fromNetwork) for (const event of items) if (event.id !== '') eventIndex.set(event.id, event);
+		indexEvents(items, fromNetwork ? Date.now() : undefined);
 		return { items, page: value.page };
 	}
 
@@ -208,8 +246,11 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 
 		const chunks = chunk(ids, ATTRACTION_IDS_PER_REQUEST);
 		const loaded: TicketmasterEvent[] = [];
-		const seen = new Set<string>();
-		let fromNetwork = false;
+		/** Where each event id sits in `loaded`. */
+		const position = new Map<string, number>();
+		// Per event, not per call: a chunk read from the cache says nothing new about its events
+		// and must not enter the index because ANOTHER chunk came from the network.
+		const arrivals = new Map<string, number>();
 		let truncated = false;
 		let total: number | undefined = 0;
 		let failed = 0;
@@ -230,7 +271,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 					},
 					options,
 				);
-				fromNetwork ||= result.fromNetwork;
+				const arrivedAt = result.fromNetwork ? Date.now() : undefined;
 				truncated ||= result.value.truncated;
 				total =
 					total === undefined || result.value.total === undefined
@@ -238,8 +279,18 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 						: total + result.value.total;
 				for (const event of result.value.events) {
 					if (event.id !== '') {
-						if (seen.has(event.id)) continue;
-						seen.add(event.id);
+						// An event of several attractions is in several chunks. One copy is kept: the
+						// one that arrived from the network, when there is one.
+						const at = position.get(event.id);
+						if (at !== undefined) {
+							if (arrivedAt !== undefined && !arrivals.has(event.id)) {
+								loaded[at] = event;
+								arrivals.set(event.id, arrivedAt);
+							}
+							continue;
+						}
+						position.set(event.id, loaded.length);
+						if (arrivedAt !== undefined) arrivals.set(event.id, arrivedAt);
 					}
 					loaded.push(event);
 				}
@@ -253,10 +304,14 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		// than "incomplete".
 		if (failed === chunks.length) throw lastError;
 
-		const events = finishEvents(loaded, options, fromNetwork);
-		if (chunks.length > 1) events.sort(compareEventsByStart);
+		const events = finishEvents(loaded, options, arrivals).sort(compareEventsByStart);
 		// A shorter list returned silently would read as "these artists have no events".
-		if (failed > 0) throw new TicketmasterIncompleteResultError(events, failed, chunks.length, lastError);
+		if (failed > 0) {
+			throw new TicketmasterIncompleteResultError(
+				`ticketmaster: ${String(failed)} of ${String(chunks.length)} requests of this list failed`,
+				{ partial: events, failed, total: chunks.length, cause: lastError },
+			);
+		}
 		const list: TicketmasterEventList = { events, truncated };
 		if (total !== undefined) list.total = total;
 		return list;
@@ -290,15 +345,20 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		id: string,
 		options?: TicketmasterCallOptions,
 	): Promise<TicketmasterEvent | null> {
+		const refresh = options?.refresh === true;
 		const indexed = eventIndex.get(id);
-		if (indexed !== undefined && options?.refresh !== true) return withPackages(indexed);
+		// The index answers like a stored copy does: only inside the single-event TTL (an event
+		// carries its status), and never a read that asks for the network.
+		if (!refresh && indexed !== undefined && Date.now() - indexed.fetchedAt < config.ttl.eventMs) {
+			return withPackages(indexed.event);
+		}
 
-		const key = cacheKey('event', { id, locale: config.locale });
+		const key = keys.imageKey('event', { id, locale: config.locale });
 		let event: TicketmasterEvent | null;
 		try {
 			const result = await store.cached<TicketmasterEvent | null>(
 				key,
-				config.ttl.event,
+				config.ttl.eventMs,
 				async () => {
 					const data = (await transport.get(
 						`/events/${encodeURIComponent(id)}.json`,
@@ -309,16 +369,24 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 					// delisted on it, so no other failure may arrive here as `null`.
 					if (data === null || typeof data !== 'object') return null;
 					const fetched = toTicketmasterEvent(data, { images: config.images });
-					if (fetched.id !== '') eventIndex.set(fetched.id, fetched);
+					indexEvent(fetched, Date.now());
 					return fetched;
 				},
-				{ refresh: options?.refresh, isMiss: (value) => value === null },
+				{ refresh },
 			);
 			event = result.value;
 			if (event === null && result.fromNetwork) eventIndex.delete(id);
 		} catch (error) {
-			// The stored copy had its turn inside the store; the list-fed index is what is left.
-			if (indexed !== undefined) return withPackages(indexed);
+			// The stored copy had its turn inside the store; the list-fed index is what is left,
+			// under the store's own rules for answering a failure (age bound, no auth failure,
+			// no refresh).
+			if (
+				!refresh &&
+				indexed !== undefined &&
+				store.mayAnswerFailure(error, Date.now() - indexed.fetchedAt)
+			) {
+				return withPackages(indexed.event);
+			}
 			throw error;
 		}
 		return event === null ? null : withPackages(event);
@@ -331,10 +399,11 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		const ids = uniqueSorted(venueIds);
 		if (ids.length === 0) return {};
 		const base = paramsOf({ sort: 'date,asc', size: LIST_PAGE_SIZE });
-		const key = cacheKey('venue-counts', { ...base.keyParams, venueId: ids.join(',') });
+		// The tally is collapsed before it is stored, so the collapse setting is part of the key.
+		const key = keys.collapseKey('venue-counts', { ...base.keyParams, venueId: ids.join(',') });
 		const { value } = await store.cached<Record<string, number>>(
 			key,
-			config.ttl.events,
+			config.ttl.eventsMs,
 			async () => {
 				const counts: Record<string, number> = {};
 				for (const id of ids) counts[id] = 0;
@@ -362,7 +431,10 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 				}
 				return counts;
 			},
-			{ refresh: options?.refresh },
+			{
+				refresh: options?.refresh,
+				isMiss: (counts) => Object.values(counts).every((count) => count === 0),
+			},
 		);
 		return value;
 	}

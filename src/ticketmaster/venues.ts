@@ -8,7 +8,7 @@ import type {
 	TicketmasterVenueSearchOptions,
 } from './model';
 import { assertPageAllowed, clampPageSize } from './paging';
-import { cacheKey, geoParams } from './params';
+import { geoParams } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawCollection, TicketmasterRawVenue } from './raw';
 import { toTicketmasterVenue } from './transform';
@@ -41,7 +41,7 @@ export function dedupeVenues(venues: readonly TicketmasterVenue[]): Ticketmaster
 }
 
 export function createTicketmasterVenuesApi(context: TicketmasterContext) {
-	const { config, transport, store } = context;
+	const { config, transport, store, keys } = context;
 
 	// Venue queries carry no segment: the endpoint has none.
 	function pageParams(
@@ -81,8 +81,8 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 	): Promise<TicketmasterPage<TicketmasterVenue>> {
 		const { params, size, number } = pageParams({ keyword: keyword.trim() }, options);
 		const { value } = await store.memoized(
-			cacheKey('venues:search', params),
-			config.ttl.search,
+			keys.imageKey('venues:search', params),
+			config.ttl.searchMs,
 			() => fetchVenues(params, size, number, options),
 			options?.refresh,
 		);
@@ -98,10 +98,11 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 			sort: options?.sort ?? 'relevance,desc',
 		});
 		const { value } = await store.cached(
-			cacheKey('venues:near', params),
-			config.ttl.venues,
+			keys.imageKey('venues:near', params),
+			config.ttl.venuesMs,
 			() => fetchVenues(params, size, number, options),
-			{ refresh: options?.refresh },
+			// An empty page past its TTL does not answer a failed request with "no venues".
+			{ refresh: options?.refresh, isMiss: (page) => page.items.length === 0 },
 		);
 		return value;
 	}
@@ -112,8 +113,8 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		options?: TicketmasterCallOptions,
 	): Promise<TicketmasterVenue | null> {
 		const { value } = await store.cached<TicketmasterVenue | null>(
-			cacheKey('venue', { id, locale: config.locale }),
-			config.ttl.venues,
+			keys.imageKey('venue', { id, locale: config.locale }),
+			config.ttl.venuesMs,
 			async () => {
 				const data = (await transport.get(
 					`/venues/${encodeURIComponent(id)}.json`,
@@ -123,7 +124,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 				if (data === null || typeof data !== 'object') return null;
 				return toTicketmasterVenue(data, { images: config.images });
 			},
-			{ refresh: options?.refresh, isMiss: (venue) => venue === null },
+			{ refresh: options?.refresh },
 		);
 		return value;
 	}

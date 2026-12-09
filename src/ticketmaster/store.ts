@@ -1,20 +1,23 @@
-import { HttpError } from '../core/index';
+import { HttpError, neverStale } from '../core/index';
 import type { Cache } from '../core/index';
 import { createLru } from './lru';
 
 export interface StoreReadOptions<T> {
-	/** Network first; the stored copy stays until the request succeeds. */
+	/** Go to the network; the stored copy stays until the request succeeds. A failure surfaces:
+	 *  no stored copy answers it. */
 	refresh?: boolean;
 	/** The TTL for this value in place of the default: a miss deserves a shorter life. */
 	ttlFor?: (value: T) => number;
-	/** Values that say "nothing there" (`null`, an empty candidate list). A stored one never
-	 *  answers a FAILED request: the failure would turn into "gone" or "no events". */
+	/** Values that say "nothing there" (an empty candidate list). A stored one never answers a
+	 *  FAILED request: the failure would turn into "gone" or "no events". `null` needs no
+	 *  naming, the cache refuses it itself. */
 	isMiss?: (value: T) => boolean;
 }
 
 export interface StoreResult<T> {
 	value: T;
-	/** The value was fetched by this very call, not read from a stored copy. */
+	/** The value was fetched by the request this call made or joined, not read from a stored
+	 *  copy. */
 	fromNetwork: boolean;
 }
 
@@ -33,6 +36,9 @@ export interface TicketmasterStore {
 		fetcher: () => Promise<T>,
 		refresh?: boolean,
 	): Promise<StoreResult<T>>;
+	/** Whether a copy of age `ageMs` may answer the failure `error`: the bound and the auth rule
+	 *  of `cached`, for the instance's other stores of Event Content. */
+	mayAnswerFailure(error: unknown, ageMs: number): boolean;
 	/** Drops the memo. The injected cache is the caller's to clear. */
 	reset(): void;
 }
@@ -45,57 +51,100 @@ function isAuthFailure(error: unknown): boolean {
 	return error instanceof HttpError && (error.status === 401 || error.status === 403);
 }
 
+interface Outcome<T> extends StoreResult<T> {
+	/** The request of this flight failed and a stored copy answered in its place. */
+	answeredFailure?: { error: unknown };
+}
+
+interface Flight {
+	promise: Promise<Outcome<unknown>>;
+	refresh: boolean;
+}
+
 export function createTicketmasterStore(cache: Cache, staleIfErrorMs: number): TicketmasterStore {
 	const memo = createLru<{ value: unknown; expiresAt: number }>(SEARCH_MEMO_ENTRIES);
 	/** One flight per key for BOTH layers, registered before any await: joined callers get the
-	 *  outcome of the same checks below, whatever the injected cache does about de-duplication. */
-	const flights = new Map<string, Promise<StoreResult<unknown>>>();
+	 *  outcome of the same request, whatever the injected cache does about de-duplication. */
+	const flights = new Map<string, Flight>();
 
-	function share<T>(key: string, load: () => Promise<StoreResult<T>>): Promise<StoreResult<T>> {
-		const running = flights.get(key);
-		if (running !== undefined) return running as Promise<StoreResult<T>>;
-		const flight = load().finally(() => {
-			if (flights.get(key) === flight) flights.delete(key);
+	function start<T>(key: string, refresh: boolean, load: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
+		const promise = load().finally(() => {
+			if (flights.get(key)?.promise === promise) flights.delete(key);
 		});
-		flights.set(key, flight);
-		return flight;
+		flights.set(key, { promise, refresh });
+		return promise;
 	}
 
 	// A copy may answer a failure only inside the bound (Event Content may be kept for
 	// reasonable periods only) and never after an auth failure. A spent day quota IS a failure
 	// a stored copy answers: that is the main purpose.
-	function staleIfError(error: unknown, ageMs: number): boolean {
+	function mayAnswerFailure(error: unknown, ageMs: number): boolean {
 		return staleIfErrorMs > 0 && ageMs <= staleIfErrorMs && !isAuthFailure(error);
 	}
 
-	function cached<T>(
+	async function load<T>(
+		key: string,
+		ttlMs: number,
+		fetcher: () => Promise<T>,
+		refresh: boolean,
+		options: StoreReadOptions<T> | undefined,
+	): Promise<Outcome<T>> {
+		let fetched = false;
+		let failure: { error: unknown } | undefined;
+		const value = await cache.wrap<T>(
+			key,
+			ttlMs,
+			async () => {
+				try {
+					const result = await fetcher();
+					fetched = true;
+					return result;
+				} catch (error) {
+					failure = { error };
+					throw error;
+				}
+			},
+			{
+				refresh,
+				ttlFor: options?.ttlFor,
+				// The cache asks this on every read a stored copy would answer because of a
+				// failure, so the bound and the miss rule hold on each of them.
+				staleIfError: refresh
+					? neverStale
+					: (error, ageMs, copy) =>
+							mayAnswerFailure(error, ageMs) && options?.isMiss?.(copy) !== true,
+				quotaBound: true,
+			},
+		);
+		const outcome: Outcome<T> = { value, fromNetwork: fetched };
+		if (failure !== undefined) outcome.answeredFailure = failure;
+		return outcome;
+	}
+
+	async function cached<T>(
 		key: string,
 		ttlMs: number,
 		fetcher: () => Promise<T>,
 		options?: StoreReadOptions<T>,
 	): Promise<StoreResult<T>> {
-		return share(key, async () => {
-			let fetched = false;
-			let failure: { error: unknown } | undefined;
-			const value = await cache.wrap<T>(
-				key,
-				ttlMs,
-				async () => {
-					try {
-						const result = await fetcher();
-						fetched = true;
-						return result;
-					} catch (error) {
-						failure = { error };
-						throw error;
-					}
-				},
-				{ refresh: options?.refresh, ttlFor: options?.ttlFor, staleIfError, quotaBound: true },
+		const refresh = options?.refresh === true;
+		const running = flights.get(key);
+		if (running === undefined) {
+			const { value, fromNetwork } = await start(key, refresh, () =>
+				load(key, ttlMs, fetcher, refresh, options),
 			);
-			// The cache answered a failure with a stored copy. A stored miss is no evidence.
-			if (failure !== undefined && options?.isMiss?.(value) === true) throw failure.error;
-			return { value, fromNetwork: fetched };
-		});
+			return { value, fromNetwork };
+		}
+		// A plain read shares whatever is in flight, a refresh's failure included.
+		const joined = (await running.promise) as Outcome<T>;
+		if (!refresh || running.refresh || joined.fromNetwork) {
+			return { value: joined.value, fromNetwork: joined.fromNetwork };
+		}
+		// A refresh that joined a plain read shares its REQUEST, never its stored answer: the
+		// copy that stood in for a failed request is what a refresh must not get, and a copy
+		// read without a request is not the network.
+		if (joined.answeredFailure !== undefined) throw joined.answeredFailure.error;
+		return cached(key, ttlMs, fetcher, options);
 	}
 
 	function memoized<T>(
@@ -110,12 +159,14 @@ export function createTicketmasterStore(cache: Cache, staleIfErrorMs: number): T
 				return Promise.resolve({ value: entry.value as T, fromNetwork: false });
 			}
 		}
-		return share(key, async () => {
+		const running = flights.get(key);
+		if (running !== undefined) return running.promise as Promise<StoreResult<T>>;
+		return start(key, true, async () => {
 			const value = await fetcher();
 			if (ttlMs > 0) memo.set(key, { value, expiresAt: Date.now() + ttlMs });
 			return { value, fromNetwork: true };
 		});
 	}
 
-	return { cached, memoized, reset: () => memo.clear() };
+	return { cached, memoized, mayAnswerFailure, reset: () => memo.clear() };
 }
