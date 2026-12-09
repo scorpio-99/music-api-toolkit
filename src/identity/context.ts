@@ -1,0 +1,101 @@
+import { MusicApiError, type Cache, type Logger } from '../core/index';
+import type { MusicBrainzClient } from '../musicbrainz/index';
+import type { WikidataClient } from '../wikidata/index';
+import type { ArtistLinks, ArtistLinksResult } from './types';
+
+/** What every part of one bridge works with. */
+export interface IdentityContext {
+	wikidata: WikidataClient;
+	musicbrainz: MusicBrainzClient | undefined;
+	cache: Cache;
+	logger: Logger;
+	/** The editions a result carries, in preference order, without repeats. */
+	languages: readonly string[];
+	homeWikiByCountry: Readonly<Record<string, string>>;
+	/** `languages` plus every edition of the table: what one sitelinks read asks for. */
+	sitelinkLanguages: readonly string[];
+	appleStorefronts: readonly string[];
+	linksTtlMs: number;
+	nameMatchTtlMs: number;
+	configTag: string;
+	storefrontTag: string;
+}
+
+export const APPLE_ARTIST_ID_PROPERTY = 'P2850';
+export const MUSICBRAINZ_ARTIST_ID_PROPERTY = 'P434';
+
+/** A new object per call: cached values are shared between callers and must stay untouched. */
+export function emptyLinks(): ArtistLinks {
+	return {
+		wikidataQid: null,
+		mbid: null,
+		activeSince: null,
+		origin: null,
+		titles: {},
+		homeLanguage: null,
+		matchedBy: null,
+	};
+}
+
+/**
+ * Carries a result whose optional reads failed OUT of `Cache.wrap` as a throw: the only way
+ * the cache contract leaves a value unstored. The caller still gets the titles; nothing is
+ * kept that the entry's lifetime would then serve as the complete answer.
+ */
+export class PartialLinksSignal extends MusicApiError {
+	readonly links: ArtistLinks;
+	readonly reason: unknown;
+
+	constructor(links: ArtistLinks, reason: unknown) {
+		super('identity: an optional read failed', { provider: 'identity', cause: reason });
+		this.name = 'PartialLinksSignal';
+		this.links = links;
+		this.reason = reason;
+	}
+}
+
+/** For the cached reads whose stored copy must never paper over a failure by itself: the
+ *  bridge decides what an old copy may answer, per key. */
+export function neverStale(): boolean {
+	return false;
+}
+
+const URL_HOST_PATTERN = /^https?:\/\/([^/?#]+)/i;
+const HOST_BY_PROVIDER: Readonly<Record<string, string>> = {
+	musicbrainz: 'musicbrainz.org',
+	wikidata: 'www.wikidata.org',
+};
+
+/** The host a failure belongs to, so a log tells a throttled Wikidata from a hanging
+ *  MusicBrainz. */
+export function hostOfError(error: unknown): string {
+	const fields = (typeof error === 'object' && error !== null ? error : {}) as {
+		host?: unknown;
+		url?: unknown;
+		provider?: unknown;
+	};
+	if (typeof fields.host === 'string' && fields.host !== '') return fields.host;
+	if (typeof fields.url === 'string') {
+		const host = URL_HOST_PATTERN.exec(fields.url)?.[1];
+		if (host !== undefined) return host;
+	}
+	if (typeof fields.provider === 'string') return HOST_BY_PROVIDER[fields.provider] ?? fields.provider;
+	return 'an unknown host';
+}
+
+export function messageOfError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** `found` or `none`, by whether an item stands behind the links. */
+export function answeredResult(links: ArtistLinks): ArtistLinksResult {
+	return { status: links.wikidataQid === null ? 'none' : 'found', links, partial: false };
+}
+
+export function partialResult(signal: PartialLinksSignal): ArtistLinksResult {
+	return { status: 'found', links: signal.links, partial: true, error: signal.reason };
+}
+
+export function failedResult(error: unknown): ArtistLinksResult {
+	return { status: 'failed', links: emptyLinks(), partial: false, error };
+}
