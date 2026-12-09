@@ -7,7 +7,6 @@ import type {
 	TicketmasterPageInfo,
 } from './model';
 import { assertPageAllowed, clampPageSize } from './paging';
-import { cacheKey } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawAttraction, TicketmasterRawCollection, TicketmasterRawPage } from './raw';
 import { toTicketmasterAttraction } from './transform';
@@ -30,7 +29,7 @@ export function pageInfo(
 }
 
 export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
-	const { config, transport, store } = context;
+	const { config, transport, store, keys } = context;
 
 	async function searchAttractions(
 		keyword: string,
@@ -48,8 +47,8 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 
 		// Memo only: a typed search term must not churn a persistent cache.
 		const { value } = await store.memoized(
-			cacheKey('attractions:search', params),
-			config.ttl.search,
+			keys.imageKey('attractions:search', params),
+			config.ttl.searchMs,
 			async () => {
 				const data = (await transport.get('/attractions.json', params, {
 					priority: options?.priority,
@@ -71,8 +70,8 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 		options?: TicketmasterCallOptions,
 	): Promise<TicketmasterAttraction | null> {
 		const { value } = await store.cached<TicketmasterAttraction | null>(
-			cacheKey('attraction', { id, locale: config.locale }),
-			config.ttl.venues,
+			keys.imageKey('attraction', { id, locale: config.locale }),
+			config.ttl.venuesMs,
 			async () => {
 				const data = (await transport.get(
 					`/attractions/${encodeURIComponent(id)}.json`,
@@ -82,7 +81,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 				if (data === null || typeof data !== 'object') return null;
 				return toTicketmasterAttraction(data, { images: config.images });
 			},
-			{ refresh: options?.refresh, isMiss: (attraction) => attraction === null },
+			{ refresh: options?.refresh },
 		);
 		return value;
 	}

@@ -3,7 +3,7 @@
 export { createTicketmasterClient, type TicketmasterClient } from './client';
 export {
 	TICKETMASTER_MUSIC_SEGMENT_ID,
-	type TicketmasterConfig,
+	type TicketmasterClientConfig,
 	type TicketmasterRateLimitConfig,
 	type TicketmasterTtlConfig,
 } from './config';
@@ -11,6 +11,9 @@ export {
 	TicketmasterDeepPagingError,
 	TicketmasterIncompleteResultError,
 	TicketmasterQuotaError,
+	type TicketmasterDeepPagingErrorOptions,
+	type TicketmasterIncompleteResultErrorOptions,
+	type TicketmasterQuotaErrorOptions,
 } from './errors';
 export type {
 	TicketmasterArtistEvents,

@@ -26,8 +26,11 @@ export function isUpsellName(name: string, pattern: RegExp = TICKETMASTER_UPSELL
 	return matches(pattern, name);
 }
 
+// A venue the API sends without a name is known by its address line only; an add-on's place
+// ("Parking Road 1") is then told apart there.
 function isPureAddOn(event: TicketmasterEvent, pattern: RegExp): boolean {
-	return matches(pattern, event.name) || matches(pattern, event.venue?.name ?? '');
+	const place = event.venue?.name ?? event.venue?.addressLine1 ?? '';
+	return matches(pattern, event.name) || matches(pattern, place);
 }
 
 /**
@@ -71,7 +74,13 @@ function attractionNames(event: TicketmasterEvent): string[] {
 // Day and city are given by the group; what is left is the artist. The upsell's own first
 // attraction is not trusted (it is frequently the package itself), so the two must share ANY
 // attraction, or the upsell's billed name must mention the standard's first attraction.
+// Listings without any lineup on either side (a club night) have only their titles: the
+// upsell's must contain the standard's.
 function belongsTo(upsell: TicketmasterEvent, standard: TicketmasterEvent): boolean {
+	if (upsell.attractions.length === 0 && standard.attractions.length === 0) {
+		const title = standard.name.trim().toLowerCase();
+		return title !== '' && upsell.name.toLowerCase().includes(title);
+	}
 	const standardActs = new Set(attractionNames(standard));
 	if (attractionNames(upsell).some((name) => standardActs.has(name))) return true;
 	const headliner = standard.attractions[0]?.name.toLowerCase();
@@ -84,7 +93,8 @@ function belongsTo(upsell: TicketmasterEvent, standard: TicketmasterEvent): bool
  *
  * - An upsell without a standard sibling SURVIVES, flagged `isPackageListing`: usually the
  *   standard sale sold out and was delisted, and this is the only listing left of a real show.
- * - Unless it is a pure add-on (`addOnPattern`, tested on the event and the venue name): a
+ * - Unless it is a pure add-on (`addOnPattern`, tested on the event name and the venue name,
+ *   or the address line of a venue without a name): a
  *   sold-out show's lounge or parking listing would otherwise pose as a tour date. A real act
  *   whose name matches that pattern is dropped too when it stands alone;
  *   `dropOrphanAddOns: false` or an own pattern is the remedy.

@@ -284,3 +284,58 @@ describe('packageLabel', () => {
 		expect(packageLabel('Nova Lark | Golden Circle', /golden circle/i)).toBe('Golden Circle');
 	});
 });
+
+describe('listings without a lineup', () => {
+	it('fold when the upsell title contains the standard title', () => {
+		const result = collapseUpsells([
+			listing('U', 'Club Night | VIP', { acts: [] }),
+			listing('S', 'Club Night', { acts: [] }),
+		]);
+		expect(result.map((entry) => entry.id)).toEqual(['S']);
+		expect(result[0]?.packages).toEqual([expect.objectContaining({ id: 'U', label: 'VIP' })]);
+	});
+
+	it('do not fold onto another lineup-less event of the same city and day', () => {
+		const result = collapseUpsells([
+			listing('U', 'Club Night | VIP', { acts: [] }),
+			listing('S', 'Harbor Jazz Brunch', { acts: [] }),
+		]);
+		expect(result.map((entry) => entry.id)).toEqual(['U', 'S']);
+		expect(result[0]?.isPackageListing).toBe(true);
+		expect(result[1]?.packages).toBeUndefined();
+	});
+
+	it('do not fold a lineup-less upsell onto an act by title containment alone', () => {
+		const result = collapseUpsells([
+			listing('U', 'Club Night | VIP', { acts: [] }),
+			listing('S', 'Club', { acts: ['Other Act'] }),
+		]);
+		expect(result.map((entry) => entry.id)).toEqual(['U', 'S']);
+	});
+});
+
+describe('an orphan add-on at a venue without a name', () => {
+	function nameless(id: string, name: string, line1: string): TicketmasterEvent {
+		return event({
+			id,
+			name,
+			dates: { start: { localDate: '2027-03-05', dateTime: '2027-03-05T19:00:00Z' } },
+			venue: { id: 'V9', city: { name: 'Harborview' }, address: { line1 } },
+		});
+	}
+
+	it('is told by the address line and dropped', () => {
+		expect(collapseUpsells([nameless('U', 'Nova Lark | Premium', 'Parking Road 1')])).toEqual([]);
+	});
+
+	it('survives as a package listing at an ordinary address, or with dropOrphanAddOns: false', () => {
+		const kept = collapseUpsells([nameless('U', 'Nova Lark | Premium', '1 Quay Street')]);
+		expect(kept.map((entry) => entry.id)).toEqual(['U']);
+		expect(kept[0]?.isPackageListing).toBe(true);
+		expect(
+			collapseUpsells([nameless('U', 'Nova Lark | Premium', 'Parking Road 1')], {
+				dropOrphanAddOns: false,
+			}),
+		).toHaveLength(1);
+	});
+});

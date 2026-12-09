@@ -20,7 +20,10 @@ export function maxPagesFor(size: number): number {
 /** Throws `TicketmasterDeepPagingError` for a page the API would answer with a 400. */
 export function assertPageAllowed(size: number, page: number): void {
 	if (!Number.isInteger(page) || page < 0 || (page + 1) * size > DEEP_PAGING_ITEMS) {
-		throw new TicketmasterDeepPagingError(size, page);
+		throw new TicketmasterDeepPagingError(
+			`ticketmaster: page ${String(page)} at size ${String(size)} is past the deep-paging cap ((page + 1) * size must be <= 1000)`,
+			{ size, page },
+		);
 	}
 }
 

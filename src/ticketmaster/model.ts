@@ -1,14 +1,15 @@
 // The neutral model and the option types of the client. Everything here is plain data:
 // JSON-serialisable, no class instances, no provider resource shapes.
 
-export type TicketmasterRequestPriority = 'foreground' | 'background';
+export type TicketmasterRequestPriority = 'high' | 'normal' | 'low';
 
 export interface TicketmasterCallOptions {
-	/** Network first; the stored copy is replaced only on success and may answer when the
-	 *  request fails. Default false. */
+	/** Go to the network. The stored copy is replaced only on success; a failure SURFACES and is
+	 *  never answered from a stored copy (a read without `refresh` may be). Default false. */
 	refresh?: boolean;
-	/** Queue lane. Default 'foreground'. Use 'background' for work nobody is waiting on: it is
-	 *  served only when no foreground request is queued. */
+	/** Queue lane. Default 'normal'. A waiting request is served before every waiting request
+	 *  of a lower lane: 'high' for what a person is looking at, 'low' for work nobody is waiting
+	 *  on. */
 	priority?: TicketmasterRequestPriority;
 }
 
@@ -62,8 +63,10 @@ export interface TicketmasterEventQuery {
 	page?: number;
 	/** Overrides the client's segment pin for this call; `null` removes it. */
 	segmentId?: string | null;
-	/** Documented parameters this type does not model (`classificationName`, `dmaId`, …).
-	 *  Merged last; part of the cache key. */
+	/** Documented parameters this type does not model (`classificationName`, `dmaId`, …); part
+	 *  of the cache key. A name the client sets itself (`apikey`, `size`, `page`, `locale`,
+	 *  `segmentId`, `sort`, `keyword`, the id, geo, country and date filters) is refused with a
+	 *  `TypeError`: through here it would bypass the deep-paging cap or replace the key. */
 	extra?: Readonly<Record<string, string>>;
 }
 
@@ -323,6 +326,8 @@ export interface TicketmasterArtistEvents {
 	match: TicketmasterAttractionMatch | null;
 	source: 'known-id' | 'attraction' | 'keyword' | 'none';
 	events: TicketmasterEvent[];
+	/** As on `TicketmasterEventList`. For source 'keyword': the search had more hits than the
+	 *  one page that was read. */
 	truncated: boolean;
 }
 

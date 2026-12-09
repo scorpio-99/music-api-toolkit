@@ -2,8 +2,8 @@ import { resolveCache, resolveFetch } from '../core/index';
 import { createTicketmasterArtistApi } from './artist-match';
 import { createTicketmasterAttractionsApi } from './attractions';
 import { resolveTicketmasterConfig } from './config';
-import type { TicketmasterConfig } from './config';
-import type { TicketmasterContext } from './context';
+import type { TicketmasterClientConfig } from './config';
+import type { IndexedEvent, RememberedPackages, TicketmasterContext } from './context';
 import { createTicketmasterEventsApi } from './events';
 import { createTicketmasterLimiter } from './limiter';
 import { createLru } from './lru';
@@ -18,7 +18,6 @@ import type {
 	TicketmasterCallOptions,
 	TicketmasterEvent,
 	TicketmasterEventList,
-	TicketmasterEventPackage,
 	TicketmasterEventQuery,
 	TicketmasterGeoCircle,
 	TicketmasterListOptions,
@@ -29,6 +28,7 @@ import type {
 	TicketmasterVenueEventsOptions,
 	TicketmasterVenueSearchOptions,
 } from './model';
+import { createTicketmasterKeys } from './params';
 import { createTicketmasterStore } from './store';
 import { createTicketmasterTransport } from './transport';
 import { createTicketmasterVenuesApi } from './venues';
@@ -63,7 +63,9 @@ export interface TicketmasterClient {
 		venueId: string,
 		options?: TicketmasterVenueEventsOptions,
 	): Promise<TicketmasterEventList>;
-	/** `null` means GONE (404 / 410) and nothing else; every other failure throws. */
+	/** `null` means GONE (404 / 410) and nothing else; every other failure throws. An event a
+	 *  list of this instance delivered within the single-event TTL is answered without a
+	 *  request. */
 	getEvent(id: string, options?: TicketmasterCallOptions): Promise<TicketmasterEvent | null>;
 	/** Upcoming-event tallies per venue, counted from `/events` with the upsell collapse: the
 	 *  number `getEventsByVenue` would return, not the venue's `upcomingEventsTotal`. */
@@ -99,7 +101,9 @@ export interface TicketmasterClient {
 		options?: TicketmasterCallOptions,
 	): Promise<TicketmasterAttractionMatch | null>;
 	/** `resolveAttraction`, then `getEventsByAttraction`; without a match the guarded keyword
-	 *  fallback. */
+	 *  fallback (ONE page: `truncated` says when the search had more). Rejects when
+	 *  `getArtistGenres` rejects during the resolve. `refresh` re-reads the events, not the
+	 *  attraction candidates: call `resolveAttraction` with it for those. */
 	getEventsForArtist(
 		artist: TicketmasterArtistRef,
 		options?: TicketmasterArtistEventsOptions,
@@ -122,7 +126,7 @@ export interface TicketmasterClient {
  * session memory; share ONE instance per key within a process, or the instances together
  * overrun the key's per-second budget.
  */
-export function createTicketmasterClient(config: TicketmasterConfig): TicketmasterClient {
+export function createTicketmasterClient(config: TicketmasterClientConfig): TicketmasterClient {
 	const resolved = resolveTicketmasterConfig(config);
 	const fetch = resolveFetch(config.fetch);
 	const limiter = createTicketmasterLimiter(resolved.rateLimit);
@@ -130,8 +134,9 @@ export function createTicketmasterClient(config: TicketmasterConfig): Ticketmast
 		config: resolved,
 		transport: createTicketmasterTransport(resolved, fetch, limiter),
 		store: createTicketmasterStore(resolveCache(config.cache), resolved.staleIfErrorMs),
-		eventIndex: createLru<TicketmasterEvent>(SESSION_EVENTS),
-		packageMemo: createLru<TicketmasterEventPackage[]>(SESSION_EVENTS),
+		keys: createTicketmasterKeys(resolved),
+		eventIndex: createLru<IndexedEvent>(SESSION_EVENTS),
+		packageMemo: createLru<RememberedPackages>(SESSION_EVENTS),
 	};
 	const events = createTicketmasterEventsApi(context);
 	const attractions = createTicketmasterAttractionsApi(context);

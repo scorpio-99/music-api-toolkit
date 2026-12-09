@@ -42,7 +42,8 @@ export interface TicketmasterTransport {
  * or the 429 handling would overrun the key for every other call of the instance.
  *
  * The API key exists in the URL handed to `fetch` and nowhere else: errors, log lines and
- * callback payloads carry the path only.
+ * callback payloads carry the path only, and what a `fetch` implementation rejects with never
+ * travels on (core's `NetworkError` keeps a redacted summary of it as `cause`, not the object).
  */
 export function createTicketmasterTransport(
 	config: ResolvedTicketmasterConfig,
@@ -50,25 +51,7 @@ export function createTicketmasterTransport(
 	limiter: TicketmasterLimiter,
 ): TicketmasterTransport {
 	const { apiKey, logger, rateLimit } = config;
-	const encodedKey = encodeURIComponent(apiKey);
 	let lastQuota: TicketmasterQuotaSnapshot | null = null;
-
-	function scrub(value: string): string {
-		return value.split(apiKey).join('[key]').split(encodedKey).join('[key]');
-	}
-
-	// A fetch implementation may put the full URL into its rejection. The message core writes
-	// is already redacted; the `cause` is not.
-	function scrubbed(error: unknown): unknown {
-		if (!(error instanceof NetworkError)) return error;
-		const cause: unknown = error.cause;
-		const detail = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
-		if (!detail.includes(apiKey) && !detail.includes(encodedKey)) return error;
-		return new NetworkError(error.message, {
-			provider: TICKETMASTER_PROVIDER,
-			cause: new Error(scrub(detail)),
-		});
-	}
 
 	// A callback of the caller must never fail a request.
 	function notify<T>(name: string, callback: ((value: T) => void) | undefined, value: T): void {
@@ -82,11 +65,28 @@ export function createTicketmasterTransport(
 		}
 	}
 
-	function readQuota(response: JsonResponse): void {
+	function readQuota(response: JsonResponse): TicketmasterQuotaSnapshot | null {
 		const reading = parseTicketmasterRateLimitHeaders(response.headers, Date.now());
-		if (reading === null) return;
+		if (reading === null) return null;
 		lastQuota = reading;
 		notify('onQuota', config.onQuota, reading);
+		return reading;
+	}
+
+	/** Which budget a 429 reports. The body decides; where it names none, headers that say
+	 *  "nothing left until <a plausible reset>" are a spent day budget all the same: re-sending
+	 *  that request only spends more of what is not there. */
+	function throttleOf(response: JsonResponse, reading: TicketmasterQuotaSnapshot | null) {
+		const throttle = classifyThrottle(response.data);
+		if (
+			throttle.kind === 'unknown' &&
+			reading !== null &&
+			reading.available <= 0 &&
+			limiter.isPlausibleReset(reading.resetAt)
+		) {
+			return { kind: 'quota' as const, errorCode: throttle.errorCode };
+		}
+		return throttle;
 	}
 
 	/** One request through the limiter, re-sent after a per-second 429. */
@@ -97,21 +97,16 @@ export function createTicketmasterTransport(
 	): Promise<JsonResponse> {
 		for (let attempt = 0; ; attempt++) {
 			await limiter.acquire(priority);
-			let response: JsonResponse;
-			try {
-				response = await requestJson(fetch, {
-					provider: TICKETMASTER_PROVIDER,
-					url,
-					timeoutMs: config.timeoutMs,
-				});
-			} catch (error) {
-				throw scrubbed(error);
-			}
-			readQuota(response);
+			const response = await requestJson(fetch, {
+				provider: TICKETMASTER_PROVIDER,
+				url,
+				timeoutMs: config.timeoutMs,
+			});
+			const reading = readQuota(response);
 			logger.debug(`ticketmaster: GET ${path} answered ${String(response.status)}`);
 			if (response.status !== 429) return response;
 
-			const { kind, errorCode } = classifyThrottle(response.data);
+			const { kind, errorCode } = throttleOf(response, reading);
 			const event: TicketmasterRateLimitEvent = { kind, errorCode, path, willRetry: false };
 			if (kind === 'quota') {
 				const header = response.headers.get('Rate-Limit-Reset');
@@ -153,7 +148,7 @@ export function createTicketmasterTransport(
 		options?: TicketmasterRequestOptions,
 	): Promise<unknown> {
 		const url = `${config.baseUrl}${path}?${queryString({ apikey: apiKey, ...params })}`;
-		const priority = options?.priority ?? 'foreground';
+		const priority = options?.priority ?? 'normal';
 		return retry(
 			async () => {
 				const response = await send(path, url, priority);

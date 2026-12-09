@@ -54,16 +54,29 @@ describe('the Ticketmaster limiter', () => {
 		}
 	});
 
-	it('serves foreground waiters before earlier-queued background ones, in order within a lane', async () => {
+	it('serves waiters by lane (high, normal, low), in arrival order within a lane', async () => {
 		const limiter = limiterWith();
 		const order: string[] = [];
 		void limiter.acquire().then(() => order.push('first'));
-		void limiter.acquire('background').then(() => order.push('background-1'));
-		void limiter.acquire('background').then(() => order.push('background-2'));
-		void limiter.acquire('foreground').then(() => order.push('foreground-1'));
-		void limiter.acquire().then(() => order.push('foreground-2'));
+		void limiter.acquire('low').then(() => order.push('low-1'));
+		void limiter.acquire('low').then(() => order.push('low-2'));
+		void limiter.acquire('normal').then(() => order.push('normal-1'));
+		void limiter.acquire('high').then(() => order.push('high-1'));
+		void limiter.acquire().then(() => order.push('normal-2'));
+		void limiter.acquire('high').then(() => order.push('high-2'));
 		await vi.advanceTimersByTimeAsync(10_000);
-		expect(order).toEqual(['first', 'foreground-1', 'foreground-2', 'background-1', 'background-2']);
+		expect(order).toEqual(['first', 'high-1', 'high-2', 'normal-1', 'normal-2', 'low-1', 'low-2']);
+	});
+
+	it('tells a plausible day-counter reset from one that is not', () => {
+		const limiter = limiterWith();
+		expect(limiter.isPlausibleReset(NOW + HOUR)).toBe(true);
+		expect(limiter.isPlausibleReset(NOW + 25 * HOUR)).toBe(true);
+		expect(limiter.isPlausibleReset(NOW + 25 * HOUR + 1)).toBe(false);
+		expect(limiter.isPlausibleReset(NOW)).toBe(false);
+		expect(limiter.isPlausibleReset(0)).toBe(false);
+		expect(limiter.isPlausibleReset(Number.NaN)).toBe(false);
+		expect(limiter.isPlausibleReset(undefined)).toBe(false);
 	});
 
 	it('refuses every call after a quota notice until the reset, and allows them after it', async () => {
@@ -73,7 +86,7 @@ describe('the Ticketmaster limiter', () => {
 		expect(error.resetAt).toBe(NOW + 2 * HOUR);
 		expect(limiter.quotaBlockedUntil()).toBe(NOW + 2 * HOUR);
 		await expect(limiter.acquire()).rejects.toBe(error);
-		await expect(limiter.acquire('background')).rejects.toBe(error);
+		await expect(limiter.acquire('low')).rejects.toBe(error);
 
 		await vi.advanceTimersByTimeAsync(2 * HOUR + 1);
 		expect(limiter.quotaBlockedUntil()).toBe(0);
@@ -83,7 +96,7 @@ describe('the Ticketmaster limiter', () => {
 	it('rejects the calls already queued when the quota runs out', async () => {
 		const limiter = limiterWith();
 		await limiter.acquire();
-		const queued = [limiter.acquire(), limiter.acquire('background')];
+		const queued = [limiter.acquire(), limiter.acquire('low')];
 		const outcomes = Promise.allSettled(queued);
 		const error = limiter.blockForQuota(NOW + HOUR, URL_OF_REQUEST);
 		for (const outcome of await outcomes) {

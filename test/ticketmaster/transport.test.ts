@@ -70,6 +70,25 @@ describe('configuration', () => {
 			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), staleIfErrorMs: Number.NaN }),
 		).toThrow(ConfigError);
 	});
+
+	it('throws RangeError, not ConfigError, for a bad argument of a call', async () => {
+		const { client, calls } = testClient(() => respond(200, eventsBody([])));
+		const center = { latitude: Number.NaN, longitude: 13.4, radius: 30 };
+		const reads: (() => Promise<unknown>)[] = [
+			() => client.getEventsNear(center),
+			() => client.getVenuesNear(center),
+		];
+		for (const read of reads) {
+			const error = await settle(
+				Promise.resolve()
+					.then(read)
+					.catch((caught: unknown) => caught),
+			);
+			expect(error).toBeInstanceOf(RangeError);
+			expect(error).not.toBeInstanceOf(ConfigError);
+		}
+		expect(calls).toHaveLength(0);
+	});
 });
 
 describe('request hygiene', () => {
@@ -317,6 +336,69 @@ describe('429 handling', () => {
 		expect(client.quotaBlockedUntil()).toBe(0);
 	});
 
+	it('reads a 429 without a fault body as a spent quota when the headers say nothing is left', async () => {
+		const reset = NOW + 2 * HOUR;
+		const events: TicketmasterRateLimitEvent[] = [];
+		const { client, calls } = testClient(
+			() =>
+				respond(429, undefined, {
+					'Rate-Limit': '5000',
+					'Rate-Limit-Available': '0',
+					'Rate-Limit-Reset': String(reset),
+				}),
+			{ onRateLimit: (event) => events.push(event) },
+		);
+		const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as TicketmasterQuotaError;
+		expect(error).toBeInstanceOf(TicketmasterQuotaError);
+		expect(error.resetAt).toBe(reset);
+		expect(calls).toHaveLength(1);
+		expect(client.quotaBlockedUntil()).toBe(reset);
+		expect(events).toEqual([
+			{ kind: 'quota', errorCode: null, path: '/events.json', willRetry: false, resetAt: reset },
+		]);
+		expect(await failure(client.getVenue('V1'))).toBe(error);
+		expect(calls).toHaveLength(1);
+	});
+
+	it('keeps re-sending an unclassified 429 when budget is left or the reset is not believable', async () => {
+		const headerSets: Record<string, string>[] = [
+			{
+				'Rate-Limit': '5000',
+				'Rate-Limit-Available': '12',
+				'Rate-Limit-Reset': String(NOW + 2 * HOUR),
+			},
+			{ 'Rate-Limit': '5000', 'Rate-Limit-Available': '0', 'Rate-Limit-Reset': String(NOW - HOUR) },
+			{
+				'Rate-Limit': '5000',
+				'Rate-Limit-Available': '0',
+				'Rate-Limit-Reset': String(NOW + 48 * HOUR),
+			},
+			{ 'Rate-Limit': '5000', 'Rate-Limit-Available': '0' },
+		];
+		for (const headers of headerSets) {
+			const { client, calls } = testClient(() => respond(429, undefined, headers));
+			const error = await failure(client.searchEvents({ countryCode: 'DE' }));
+			expect(error).toBeInstanceOf(RateLimitError);
+			expect(error).not.toBeInstanceOf(TicketmasterQuotaError);
+			expect(calls).toHaveLength(4);
+			expect(client.quotaBlockedUntil()).toBe(0);
+		}
+	});
+
+	it('leaves a per-second 429 a per-second 429, whatever the headers say', async () => {
+		const { client, calls } = testClient((_request, index) =>
+			index === 0
+				? throttled('SpikeArrestViolation', {
+						'Rate-Limit': '5000',
+						'Rate-Limit-Available': '0',
+						'Rate-Limit-Reset': String(NOW + 2 * HOUR),
+					})
+				: respond(200, eventsBody([rawEvent()])),
+		);
+		expect((await settle(client.searchEvents({ countryCode: 'DE' }))).items).toHaveLength(1);
+		expect(calls).toHaveLength(2);
+	});
+
 	it('blocks for the fallback when the quota 429 names no usable reset', async () => {
 		const { client } = testClient(() =>
 			throttled('QuotaViolation', { 'Rate-Limit-Reset': String(NOW + 48 * HOUR) }),
@@ -495,7 +577,7 @@ describe('pacing in the client', () => {
 		expect(Date.now()).toBe(before);
 	});
 
-	it('serves a foreground request before queued background ones', async () => {
+	it('serves a waiting request before waiting ones of a lower lane', async () => {
 		const order: string[] = [];
 		const fetch = vi.fn(async (url: string) => {
 			order.push(new URL(url).searchParams.get('countryCode') ?? '');
@@ -504,11 +586,12 @@ describe('pacing in the client', () => {
 		const client = createTicketmasterClient({ apiKey: API_KEY, fetch });
 		const all = Promise.all([
 			client.searchEvents({ countryCode: 'DE' }),
-			client.searchEvents({ countryCode: 'B1' }, { priority: 'background' }),
-			client.searchEvents({ countryCode: 'B2' }, { priority: 'background' }),
+			client.searchEvents({ countryCode: 'B1' }, { priority: 'low' }),
+			client.searchEvents({ countryCode: 'B2' }, { priority: 'low' }),
 			client.searchEvents({ countryCode: 'FR' }),
+			client.searchEvents({ countryCode: 'HI' }, { priority: 'high' }),
 		]);
 		await settle(all);
-		expect(order).toEqual(['DE', 'FR', 'B1', 'B2']);
+		expect(order).toEqual(['DE', 'HI', 'FR', 'B1', 'B2']);
 	});
 });

@@ -4,7 +4,7 @@ import type { Cache, FetchLike, FetchResponseLike } from '../../src/core/index';
 import { createTicketmasterClient } from '../../src/ticketmaster/index';
 import type {
 	TicketmasterClient,
-	TicketmasterConfig,
+	TicketmasterClientConfig,
 	TicketmasterEvent,
 	TicketmasterRawAttraction,
 	TicketmasterRawEvent,
@@ -155,7 +155,7 @@ export interface TestClient extends FakeFetch {
 
 /** A client on a fake fetch. The limiter is opened wide so a test's clock only moves where
  *  the test is about time; pass `rateLimit` to test pacing. */
-export function testClient(router: Router, config: Partial<TicketmasterConfig> = {}): TestClient {
+export function testClient(router: Router, config: Partial<TicketmasterClientConfig> = {}): TestClient {
 	const fake = fakeFetch(router);
 	const client = createTicketmasterClient({
 		apiKey: API_KEY,
