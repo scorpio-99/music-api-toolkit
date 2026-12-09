@@ -66,7 +66,8 @@ export interface TicketmasterClient {
 		venueId: string,
 		options?: TicketmasterVenueEventsOptions,
 	): Promise<TicketmasterEventList>;
-	/** `null` means GONE (404 / 410) and nothing else; every other failure throws. An event a
+	/** `null` means GONE (404 / 410) and nothing else; every other failure throws, an ok answer
+	 *  whose body is not a JSON object included (`ParseError`). An event a
 	 *  list of this instance delivered within the single-event TTL is answered without a
 	 *  request. */
 	getEvent(id: string, options?: TicketmasterReadOptions): Promise<TicketmasterEvent | null>;
@@ -85,6 +86,7 @@ export interface TicketmasterClient {
 		keyword: string,
 		options?: TicketmasterAttractionSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterAttraction>>;
+	/** `null` means GONE (404 / 410) and nothing else; a malformed body is a `ParseError`. */
 	getAttraction(id: string, options?: TicketmasterReadOptions): Promise<TicketmasterAttraction | null>;
 
 	// ---- venues ---------------------------------------------------------------------------
@@ -96,6 +98,7 @@ export interface TicketmasterClient {
 		center: TicketmasterGeoCircle,
 		options?: TicketmasterVenueSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterVenue>>;
+	/** `null` means GONE (404 / 410) and nothing else; a malformed body is a `ParseError`. */
 	getVenue(id: string, options?: TicketmasterReadOptions): Promise<TicketmasterVenue | null>;
 
 	// ---- artist matching ------------------------------------------------------------------

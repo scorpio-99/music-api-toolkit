@@ -18,6 +18,7 @@ export interface MemoryCacheOptions {
 	maxStaleMs?: number;
 }
 
+const OPTION_FIELDS: readonly string[] = ['maxEntries', 'maxStaleMs'];
 const DEFAULT_MAX_ENTRIES = 500;
 const DEFAULT_MAX_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 /** How long a copy that answered a failure is served without asking again. Long enough that
@@ -75,6 +76,20 @@ function permits<T>(
 
 /** The default `Cache`: one process, no persistence. Each call returns an independent cache. */
 export function createMemoryCache(options?: MemoryCacheOptions): Cache {
+	if (options !== undefined) {
+		if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+			throw new ConfigError('the memory cache options must be an object.');
+		}
+		// An option under a name the cache does not read would leave its default in force
+		// without a word.
+		for (const field of Object.keys(options)) {
+			if (!OPTION_FIELDS.includes(field)) {
+				throw new ConfigError(
+					`unknown option \`${field}\`; the options are ${OPTION_FIELDS.join(', ')}.`,
+				);
+			}
+		}
+	}
 	const maxEntries = options?.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const maxStaleMs = options?.maxStaleMs ?? DEFAULT_MAX_STALE_MS;
 	if (!Number.isInteger(maxEntries) || maxEntries < 0) {

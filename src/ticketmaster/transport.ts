@@ -1,6 +1,7 @@
 import {
 	HttpError,
 	NetworkError,
+	ParseError,
 	TimeoutError,
 	backoffDelay,
 	redactText,
@@ -32,9 +33,16 @@ export interface TicketmasterRequestOptions {
 }
 
 export interface TicketmasterTransport {
-	/** The parsed body of `GET <baseUrl><path>?<params>`. Every failure throws; none becomes
-	 *  an empty result (that would be cached and read as "nothing there"). */
-	get(path: string, params: TicketmasterParams, options?: TicketmasterRequestOptions): Promise<unknown>;
+	/** The parsed body of `GET <baseUrl><path>?<params>`: a JSON object, or `null` for a gone
+	 *  resource with `goneIsNull`. Every failure throws; none becomes an empty result (that
+	 *  would be cached and read as "nothing there"). An ok answer whose body is not a JSON
+	 *  object (`null`, a string, a number, an array) is a `ParseError`: it says nothing about
+	 *  the resource. */
+	get(
+		path: string,
+		params: TicketmasterParams,
+		options?: TicketmasterRequestOptions,
+	): Promise<Record<string, unknown> | null>;
 	/** The last reading of the rate-limit headers, or `null`. */
 	quota: () => TicketmasterQuotaSnapshot | null;
 }
@@ -163,13 +171,26 @@ export function createTicketmasterTransport(
 		path: string,
 		params: TicketmasterParams,
 		options?: TicketmasterRequestOptions,
-	): Promise<unknown> {
+	): Promise<Record<string, unknown> | null> {
 		const url = `${config.baseUrl}${path}?${queryString({ apikey: apiKey, ...params })}`;
 		const priority = options?.priority ?? 'normal';
 		return retry(
 			async () => {
 				const response = await send(path, url, priority);
-				if (response.ok) return response.data;
+				if (response.ok) {
+					const data = response.data;
+					if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+						throw new ParseError(
+							`ticketmaster: GET ${path} answered a body that is not a JSON object`,
+							{
+								provider: TICKETMASTER_PROVIDER,
+								url,
+								secrets,
+							},
+						);
+					}
+					return data as Record<string, unknown>;
+				}
 				if (options?.goneIsNull === true && (response.status === 404 || response.status === 410))
 					return null;
 				const { errorCode } = classify(response.data, url);

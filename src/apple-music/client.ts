@@ -96,7 +96,52 @@ function positive(name: string, value: number): number {
 	return value;
 }
 
-function resolveRetry(retry: Partial<AppleMusicRetryPolicy> | undefined): AppleMusicRetryPolicy {
+const CONFIG_FIELDS: readonly string[] = [
+	'token',
+	'getToken',
+	'onUnauthorized',
+	'storefront',
+	'language',
+	'fetch',
+	'cache',
+	'logger',
+	'ttl',
+	'concurrency',
+	'timeoutMs',
+	'tokenTimeoutMs',
+	'retry',
+	'tokenRefreshMarginMs',
+	'baseUrl',
+];
+
+/** An option under a name the client does not read is a mistake the caller cannot see: the
+ *  default would apply without a word. */
+function assertKnownFields(where: string, value: object, known: readonly string[]): void {
+	for (const field of Object.keys(value)) {
+		if (!known.includes(field)) {
+			throw configError(
+				`apple-music: unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`,
+			);
+		}
+	}
+}
+
+/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
+function optionalObject<T extends object>(
+	name: string,
+	value: T | undefined,
+	known: readonly string[],
+): T | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		throw configError(`apple-music: \`${name}\` must be an object.`);
+	}
+	assertKnownFields(`${name}.`, value, known);
+	return value;
+}
+
+function resolveRetry(given: Partial<AppleMusicRetryPolicy> | undefined): AppleMusicRetryPolicy {
+	const retry = optionalObject('retry', given, Object.keys(APPLE_MUSIC_DEFAULT_RETRY));
 	const policy = { ...APPLE_MUSIC_DEFAULT_RETRY, ...retry };
 	positiveInteger('retry.attempts', policy.attempts);
 	nonNegative('retry.baseDelayMs', policy.baseDelayMs);
@@ -108,15 +153,10 @@ function resolveRetry(retry: Partial<AppleMusicRetryPolicy> | undefined): AppleM
 	return policy;
 }
 
-function resolveTtl(ttl: Partial<AppleMusicTtlConfig> | undefined): AppleMusicTtlConfig {
+function resolveTtl(given: Partial<AppleMusicTtlConfig> | undefined): AppleMusicTtlConfig {
+	const ttl = optionalObject('ttl', given, Object.keys(APPLE_MUSIC_DEFAULT_TTL));
 	const resolved = { ...APPLE_MUSIC_DEFAULT_TTL, ...ttl };
-	for (const [name, value] of Object.entries(resolved)) {
-		// A misspelt field would otherwise leave its default in force without a word.
-		if (!Object.prototype.hasOwnProperty.call(APPLE_MUSIC_DEFAULT_TTL, name)) {
-			throw configError(`apple-music: unknown \`ttl\` field ${JSON.stringify(name)}.`);
-		}
-		nonNegative(`ttl.${name}`, value);
-	}
+	for (const [name, value] of Object.entries(resolved)) nonNegative(`ttl.${name}`, value);
 	return resolved;
 }
 
@@ -133,6 +173,7 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 	if (typeof config !== 'object' || config === null) {
 		throw configError('apple-music: a configuration object is required.');
 	}
+	assertKnownFields('', config, CONFIG_FIELDS);
 	const hasToken = config.token !== undefined;
 	const hasSupplier = config.getToken !== undefined;
 	if (hasToken === hasSupplier) {

@@ -9,16 +9,17 @@ export type WikimediaRequestPriority = 'high' | 'normal' | 'low';
 
 export interface WikimediaLimits {
 	/** Requests at once on the Action API (`/w/api.php`), counted across EVERY host,
-	 *  wikidata.org included. Default 1: the published ceiling for a client without an
-	 *  agreement, read strictly (one lane for all hosts, not one per host). A positive
+	 *  wikidata.org included. Default 1: the published concurrency limit for unauthenticated
+	 *  requests, read strictly (one lane for all hosts, not one per host). A positive
 	 *  integer. */
 	actionConcurrency?: number;
-	/** Requests at once on everything else (REST endpoints). Default 3, the published ceiling
-	 *  for a client without an agreement. A positive integer. */
+	/** Requests at once on everything else (REST endpoints). Default 3, the published
+	 *  concurrency limit for unauthenticated requests. A positive integer. */
 	restConcurrency?: number;
 	/** Requests at once on the metrics endpoints (`wikimedia.org/api/rest_v1/metrics/…`,
-	 *  pageviews included). Default 1: per the Analytics API documentation a client waits for
-	 *  each answer before it sends the next request. A positive integer. */
+	 *  pageviews included). Default 1: this library sends these requests one after the other,
+	 *  each answer awaited before the next request, which is stricter than the published REST
+	 *  limit of 3. A positive integer. */
 	metricsConcurrency?: number;
 	/** Minimum start-to-start spacing inside ONE lane. Default 250 ms; a non-negative number,
 	 *  `0` switches the spacing off. It smooths a lane's burst; it does not bound the client,
@@ -26,22 +27,24 @@ export interface WikimediaLimits {
 	 *  a few milliseconds longer (the rate limiter's margin against coarse clocks). */
 	minIntervalMs?: number;
 	/** Requests started in ANY span of one second, wherever it begins, counted across ALL
-	 *  lanes. Default 4: the published ceiling for a client without an agreement is "below 5
-	 *  requests a second" for the client as a whole, not per API. A positive integer; there is
-	 *  no switch to turn it off. Counted when a request's turn is handed out, on the device's
-	 *  clock: what the server counts also depends on the network in between. */
+	 *  lanes. Default 4: the published limit for unauthenticated requests is below 5 requests
+	 *  a second, read here as a limit on the client as a whole, not per API. A positive
+	 *  integer; there is no switch to turn it off. Counted when a request's turn is handed
+	 *  out, on the device's clock: what the server counts also depends on the network in
+	 *  between. */
 	requestsPerSecond?: number;
 	/** Requests started in any span of one minute, counted across all lanes. Default 180,
-	 *  under the published 200 a minute. A positive integer. */
+	 *  under the published 200 a minute for unauthenticated requests that carry a compliant
+	 *  User-Agent. A positive integer. */
 	requestsPerMinute?: number;
 }
 
 export interface WikimediaClientConfig {
 	/** REQUIRED, no default: `name/version (contact)`, the contact being a URL or an e-mail
 	 *  address, as a string or in parts. The factory throws `ConfigError` without a compliant
-	 *  one and for a browser-like or HTTP-library string: Wikimedia answers generic clients
-	 *  403. It is sent as `User-Agent` AND as `Api-User-Agent`, because a browser silently
-	 *  drops the first. */
+	 *  one and for a browser-like or HTTP-library string: Wikimedia answers a request without
+	 *  a User-Agent, or with a generic one, with HTTP 403. It is sent as `User-Agent` AND as
+	 *  `Api-User-Agent`, because a browser silently drops the first. */
 	userAgent: string | UserAgentParts;
 	/** Default: the platform `fetch`, looked up when the factory runs; `ConfigError` when the
 	 *  runtime has none. */
@@ -52,8 +55,8 @@ export interface WikimediaClientConfig {
 	/** Budget of one request, headers and body. Default 15 000 ms; a positive number. Without
 	 *  one a stalled connection holds its lane slot for as long as the platform lets it. */
 	timeoutMs?: number;
-	/** Overridable ceilings; the defaults are the published limits for clients without an
-	 *  agreement. Raise them only with an agreement that allows it. */
+	/** Overridable ceilings; the defaults are at or below the published limits for
+	 *  unauthenticated requests. This library does not check a raised value against them. */
 	limits?: WikimediaLimits;
 	/** The pause after a throttle answer (429, 503, `ratelimited`, `maxlag`) that names no
 	 *  `Retry-After`. The field names are the ones every module of the library uses for its

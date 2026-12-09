@@ -56,8 +56,9 @@ export function createUserAgent(parts: UserAgentParts): string {
  *  bare HTTP-library default as the product (`okhttp`, `node`, `node-fetch`, `undici`, `axios`,
  *  `curl`, `python-requests`, `Dalvik`, `CFNetwork`, `Darwin`).
  *
- *  Providers that require an identifying client sort generic and browser-like strings into
- *  their strictest rate class or refuse them. */
+ *  Wikimedia answers a request without a User-Agent, or with a generic one, with HTTP 403 and
+ *  asks never to copy a browser's; MusicBrainz asks for the same `name/version ( contact )`
+ *  form. */
 export function assertUserAgent(value: string): string {
 	if (typeof value !== 'string') fail('it must be a string');
 	const text = value.trim();

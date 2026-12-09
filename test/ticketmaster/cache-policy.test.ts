@@ -691,6 +691,8 @@ describe('TTL configuration', () => {
 			{ eventMs: over },
 			{ searchMs: over },
 			{ emptyArtistEventsMs: over },
+			// The terms do not say whether a venue record is Event Content: the ceiling applies.
+			{ venuesMs: over },
 		]) {
 			expect(() => createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), ttl })).toThrow(
 				ConfigError,
@@ -709,10 +711,10 @@ describe('TTL configuration', () => {
 					eventMs: 24 * HOUR,
 					searchMs: 24 * HOUR,
 					emptyArtistEventsMs: 24 * HOUR,
-					// Not Event Content: no bound.
+					venuesMs: 24 * HOUR,
+					// Treated by this library as not being Event Content: no bound.
 					attractionCandidatesMs: 30 * 24 * HOUR,
 					attractionMissMs: 3 * 24 * HOUR,
-					venuesMs: 3 * 24 * HOUR,
 				},
 			}),
 		).not.toThrow();

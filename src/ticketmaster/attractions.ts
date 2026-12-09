@@ -78,7 +78,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 					{ locale: config.locale },
 					{ priority: options?.priority, goneIsNull: true },
 				)) as TicketmasterRawAttraction | null;
-				if (data === null || typeof data !== 'object') return null;
+				if (data === null) return null;
 				return toTicketmasterAttraction(data, { images: config.images });
 			},
 			{ kind: 'attraction', refresh: options?.refresh },

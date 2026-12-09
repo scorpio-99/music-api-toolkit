@@ -10,6 +10,21 @@ export function clampPageSize(size: number | undefined, fallback: number): numbe
 	return Math.min(MAX_PAGE_SIZE, Math.max(1, value));
 }
 
+/**
+ * THE rule for a `maxItems` option, read by every method that takes one: left out, there is no
+ * limit; given, it is a whole number of at least 1, and anything else (0, a negative number, a
+ * fraction, `NaN`, an infinity, a non-number) is a `RangeError`. Nothing is rounded.
+ */
+export function maxItemsOf(value: number | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	if (!Number.isInteger(value) || value < 1) {
+		throw new RangeError(
+			`ticketmaster: \`maxItems\` must be a whole number of at least 1, got ${String(value)}.`,
+		);
+	}
+	return value;
+}
+
 /** How many pages of `size` can be read: 10 at 100, 5 at 200. A page is allowed only when
  *  `(page + 1) * size <= 1000`, which satisfies the API's rule for every size and never asks
  *  for a page reaching past item 1000. */

@@ -117,7 +117,7 @@ export interface WikipediaBiography {
 		/** `WIKIPEDIA_TEXT_LICENSE`. */
 		license: WikipediaLicenseInfo;
 		/** Always true: an extract has its markup, headings and pronunciation aids removed.
-		 *  The licence requires saying so ("adapted from"). */
+		 *  A re-user of CC BY-SA text indicates modification. */
 		modified: true;
 		/** The text is shorter than the article: the API cut it at `maxChars`, the clean-up
 		 *  trimmed it back to a sentence end, or only the lead section was read (`introOnly`). */

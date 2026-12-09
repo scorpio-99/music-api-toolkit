@@ -9,8 +9,9 @@ export type MusicBrainzRequestPriority = 'high' | 'normal' | 'low';
 
 export interface MusicBrainzClientConfig {
 	/** REQUIRED, no default: `name/version (contact)`, the contact being a URL or an e-mail
-	 *  address, as a string or in parts. The factory throws `ConfigError` without a compliant
-	 *  one: the service throttles or blocks clients it cannot identify. It is sent as
+	 *  address, as a string or in parts: the form MusicBrainz asks of every client (`Application
+	 *  name/<version> ( contact-url-or-email )`). The factory throws `ConfigError` without a
+	 *  compliant one. It is sent as
 	 *  `User-Agent`, which a browser does not let a page set: there the service sees the
 	 *  browser's own string and may throttle the client as anonymous. */
 	userAgent: string | UserAgentParts;
@@ -53,7 +54,7 @@ export interface MusicBrainzReadOptions {
 }
 
 /** A URL relation of an artist: only the relation type and the target URL, which are part of
- *  the service's public-domain (CC0) core data. */
+ *  the service's CC0 core data. */
 export interface MusicBrainzArtistUrlRelation {
 	/** The relation type, e.g. `wikidata`, `streaming`, `official homepage`. */
 	type: string;

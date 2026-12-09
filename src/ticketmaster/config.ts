@@ -72,7 +72,9 @@ export interface TicketmasterTtlConfig {
 	attractionMissMs: number;
 	/** An empty keyword-fallback result. Default 6 h. */
 	emptyArtistEventsMs: number;
-	/** Venue lists near a point, single venues, single attractions. Default 6 h. */
+	/** Venue lists near a point, single venues, single attractions. Default 6 h, at most 24 h
+	 *  (`ConfigError` above it): the terms do not say whether a venue record is Event Content,
+	 *  so this library applies the ceiling to it. */
 	venuesMs: number;
 	/** How old a stored copy may be to answer a FAILED request. Default 24 h, which is also the
 	 *  most (`ConfigError` above it: the copy is Event Content); 0 = never. Never applies after
@@ -127,8 +129,9 @@ export interface TicketmasterClientConfig {
 	 *  re-send spends a unit of the day budget. */
 	retry?: Partial<TicketmasterRetryConfig>;
 	/** Defaults are hours on purpose (event data changes on a daily cadence). The fields that
-	 *  hold Event Content (`eventsMs`, `eventMs`, `searchMs`, `emptyArtistEventsMs`,
-	 *  `maxStaleMs`) are refused with a `ConfigError` above 24 h. */
+	 *  hold Event Content, or that this library treats as holding it (`eventsMs`, `eventMs`,
+	 *  `searchMs`, `emptyArtistEventsMs`, `venuesMs`, `maxStaleMs`), are refused with a
+	 *  `ConfigError` above 24 h. An unknown field is a `ConfigError` as well. */
 	ttl?: Partial<TicketmasterTtlConfig>;
 	/** Decimal places coordinates are rounded to, in the REQUEST and in the cache key alike.
 	 *  Default 2 (about 1.1 km). A whole number from 0 to `TICKETMASTER_MAX_COORDINATE_DECIMALS`
@@ -207,6 +210,79 @@ function eventContentMs(name: string, value: number | undefined, fallback: numbe
 	return resolved;
 }
 
+const CONFIG_FIELDS: readonly string[] = [
+	'apiKey',
+	'fetch',
+	'cache',
+	'logger',
+	'now',
+	'baseUrl',
+	'locale',
+	'segmentId',
+	'timeoutMs',
+	'rateLimit',
+	'retry',
+	'ttl',
+	'coordinateDecimals',
+	'collapseUpsells',
+	'images',
+	'genreRules',
+	'getArtistGenres',
+	'onQuota',
+	'onRateLimit',
+	'onStale',
+];
+const RATE_LIMIT_FIELDS: readonly string[] = [
+	'maxPerSecond',
+	'minSpacingMs',
+	'spikeCooldownMs',
+	'unknownCooldownMs',
+	'quotaBlockFallbackMs',
+];
+const RETRY_FIELDS: readonly string[] = [
+	'attempts',
+	'baseDelayMs',
+	'maxDelayMs',
+	'throttleAttempts',
+	'throttleBaseDelayMs',
+];
+const TTL_FIELDS: readonly string[] = [
+	'eventsMs',
+	'eventMs',
+	'searchMs',
+	'attractionCandidatesMs',
+	'attractionMissMs',
+	'emptyArtistEventsMs',
+	'venuesMs',
+	'maxStaleMs',
+];
+const GENRE_RULE_FIELDS: readonly string[] = ['discriminativeMarkers', 'aliasGroups', 'stopWords'];
+const COLLAPSE_UPSELL_FIELDS: readonly string[] = ['upsellPattern', 'addOnPattern', 'dropOrphanAddOns'];
+
+/** An option under a name the client does not read is a mistake the caller cannot see: the
+ *  default would apply without a word. */
+function assertKnownFields(where: string, value: object, known: readonly string[]): void {
+	for (const field of Object.keys(value)) {
+		if (!known.includes(field)) {
+			fail(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
+		}
+	}
+}
+
+/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
+function optionalObject<T extends object>(
+	name: string,
+	value: T | undefined,
+	known: readonly string[],
+): T | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		fail(`\`${name}\` must be an object.`);
+	}
+	assertKnownFields(`${name}.`, value, known);
+	return value;
+}
+
 function wholeNumber(name: string, value: number | undefined, fallback: number): number {
 	const resolved = nonNegative(name, value, fallback);
 	if (!Number.isInteger(resolved)) fail(`\`${name}\` must be a whole number.`);
@@ -227,9 +303,7 @@ function wordList(name: string, value: unknown): void {
 }
 
 function genreRules(rules: Partial<TicketmasterGenreRules> | undefined): ResolvedTicketmasterGenreRules {
-	if (rules !== undefined && (rules === null || typeof rules !== 'object')) {
-		fail('`genreRules` must be an object.');
-	}
+	optionalObject('genreRules', rules, GENRE_RULE_FIELDS);
 	wordList('genreRules.discriminativeMarkers', rules?.discriminativeMarkers);
 	wordList('genreRules.stopWords', rules?.stopWords);
 	const groups: unknown = rules?.aliasGroups;
@@ -255,8 +329,15 @@ function coordinateDecimals(value: number | undefined): number {
 export function resolveTicketmasterConfig(config: TicketmasterClientConfig): ResolvedTicketmasterConfig {
 	const apiKey = typeof config?.apiKey === 'string' ? config.apiKey.trim() : '';
 	if (apiKey === '') fail('`apiKey` is required: pass your own Discovery API key.');
+	assertKnownFields('', config, CONFIG_FIELDS);
+	const rateLimit = optionalObject('rateLimit', config.rateLimit, RATE_LIMIT_FIELDS);
+	const retry = optionalObject('retry', config.retry, RETRY_FIELDS);
+	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
+	if (typeof config.collapseUpsells === 'object') {
+		optionalObject('collapseUpsells', config.collapseUpsells, COLLAPSE_UPSELL_FIELDS);
+	}
 
-	const maxPerSecond = config.rateLimit?.maxPerSecond ?? 2;
+	const maxPerSecond = rateLimit?.maxPerSecond ?? 2;
 	if (!Number.isInteger(maxPerSecond) || maxPerSecond < 1) {
 		fail('`rateLimit.maxPerSecond` must be a positive integer.');
 	}
@@ -278,53 +359,41 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 			maxPerSecond,
 			minSpacingMs: nonNegative(
 				'rateLimit.minSpacingMs',
-				config.rateLimit?.minSpacingMs,
+				rateLimit?.minSpacingMs,
 				Math.ceil(1000 / maxPerSecond),
 			),
-			spikeCooldownMs: nonNegative(
-				'rateLimit.spikeCooldownMs',
-				config.rateLimit?.spikeCooldownMs,
-				1000,
-			),
-			unknownCooldownMs: nonNegative(
-				'rateLimit.unknownCooldownMs',
-				config.rateLimit?.unknownCooldownMs,
-				1500,
-			),
+			spikeCooldownMs: nonNegative('rateLimit.spikeCooldownMs', rateLimit?.spikeCooldownMs, 1000),
+			unknownCooldownMs: nonNegative('rateLimit.unknownCooldownMs', rateLimit?.unknownCooldownMs, 1500),
 			quotaBlockFallbackMs: nonNegative(
 				'rateLimit.quotaBlockFallbackMs',
-				config.rateLimit?.quotaBlockFallbackMs,
+				rateLimit?.quotaBlockFallbackMs,
 				30 * 60 * 1000,
 			),
 		},
 		retry: {
-			attempts: positiveInteger('retry.attempts', config.retry?.attempts, 2),
-			baseDelayMs: nonNegative('retry.baseDelayMs', config.retry?.baseDelayMs, 500),
-			maxDelayMs: nonNegative('retry.maxDelayMs', config.retry?.maxDelayMs, DEFAULT_BACKOFF_MAX_MS),
-			throttleAttempts: positiveInteger('retry.throttleAttempts', config.retry?.throttleAttempts, 4),
-			throttleBaseDelayMs: nonNegative(
-				'retry.throttleBaseDelayMs',
-				config.retry?.throttleBaseDelayMs,
-				2000,
-			),
+			attempts: positiveInteger('retry.attempts', retry?.attempts, 2),
+			baseDelayMs: nonNegative('retry.baseDelayMs', retry?.baseDelayMs, 500),
+			maxDelayMs: nonNegative('retry.maxDelayMs', retry?.maxDelayMs, DEFAULT_BACKOFF_MAX_MS),
+			throttleAttempts: positiveInteger('retry.throttleAttempts', retry?.throttleAttempts, 4),
+			throttleBaseDelayMs: nonNegative('retry.throttleBaseDelayMs', retry?.throttleBaseDelayMs, 2000),
 		},
 		ttl: {
-			eventsMs: eventContentMs('ttl.eventsMs', config.ttl?.eventsMs, 3 * HOUR_MS),
-			eventMs: eventContentMs('ttl.eventMs', config.ttl?.eventMs, 3 * HOUR_MS),
-			searchMs: eventContentMs('ttl.searchMs', config.ttl?.searchMs, 3 * HOUR_MS),
+			eventsMs: eventContentMs('ttl.eventsMs', ttl?.eventsMs, 3 * HOUR_MS),
+			eventMs: eventContentMs('ttl.eventMs', ttl?.eventMs, 3 * HOUR_MS),
+			searchMs: eventContentMs('ttl.searchMs', ttl?.searchMs, 3 * HOUR_MS),
 			attractionCandidatesMs: nonNegative(
 				'ttl.attractionCandidatesMs',
-				config.ttl?.attractionCandidatesMs,
+				ttl?.attractionCandidatesMs,
 				7 * 24 * HOUR_MS,
 			),
-			attractionMissMs: nonNegative('ttl.attractionMissMs', config.ttl?.attractionMissMs, 24 * HOUR_MS),
+			attractionMissMs: nonNegative('ttl.attractionMissMs', ttl?.attractionMissMs, 24 * HOUR_MS),
 			emptyArtistEventsMs: eventContentMs(
 				'ttl.emptyArtistEventsMs',
-				config.ttl?.emptyArtistEventsMs,
+				ttl?.emptyArtistEventsMs,
 				6 * HOUR_MS,
 			),
-			venuesMs: nonNegative('ttl.venuesMs', config.ttl?.venuesMs, 6 * HOUR_MS),
-			maxStaleMs: eventContentMs('ttl.maxStaleMs', config.ttl?.maxStaleMs, 24 * HOUR_MS),
+			venuesMs: eventContentMs('ttl.venuesMs', ttl?.venuesMs, 6 * HOUR_MS),
+			maxStaleMs: eventContentMs('ttl.maxStaleMs', ttl?.maxStaleMs, 24 * HOUR_MS),
 		},
 		coordinateDecimals: coordinateDecimals(config.coordinateDecimals),
 		collapseUpsells: config.collapseUpsells ?? true,

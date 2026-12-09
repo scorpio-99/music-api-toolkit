@@ -160,7 +160,7 @@ function base64Decode(text: string): Uint8Array | null {
 /** The DER bytes inside the PEM armour. Messages never quote the input. */
 function pkcs8FromPem(pem: string): Uint8Array {
 	if (typeof pem !== 'string' || pem.trim() === '') {
-		throw new TypeError(`privateKeyPem is empty: ${PEM_HINT}.`);
+		throw new TypeError(`apple-music: \`privateKeyPem\` is empty: ${PEM_HINT}.`);
 	}
 	// A secret store or an environment variable often hands the file over with its line
 	// breaks spelled as the two characters backslash + n.
@@ -168,11 +168,12 @@ function pkcs8FromPem(pem: string): Uint8Array {
 	const armoured = /-----BEGIN PRIVATE KEY-----([\s\S]*?)-----END PRIVATE KEY-----/.exec(text);
 	if (!armoured) {
 		// `BEGIN EC PRIVATE KEY` is SEC1: WebCrypto cannot import it, and Apple never issues it.
-		throw new TypeError(`privateKeyPem has no PKCS#8 armour: ${PEM_HINT}.`);
+		throw new TypeError(`apple-music: \`privateKeyPem\` has no PKCS#8 armour: ${PEM_HINT}.`);
 	}
 	const body = (armoured[1] as string).replace(/\s+/g, '');
 	const der = body === '' ? null : base64Decode(body);
-	if (!der) throw new TypeError(`privateKeyPem does not contain valid base64: ${PEM_HINT}.`);
+	if (!der)
+		throw new TypeError(`apple-music: \`privateKeyPem\` does not contain valid base64: ${PEM_HINT}.`);
 	return der;
 }
 
@@ -183,7 +184,7 @@ function resolveSubtle(subtle: AppleMusicSubtleCrypto | undefined): AppleMusicSu
 		undefined;
 	if (!found || typeof found.importKey !== 'function' || typeof found.sign !== 'function') {
 		throw new ConfigError(
-			'signAppleMusicDeveloperToken needs WebCrypto (crypto.subtle): available in Node >= 20, Deno, Bun, ' +
+			'apple-music: signAppleMusicDeveloperToken needs WebCrypto (crypto.subtle): available in Node >= 20, Deno, Bun, ' +
 				'edge runtimes and browsers in a secure context — not in React Native. Sign on a ' +
 				'server or at build time and hand the client a token.',
 			{ provider: APPLE_MUSIC_PROVIDER },
@@ -192,9 +193,18 @@ function resolveSubtle(subtle: AppleMusicSubtleCrypto | undefined): AppleMusicSu
 	return found;
 }
 
+/** What Apple issues for a Team ID and for a key ID alike. */
+const IDENTIFIER_LENGTH = 10;
+
 function assertIdentifier(name: string, value: unknown): asserts value is string {
 	if (typeof value !== 'string' || value === '' || /\s/.test(value)) {
-		throw new TypeError(`${name} must be a non-empty string without whitespace.`);
+		throw new TypeError(`apple-music: \`${name}\` must be a non-empty string without whitespace.`);
+	}
+	// The value is not quoted: a caller who mixed up the arguments may have passed the key.
+	if (value.length !== IDENTIFIER_LENGTH) {
+		throw new TypeError(
+			`apple-music: \`${name}\` must have ${String(IDENTIFIER_LENGTH)} characters, got ${String(value.length)}.`,
+		);
 	}
 }
 
@@ -202,7 +212,7 @@ function originClaim(origin: string | readonly string[] | undefined): string[] |
 	if (origin === undefined) return undefined;
 	const list = typeof origin === 'string' ? [origin] : [...origin];
 	if (list.length === 0 || list.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
-		throw new TypeError('origin must be a non-empty string or a non-empty list of them.');
+		throw new TypeError('apple-music: `origin` must be a non-empty string or a non-empty list of them.');
 	}
 	return list;
 }
@@ -226,14 +236,14 @@ export async function signAppleMusicDeveloperToken(
 	const lifetime = options.expiresInSeconds;
 	if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS) {
 		throw new RangeError(
-			`expiresInSeconds must be an integer from 1 to ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS} ` +
+			`apple-music: \`expiresInSeconds\` must be an integer from 1 to ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS} ` +
 				`(Apple's ceiling, about six months), got ${String(lifetime)}.`,
 		);
 	}
 	const issuedAt = options.issuedAt ?? Math.floor(Date.now() / 1000);
 	if (!Number.isInteger(issuedAt) || issuedAt < 0) {
 		throw new RangeError(
-			`issuedAt must be a non-negative integer of Unix seconds, got ${String(issuedAt)}.`,
+			`apple-music: \`issuedAt\` must be a non-negative integer of Unix seconds, got ${String(issuedAt)}.`,
 		);
 	}
 	const origin = originClaim(options.origin);
@@ -244,7 +254,7 @@ export async function signAppleMusicDeveloperToken(
 	try {
 		key = await subtle.importKey('pkcs8', der, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
 	} catch (cause) {
-		throw new TypeError('privateKeyPem is not a P-256 PKCS#8 key', { cause });
+		throw new TypeError('apple-music: `privateKeyPem` is not a P-256 PKCS#8 key.', { cause });
 	}
 
 	const header = { alg: 'ES256', kid: options.keyId, typ: 'JWT' };
@@ -264,10 +274,12 @@ export async function signAppleMusicDeveloperToken(
 			await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, utf8Encode(signingInput)),
 		);
 	} catch (cause) {
-		throw new TypeError('privateKeyPem is not a P-256 PKCS#8 key', { cause });
+		throw new TypeError('apple-music: `privateKeyPem` is not a P-256 PKCS#8 key.', { cause });
 	}
 	if (signature.byteLength !== 64) {
-		throw new TypeError('The WebCrypto implementation did not return a 64-byte ES256 signature.');
+		throw new TypeError(
+			'apple-music: the WebCrypto implementation did not return a 64-byte ES256 signature.',
+		);
 	}
 	return `${signingInput}.${base64UrlEncode(signature)}`;
 }

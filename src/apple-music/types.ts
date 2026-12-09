@@ -379,7 +379,7 @@ export interface AppleMusicPreview {
 	url: string;
 	/** Music videos only. */
 	hlsUrl?: string;
-	/** The item's page on Apple Music. Apple's terms want a preview to link there. */
+	/** The item's page on Apple Music. A preview needs a link to it (App Review guideline 5.2.5). */
 	appleMusicUrl?: string;
 	name: string;
 	artistName: string;

@@ -121,7 +121,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 					{ locale: config.locale },
 					{ priority: options?.priority, goneIsNull: true },
 				)) as TicketmasterRawVenue | null;
-				if (data === null || typeof data !== 'object') return null;
+				if (data === null) return null;
 				return toTicketmasterVenue(data, { images: config.images });
 			},
 			{ kind: 'venue', refresh: options?.refresh },

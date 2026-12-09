@@ -21,6 +21,46 @@ function configError(message: string): ConfigError {
 	return new ConfigError(`identity: ${message}`, { provider: 'identity' });
 }
 
+function fail(message: string): never {
+	throw configError(message);
+}
+
+const CONFIG_FIELDS: readonly string[] = [
+	'wikidata',
+	'musicbrainz',
+	'cache',
+	'logger',
+	'languages',
+	'homeWikiByCountry',
+	'appleStorefronts',
+	'ttl',
+];
+const TTL_FIELDS: readonly string[] = ['linksMs', 'nameMatchMs', 'maxStaleMs'];
+
+/** An option under a name the bridge does not read is a mistake the caller cannot see: the
+ *  default would apply without a word. */
+function assertKnownFields(where: string, value: object, known: readonly string[]): void {
+	for (const field of Object.keys(value)) {
+		if (!known.includes(field)) {
+			fail(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
+		}
+	}
+}
+
+/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
+function optionalObject<T extends object>(
+	name: string,
+	value: T | undefined,
+	known: readonly string[],
+): T | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		fail(`\`${name}\` must be an object.`);
+	}
+	assertKnownFields(`${name}.`, value, known);
+	return value;
+}
+
 function isEdition(value: unknown): value is string {
 	return typeof value === 'string' && EDITION_PATTERN.test(value);
 }
@@ -98,6 +138,8 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 	if (typeof wikidata?.findEntityByExternalId !== 'function') {
 		throw configError('`wikidata` is required: pass the client from `createWikidataClient`.');
 	}
+	assertKnownFields('', config, CONFIG_FIELDS);
+	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
 	const languages = resolveLanguages(config.languages);
 	const homeWikiByCountry = resolveHomeWikis(config.homeWikiByCountry);
 	const appleStorefronts = resolveStorefronts(config.appleStorefronts);
@@ -112,9 +154,9 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		homeWikiByCountry,
 		sitelinkLanguages: [...new Set([...languages, ...Object.values(homeWikiByCountry)])],
 		appleStorefronts,
-		linksTtlMs: resolveTtl('linksMs', config.ttl?.linksMs, DEFAULT_LINKS_TTL_MS),
-		nameMatchTtlMs: resolveTtl('nameMatchMs', config.ttl?.nameMatchMs, DEFAULT_NAME_MATCH_TTL_MS),
-		maxStaleMs: resolveMaxStale(config.ttl?.maxStaleMs),
+		linksTtlMs: resolveTtl('linksMs', ttl?.linksMs, DEFAULT_LINKS_TTL_MS),
+		nameMatchTtlMs: resolveTtl('nameMatchMs', ttl?.nameMatchMs, DEFAULT_NAME_MATCH_TTL_MS),
+		maxStaleMs: resolveMaxStale(ttl?.maxStaleMs),
 		configTag: configTag(languages, homeWikiByCountry),
 		storefrontTag: storefrontTag(appleStorefronts),
 	};

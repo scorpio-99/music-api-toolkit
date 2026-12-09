@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dedupeTicketmasterVenues, toTicketmasterVenue } from '../../src/ticketmaster/index';
-import { NOW, rawVenue, recordingCache, respond, settle, testClient, venuesBody } from './fixtures';
+import { ParseError } from '../../src/core/index';
+import type { TicketmasterClient } from '../../src/ticketmaster/index';
+import { API_KEY, NOW, rawVenue, recordingCache, respond, settle, testClient, venuesBody } from './fixtures';
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -110,6 +112,43 @@ describe('getVenue', () => {
 		});
 		const failing = testClient(() => respond(403, {}));
 		await expect(settle(failing.client.getVenue('V1'))).rejects.toMatchObject({ status: 403 });
+	});
+});
+
+describe('a single resource whose ok answer is not a JSON object', () => {
+	const MALFORMED: [string, unknown][] = [
+		['null', null],
+		['a string', 'gone'],
+		['a number', 7],
+		['an array', [rawVenue()]],
+	];
+
+	it.each(MALFORMED)('%s is a ParseError, not "gone", and is not stored', async (_name, body) => {
+		const reads: Record<string, (client: TicketmasterClient) => Promise<unknown>> = {
+			getVenue: (client: TicketmasterClient) => client.getVenue('V1'),
+			getAttraction: (client: TicketmasterClient) => client.getAttraction('A1'),
+			getEvent: (client: TicketmasterClient) => client.getEvent('E1'),
+		};
+		for (const [method, read] of Object.entries(reads)) {
+			const { client, calls } = testClient(() => respond(200, body));
+			const failure: unknown = await settle(read(client)).catch((error: unknown) => error);
+			expect(failure, method).toBeInstanceOf(ParseError);
+			expect((failure as ParseError).message).toMatch(/^ticketmaster: /);
+			expect((failure as ParseError).url).not.toContain(API_KEY);
+			// One send (a malformed body is not re-sent), and the next read asks again: nothing
+			// was remembered as a miss.
+			expect(calls, method).toHaveLength(1);
+			await settle(read(client)).catch(() => undefined);
+			expect(calls, method).toHaveLength(2);
+		}
+	});
+
+	it('a list whose ok answer is not a JSON object is a ParseError, not an empty list', async () => {
+		const { client } = testClient(() => respond(200, null));
+		await expect(settle(client.getEventsByVenue('V1'))).rejects.toBeInstanceOf(ParseError);
+		await expect(
+			settle(client.getVenuesNear({ latitude: 1, longitude: 1, radius: 5 })),
+		).rejects.toBeInstanceOf(ParseError);
 	});
 });
 

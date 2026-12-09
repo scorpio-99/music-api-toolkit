@@ -8,22 +8,47 @@ import type { WikidataClient, WikidataClientConfig } from './types';
 
 const DEFAULT_READS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+const CONFIG_FIELDS: readonly string[] = ['wikimedia', 'cache', 'logger', 'ttl'];
+const TTL_FIELDS: readonly string[] = ['readsMs'];
+
+function fail(message: string): never {
+	throw new ConfigError(`wikidata: ${message}`, { provider: 'wikidata' });
+}
+
+/** An option under a name the client does not read is a mistake the caller cannot see: the
+ *  default would apply without a word. */
+function assertKnownFields(where: string, value: object, known: readonly string[]): void {
+	for (const field of Object.keys(value)) {
+		if (!known.includes(field)) {
+			fail(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
+		}
+	}
+}
+
+/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
+function optionalObject<T extends object>(
+	name: string,
+	value: T | undefined,
+	known: readonly string[],
+): T | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		fail(`\`${name}\` must be an object.`);
+	}
+	assertKnownFields(`${name}.`, value, known);
+	return value;
+}
+
 /** The Wikidata readers over one shared Wikimedia client and one cache. */
 export function createWikidataClient(config: WikidataClientConfig): WikidataClient {
 	const wikimedia = config?.wikimedia;
 	if (typeof wikimedia?.action !== 'function') {
-		throw new ConfigError(
-			'wikidata: `wikimedia` is required: pass the client from `createWikimediaClient`.',
-			{
-				provider: 'wikidata',
-			},
-		);
+		fail('`wikimedia` is required: pass the client from `createWikimediaClient`.');
 	}
-	const ttlMs = config.ttl?.readsMs ?? DEFAULT_READS_TTL_MS;
+	assertKnownFields('', config, CONFIG_FIELDS);
+	const ttlMs = optionalObject('ttl', config.ttl, TTL_FIELDS)?.readsMs ?? DEFAULT_READS_TTL_MS;
 	if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
-		throw new ConfigError(`wikidata: \`ttl.readsMs\` must be a positive number, got ${String(ttlMs)}.`, {
-			provider: 'wikidata',
-		});
+		fail(`\`ttl.readsMs\` must be a positive number, got ${String(ttlMs)}.`);
 	}
 	const context: WikidataContext = {
 		wikimedia,
