@@ -1,4 +1,6 @@
+import { createClock, elapsedMs, remainingMs, type Countdown, type Instant } from './clock';
 import { ConfigError } from './errors';
+import { MAX_TIMER_MS } from './timeout';
 
 export interface RateLimiterOptions {
 	/** At most this many dispatches inside any `windowMs`. Omit for spacing only. */
@@ -18,7 +20,8 @@ export interface RateLimiter {
 	pause(ms: number): void;
 	/** Until `untilEpochMs`, every waiter already queued and every new `acquire` rejects with
 	 *  `error`: the budget is known to be spent, so nothing is sent. Validating the time (not
-	 *  absurdly far ahead) is the caller's job; one in the past changes nothing. */
+	 *  absurdly far ahead) is the caller's job; one in the past changes nothing, and so does one
+	 *  that ends before a block already in force (that block and its error stay). */
 	block(untilEpochMs: number, error: Error): void;
 	/** The epoch ms a block lasts until, or 0 when none is in force. */
 	blockedUntil(): number;
@@ -50,25 +53,33 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 		throw new ConfigError('A rate limiter needs `maxPerWindow` or a positive `minSpacingMs`.');
 	}
 
+	// Spacing, window, pause and block are all measured as time PASSED since a reading of the
+	// clock (see `elapsedMs`), never as a comparison with a stored wall-clock time: a system
+	// clock set back would otherwise stretch each of them by the size of the jump.
+	const clock = createClock();
 	/** Sorted by priority, arrival order within one. */
 	const queue: Waiter[] = [];
 	/** Dispatch times still inside the window, oldest first. Only kept with `maxPerWindow`. */
-	const dispatched: number[] = [];
-	let lastDispatch = Number.NEGATIVE_INFINITY;
-	let pausedUntil = 0;
-	let blockUntil = 0;
-	let blockError: Error | undefined;
+	const dispatched: Instant[] = [];
+	let lastDispatch: Instant | undefined;
+	let paused: Countdown | undefined;
+	let blocked: (Countdown & { error: Error }) | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 
-	/** The earliest time the next dispatch may happen: whichever of pause, spacing and window
+	/** How long until the next dispatch may happen: whichever of pause, spacing and window
 	 *  clears last. The window counts only while it is full. */
-	function readyAt(now: number): number {
-		let at = Math.max(pausedUntil, lastDispatch + minSpacingMs);
+	function waitAt(now: Instant): number {
+		let wait = remainingMs(paused, now);
+		if (lastDispatch !== undefined) wait = Math.max(wait, minSpacingMs - elapsedMs(lastDispatch, now));
 		if (maxPerWindow !== undefined) {
-			while (dispatched.length > 0 && (dispatched[0] as number) <= now - windowMs) dispatched.shift();
-			if (dispatched.length >= maxPerWindow) at = Math.max(at, (dispatched[0] as number) + windowMs);
+			while (dispatched.length > 0 && elapsedMs(dispatched[0] as Instant, now) >= windowMs) {
+				dispatched.shift();
+			}
+			if (dispatched.length >= maxPerWindow) {
+				wait = Math.max(wait, windowMs - elapsedMs(dispatched[0] as Instant, now));
+			}
 		}
-		return at;
+		return wait;
 	}
 
 	// ONE pump with ONE timer hands out the turns in queue order. Callers that each read the
@@ -77,13 +88,18 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	function pump(): void {
 		if (timer !== undefined) return;
 		while (queue.length > 0) {
-			const now = Date.now();
-			const wait = readyAt(now) - now;
+			const now = clock.now();
+			const wait = waitAt(now);
 			if (wait > 0) {
-				timer = setTimeout(() => {
-					timer = undefined;
-					pump();
-				}, wait);
+				// The wait is computed afresh on every wake, so a timer cut to the platform's
+				// longest, or one that fires a moment early, only leads to another one.
+				timer = setTimeout(
+					() => {
+						timer = undefined;
+						pump();
+					},
+					Math.min(Math.ceil(wait), MAX_TIMER_MS),
+				);
 				return;
 			}
 			const next = queue.shift() as Waiter;
@@ -100,11 +116,15 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	}
 
 	function blockedUntil(): number {
-		return Date.now() < blockUntil ? blockUntil : 0;
+		const now = clock.now();
+		const left = remainingMs(blocked, now);
+		return left > 0 ? Math.ceil(now.wall + left) : 0;
 	}
 
 	function acquire(priority = 0): Promise<void> {
-		if (blockedUntil() !== 0 && blockError !== undefined) return Promise.reject(blockError);
+		if (blocked !== undefined && remainingMs(blocked, clock.now()) > 0) {
+			return Promise.reject(blocked.error);
+		}
 		return new Promise<void>((resolve, reject) => {
 			let index = queue.length;
 			while (index > 0 && (queue[index - 1] as Waiter).priority > priority) index--;
@@ -115,7 +135,8 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 
 	function pause(ms: number): void {
 		if (!(ms > 0)) return;
-		pausedUntil = Math.max(pausedUntil, Date.now() + ms);
+		const now = clock.now();
+		if (ms > remainingMs(paused, now)) paused = { at: now, ms };
 		// Re-armed for the new mark, so one timer of the right length is pending instead of a
 		// short one that fires only to find the pause still in force.
 		stopTimer();
@@ -123,11 +144,14 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	}
 
 	function block(untilEpochMs: number, error: Error): void {
-		if (!(untilEpochMs > Date.now())) return;
-		blockUntil = untilEpochMs;
-		blockError = error;
+		const now = clock.now();
+		const ms = untilEpochMs - now.wall;
+		if (!(ms > 0)) return;
+		// A second refusal that names an earlier end (or falls back to a default) must not cut
+		// short what the first one established.
+		if (ms > remainingMs(blocked, now)) blocked = { at: now, ms, error };
 		stopTimer();
-		for (const waiter of queue.splice(0)) waiter.reject(error);
+		for (const waiter of queue.splice(0)) waiter.reject(blocked?.error ?? error);
 	}
 
 	return { acquire, pause, block, blockedUntil };

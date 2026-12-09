@@ -49,10 +49,87 @@ describe('errors', () => {
 
 	it('cause is preserved', () => {
 		const original = new TypeError('socket hang up');
-		const error = new NetworkError('request failed', { provider: 'wikidata', cause: original });
+		const error = new MusicApiError('request failed', { provider: 'wikidata', cause: original });
 		expect(error.cause).toBe(original);
 		expect(error.provider).toBe('wikidata');
+		expect(new MusicApiError('request failed').cause).toBeUndefined();
+	});
+
+	it('NetworkError keeps a summary of its cause: name, message and code, never the object', () => {
+		const original = Object.assign(new TypeError('socket hang up'), { code: 'ECONNRESET' });
+		const error = new NetworkError('request failed', { provider: 'wikidata', cause: original });
+		const cause = error.cause as Error & { code?: string };
+		expect(cause).not.toBe(original);
+		expect(cause).toBeInstanceOf(Error);
+		expect(cause.name).toBe('TypeError');
+		expect(cause.message).toBe('socket hang up');
+		expect(cause.code).toBe('ECONNRESET');
+		expect(error.provider).toBe('wikidata');
 		expect(new NetworkError('request failed').cause).toBeUndefined();
+		expect(new NetworkError('request failed', { cause: 'offline' }).cause).toBe('offline');
+		expect(new NetworkError('request failed', { cause: 7 }).cause).toBe(7);
+	});
+
+	it('NetworkError never exposes a URL with secrets, however deep the cause carries it', () => {
+		const url =
+			'https://app.example.org/discovery/v2/events.json?apikey=SECRETKEY123&keyword=two%20words&size=20';
+		// The shapes fetch implementations throw: the URL in the message, in a nested cause and
+		// in fields of the error object.
+		const root = Object.assign(new Error(`getaddrinfo ENOTFOUND, url ${url}`), { code: 'ENOTFOUND' });
+		const middle = Object.assign(new Error(`request to ${url} failed, reason: socket hang up`), {
+			name: 'FetchError',
+			input: url,
+			url,
+			cause: root,
+		});
+		const original = new TypeError('fetch failed for /discovery/v2/events.json?apikey=SECRETKEY123', {
+			cause: middle,
+		});
+		const error = new NetworkError(`demo: request to ${url} failed`, {
+			provider: 'demo',
+			url,
+			cause: original,
+		});
+
+		const seen: string[] = [error.message, String(error), JSON.stringify(error)];
+		let depth = 0;
+		for (let link: unknown = error.cause; link instanceof Error; link = link.cause) {
+			depth++;
+			seen.push(link.name, link.message, JSON.stringify(link), JSON.stringify(Object.entries(link)));
+			expect(Object.keys(link)).not.toContain('input');
+			expect(Object.keys(link)).not.toContain('url');
+		}
+		expect(depth).toBe(3);
+		for (const text of seen) {
+			expect(text).not.toContain('SECRETKEY123');
+			expect(text).not.toContain('apikey');
+		}
+		expect((error.cause as Error).name).toBe('TypeError');
+		expect(((error.cause as Error).cause as Error).name).toBe('FetchError');
+		expect(((error.cause as Error).cause as Error).message).toBe(
+			'request to https://app.example.org/discovery/v2/events.json failed, reason: socket hang up',
+		);
+		expect((((error.cause as Error).cause as Error).cause as Error & { code: string }).code).toBe(
+			'ENOTFOUND',
+		);
+
+		// A key that appears outside any URL is recognised through the `url` option, in its
+		// percent-decoded form as well.
+		const bare = new NetworkError('failed', {
+			url,
+			cause: new Error('bad key SECRETKEY123 for "two words"'),
+		});
+		expect((bare.cause as Error).message).toBe('bad key [redacted] for "[redacted]"');
+
+		// A cause whose getters throw, or that points at itself, does not break construction.
+		const hostile = {
+			get message(): string {
+				throw new Error('no');
+			},
+			name: 'Odd',
+		} as { cause?: unknown };
+		hostile.cause = hostile;
+		expect((new NetworkError('failed', { cause: hostile }).cause as Error).name).toBe('Odd');
 	});
 
 	it('an error stores its url redacted, whatever it is given', () => {

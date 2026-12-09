@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, createMemoryCache, resolveCache } from '../../src/core/index';
+import { ConfigError, createMemoryCache, neverStale, resolveCache } from '../../src/core/index';
 import { deferred } from './helpers';
 
 const MINUTE = 60_000;
@@ -148,11 +148,11 @@ describe('memory cache', () => {
 		vi.advanceTimersByTime(DAY + 1);
 		await expect(cache.wrap('k', HOUR, fetcher)).rejects.toBe(failure);
 
-		// At exactly the bound it still answers; the default bound is seven days.
+		// At exactly the bound it still answers; the default bound is thirty days.
 		const byDefault = createMemoryCache();
 		const second = sequence<string>('a', failure);
 		await byDefault.wrap('k', HOUR, second);
-		vi.advanceTimersByTime(7 * DAY);
+		vi.advanceTimersByTime(30 * DAY);
 		expect(await byDefault.wrap('k', MINUTE, second)).toBe('a');
 		vi.advanceTimersByTime(MINUTE);
 		await expect(byDefault.wrap('k', MINUTE, second)).rejects.toBe(failure);
@@ -521,5 +521,189 @@ describe('memory cache', () => {
 		expect(() => createMemoryCache({ maxEntries: -1 })).toThrow(ConfigError);
 		expect(() => createMemoryCache({ maxEntries: 1.5 })).toThrow(ConfigError);
 		expect(() => createMemoryCache({ maxStaleMs: -1 })).toThrow(ConfigError);
+	});
+	it('the default maxStaleMs leaves a 7-day TTL a real stale window', async () => {
+		const cache = createMemoryCache();
+		const failure = new Error('offline');
+		const fetcher = sequence<string>('a', failure);
+		await cache.wrap('k', 7 * DAY, fetcher);
+		vi.advanceTimersByTime(7 * DAY + HOUR);
+		expect(await cache.wrap('k', 7 * DAY, fetcher)).toBe('a');
+		vi.advanceTimersByTime(21 * DAY);
+		expect(await cache.wrap('k', 7 * DAY, fetcher)).toBe('a');
+		vi.advanceTimersByTime(2 * DAY);
+		await expect(cache.wrap('k', 7 * DAY, fetcher)).rejects.toBe(failure);
+	});
+
+	it('a failed refresh is never answered with a still-fresh null', async () => {
+		const cache = createMemoryCache();
+		const failure = new Error('HTTP 500');
+		const fetcher = sequence<string | null>(null, failure);
+		expect(await cache.wrap('k', HOUR, fetcher)).toBeNull();
+		await expect(cache.wrap('k', HOUR, fetcher, { refresh: true })).rejects.toBe(failure);
+		// Outside the kept layer as well, where the skipped copy is the only one.
+		const unkept = sequence<string | null>(null, failure);
+		await cache.wrap('u', HOUR, unkept, { persist: false });
+		await expect(cache.wrap('u', HOUR, unkept, { persist: false, refresh: true })).rejects.toBe(failure);
+		// The remembered miss itself is untouched: a plain read still gets it without a fetch.
+		expect(await cache.wrap('k', HOUR, fetcher)).toBeNull();
+		expect(fetcher).toHaveBeenCalledTimes(2);
+	});
+
+	it('staleIfError sees the value: a stored miss never answers a failure, on any read', async () => {
+		const cache = createMemoryCache();
+		const failure = new Error('HTTP 503');
+		const isMiss = (value: string[]) => value.length === 0;
+		const options = {
+			staleIfError: (_error: unknown, _ageMs: number, value: string[]) => !isMiss(value),
+		};
+		const fetcher = sequence<string[]>([], failure);
+		expect(await cache.wrap('k', HOUR, fetcher, options)).toEqual([]);
+		vi.advanceTimersByTime(2 * HOUR);
+		// Every read of the outage fails: no hold is written for a copy that was declined.
+		await expect(cache.wrap('k', HOUR, fetcher, options)).rejects.toBe(failure);
+		await expect(cache.wrap('k', HOUR, fetcher, options)).rejects.toBe(failure);
+		vi.advanceTimersByTime(MINUTE);
+		await expect(cache.wrap('k', HOUR, fetcher, options)).rejects.toBe(failure);
+		expect(fetcher).toHaveBeenCalledTimes(4);
+		// On the refresh path too, where the miss is still fresh.
+		const refreshed = sequence<string[]>([], failure);
+		await cache.wrap('r', HOUR, refreshed, options);
+		await expect(cache.wrap('r', HOUR, refreshed, { ...options, refresh: true })).rejects.toBe(failure);
+
+		// A stored hit under the same predicate does answer.
+		const hit = sequence<string[]>(['a'], failure);
+		await cache.wrap('hit', HOUR, hit, options);
+		vi.advanceTimersByTime(2 * HOUR);
+		expect(await cache.wrap('hit', HOUR, hit, options)).toEqual(['a']);
+	});
+
+	it('a held copy is checked against the predicate of every read', async () => {
+		const cache = createMemoryCache();
+		const failure = new Error('HTTP 503');
+		const fetcher = sequence<string[]>([], failure);
+		await cache.wrap('k', HOUR, fetcher);
+		vi.advanceTimersByTime(2 * HOUR);
+		// A reader without a miss test accepts the stale empty list, which starts the hold.
+		expect(await cache.wrap('k', HOUR, fetcher)).toEqual([]);
+		expect(fetcher).toHaveBeenCalledTimes(2);
+		// A reader that names it a miss is not answered from the hold: its fetch runs and fails.
+		const seen: unknown[] = [];
+		const strict = {
+			staleIfError: (error: unknown, _ageMs: number, value: string[]) => {
+				seen.push(error);
+				return value.length > 0;
+			},
+		};
+		await expect(cache.wrap('k', HOUR, fetcher, strict)).rejects.toBe(failure);
+		expect(fetcher).toHaveBeenCalledTimes(3);
+		// The hold was judged with the error it answered.
+		expect(seen[0]).toBe(failure);
+		// The lenient reader is still served from it.
+		expect(await cache.wrap('k', HOUR, fetcher)).toEqual([]);
+		expect(fetcher).toHaveBeenCalledTimes(3);
+		// So is nobody who keeps the key out of the kept layer.
+		await expect(cache.wrap('k', HOUR, fetcher, { persist: false })).rejects.toBe(failure);
+	});
+
+	it('the hold does not outlive a staleIfError age bound', async () => {
+		const cache = createMemoryCache();
+		const failure = new Error('HTTP 503');
+		const ages: number[] = [];
+		const options = {
+			staleIfError: (_error: unknown, ageMs: number) => {
+				ages.push(ageMs);
+				return ageMs <= 2 * HOUR;
+			},
+		};
+		const fetcher = sequence<string>('a', failure);
+		await cache.wrap('k', HOUR, fetcher, options);
+		vi.advanceTimersByTime(2 * HOUR - MINUTE);
+		expect(await cache.wrap('k', HOUR, fetcher, options)).toBe('a');
+		// Inside the bound the hold answers without a fetch.
+		vi.advanceTimersByTime(MINUTE);
+		expect(await cache.wrap('k', HOUR, fetcher, options)).toBe('a');
+		expect(fetcher).toHaveBeenCalledTimes(2);
+		// One millisecond past it, with four minutes of the hold left, the failure surfaces.
+		vi.advanceTimersByTime(1);
+		await expect(cache.wrap('k', HOUR, fetcher, options)).rejects.toBe(failure);
+		expect(fetcher).toHaveBeenCalledTimes(3);
+		expect(ages).toEqual([2 * HOUR - MINUTE, 2 * HOUR, 2 * HOUR + 1, 2 * HOUR + 1]);
+	});
+
+	it('the hold does not outlive maxStaleMs', async () => {
+		const cache = createMemoryCache({ maxStaleMs: DAY });
+		const failure = new Error('offline');
+		const fetcher = sequence<string>('a', failure);
+		await cache.wrap('k', HOUR, fetcher);
+		vi.advanceTimersByTime(DAY - MINUTE);
+		expect(await cache.wrap('k', HOUR, fetcher)).toBe('a');
+		vi.advanceTimersByTime(MINUTE + 1);
+		await expect(cache.wrap('k', HOUR, fetcher)).rejects.toBe(failure);
+	});
+
+	it('a failed refresh leaves a healthy fresh entry its TTL and its value', async () => {
+		const cache = createMemoryCache();
+		const fetcher = sequence<string>('a', new Error('offline'), 'b');
+		await cache.wrap('k', DAY, fetcher);
+		expect(await cache.wrap('k', DAY, fetcher, { refresh: true })).toBe('a');
+		vi.advanceTimersByTime(HOUR);
+		expect(await cache.wrap('k', DAY, fetcher)).toBe('a');
+		expect(fetcher).toHaveBeenCalledTimes(2);
+
+		// A current value that is not kept is not pushed aside by the older kept copy.
+		const options = { shouldPersist: (value: string[]) => value.length > 0 };
+		const lists = sequence<string[]>(['old'], [], new Error('offline'));
+		await cache.wrap('l', HOUR, lists, options);
+		vi.advanceTimersByTime(HOUR);
+		expect(await cache.wrap('l', HOUR, lists, options)).toEqual([]);
+		expect(await cache.wrap('l', HOUR, lists, { ...options, refresh: true })).toEqual(['old']);
+		expect(await cache.wrap('l', HOUR, lists, options)).toEqual([]);
+	});
+
+	it('a refresh during the hold is answered by the kept copy, never by the hold as a fresh value', async () => {
+		const cache = createMemoryCache();
+		const denied = new Error('HTTP 401');
+		const offline = new Error('offline');
+		const options = { staleIfError: (error: unknown) => error !== denied };
+		const fetcher = sequence<string>('a', offline, denied);
+		await cache.wrap('k', HOUR, fetcher, options);
+		vi.advanceTimersByTime(2 * HOUR);
+		expect(await cache.wrap('k', HOUR, fetcher, options)).toBe('a');
+		await expect(cache.wrap('k', HOUR, fetcher, { ...options, refresh: true })).rejects.toBe(denied);
+	});
+
+	it('a staleIfError that throws lets the fetch error surface', async () => {
+		const cache = createMemoryCache();
+		const failure = new Error('offline');
+		const options = {
+			staleIfError: (): boolean => {
+				throw new Error('predicate bug');
+			},
+		};
+		const fetcher = sequence<string>('a', failure);
+		await cache.wrap('k', HOUR, fetcher, options);
+		vi.advanceTimersByTime(HOUR);
+		await expect(cache.wrap('k', HOUR, fetcher, options)).rejects.toBe(failure);
+	});
+
+	it('neverStale refuses every copy', async () => {
+		const cache = createMemoryCache();
+		const failure = new Error('offline');
+		const fetcher = sequence<string>('a', failure);
+		await cache.wrap('k', HOUR, fetcher, { staleIfError: neverStale });
+		await expect(
+			cache.wrap('k', HOUR, fetcher, { staleIfError: neverStale, refresh: true }),
+		).rejects.toBe(failure);
+	});
+
+	it('peek returns a value wrap still serves, whatever maxStaleMs', async () => {
+		const cache = createMemoryCache({ maxStaleMs: HOUR });
+		await cache.wrap('k', DAY, sequence('a'));
+		vi.advanceTimersByTime(2 * HOUR);
+		expect(await cache.wrap('k', DAY, sequence('never'))).toBe('a');
+		expect(await cache.peek('k')).toEqual({ value: 'a', ageMs: 2 * HOUR });
+		vi.advanceTimersByTime(DAY);
+		expect(await cache.peek('k')).toBeNull();
 	});
 });

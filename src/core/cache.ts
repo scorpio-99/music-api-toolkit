@@ -1,28 +1,43 @@
 export interface CacheWrapOptions<T> {
 	/** The caller wants the network: a fresh entry is skipped and the fetcher runs. Stored
-	 *  copies are NOT cleared first — a failed fetch is still answered by one. A request
-	 *  already in flight for the key is joined. */
+	 *  copies are NOT cleared first — a failed fetch may still be answered by one (failure rule
+	 *  below). A request already in flight for the key is joined. */
 	refresh?: boolean;
 	/** `false`: keep this key out of durable storage and give it no stale fallback. For
 	 *  high-cardinality keys (typed search terms, ad-hoc id sets) that would only churn a
-	 *  persistent store. Default `true`. */
+	 *  persistent store. Default `true`. Use one setting per key: the kept layer belongs to the
+	 *  key, not to the call. */
 	persist?: boolean;
 	/** Return `false` for a value that is a valid answer but not a state worth keeping (an
 	 *  empty assembled list): it is held for its TTL in the running process, but it does not
 	 *  replace the kept copy a later failure or a later process start would be answered from. */
 	shouldPersist?: (value: T) => boolean;
 	/** The TTL for this value, in place of `ttlMs`: a miss or an empty result usually deserves
-	 *  a shorter life than a hit. Called once per successful fetch. */
+	 *  a shorter life than a hit. Called once per successful fetch. A result that is not a
+	 *  positive finite number returns the value WITHOUT storing it — the way to hand a caller
+	 *  an answer that must not be remembered (a partial result). What was stored before stays. */
 	ttlFor?: (value: T) => number;
-	/** Decides whether a stored copy may answer a failed fetch; `ageMs` is the time since that
-	 *  copy was stored. Return `false` to let the error surface: for an error no old copy
-	 *  should paper over (a rejected credential), or for a copy older than the data may
-	 *  lawfully or sensibly be shown. Default: every error, any age the cache still holds. */
-	staleIfError?: (error: unknown, ageMs: number) => boolean;
+	/** Decides whether a stored copy may answer a failed fetch. `ageMs` is the time since that
+	 *  copy was stored, `value` is the copy. Return `false` to let the error surface:
+	 *  - for an error no old copy should paper over (a rejected credential),
+	 *  - for a copy older than the data may lawfully or sensibly be shown,
+	 *  - for a value that means "nothing there" (an empty list, a zero series): a remembered
+	 *    miss is no evidence once the source cannot be asked. `null` and `undefined` are
+	 *    refused by the cache itself; every other shape of miss is the module's to name here.
+	 *
+	 *  Asked again on EVERY read the copy would answer because of a failure, not only on the
+	 *  read that failed (failure rule below). A predicate that throws counts as `false`.
+	 *  Default: every error, any age the cache still holds, any non-null value. */
+	staleIfError?: (error: unknown, ageMs: number, value: T) => boolean;
 	/** The fetch spends a scarce shared budget (a daily quota). An implementation that
 	 *  revalidates stored copies in the background must pace that for this key instead of
 	 *  doing it on every cold read. */
 	quotaBound?: boolean;
+}
+
+/** A `staleIfError` for keys whose stored copy must never answer a failure. */
+export function neverStale(): boolean {
+	return false;
 }
 
 export interface CachePeek<T> {
@@ -38,12 +53,24 @@ export interface CachePeek<T> {
  *    answers from the store without calling `fetcher`.
  * 2. Concurrent `wrap` calls for one key share ONE `fetcher` call. The in-flight entry is
  *    registered synchronously, before any await. The first caller's fetcher and options are
- *    the ones that count for that flight.
+ *    the ones that count for that flight. A fetcher must not `wrap` its own key: it would
+ *    join itself and never settle.
  * 3. A fetcher that throws stores nothing. A resolved `null` IS stored (a remembered miss).
- * 4. When the fetcher throws and a kept copy exists (see `persist`, `staleIfError`), `wrap`
- *    resolves with that copy instead of rejecting — even one older than its TTL. A kept `null`
- *    never answers a failure. With no usable copy, it rejects with the fetcher's error,
- *    unchanged.
+ * 4. The failure rule. When the fetcher throws, `wrap` resolves with a stored copy instead of
+ *    rejecting if and only if ALL of these hold:
+ *    - the copy is the kept one (see `persist`, `shouldPersist`), which may be older than its
+ *      TTL, or it is the fresh copy a `refresh` skipped;
+ *    - its value is neither `null` nor `undefined`;
+ *    - `staleIfError(error, ageMs, value)`, when given, does not return `false`.
+ *    Otherwise it rejects with the fetcher's error, unchanged. A failure is never turned into
+ *    "nothing there".
+ *
+ *    An implementation MAY go on answering from that copy for a short while without calling
+ *    the fetcher (so that re-reads during an outage do not each wait for a timeout). Every
+ *    such read is still an answer to a failure: the same three conditions are checked again
+ *    with the read's own options, the copy's age at that moment and the error it first
+ *    answered, and the fetcher is called when they no longer hold. An age bound or a miss
+ *    test in `staleIfError` therefore holds on every read, not only on the first.
  * 5. `refresh` as documented on the option.
  *
  * It MAY additionally serve a stored copy younger than its TTL at once and revalidate it in

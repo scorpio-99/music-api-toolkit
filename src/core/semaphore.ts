@@ -1,3 +1,4 @@
+import { createClock, remainingMs, type Countdown } from './clock';
 import { ConfigError } from './errors';
 import { sleep } from './timeout';
 
@@ -6,7 +7,8 @@ export interface Semaphore {
 	 *  served by ascending `priority` (default 0), first come first served within one. */
 	run<T>(task: () => Promise<T>, priority?: number): Promise<T>;
 	/** Holds back every task that has not started yet for `ms` from now (the longer of this
-	 *  and a pause already in force). Running tasks are not touched. */
+	 *  and a pause already in force). Running tasks are not touched. A change of the system
+	 *  clock never makes the pause longer than `ms`. */
 	pause(ms: number): void;
 }
 
@@ -22,8 +24,9 @@ export function createSemaphore(concurrency: number): Semaphore {
 		throw new ConfigError(`\`concurrency\` must be a positive integer, got ${String(concurrency)}.`);
 	}
 
+	const clock = createClock();
 	let active = 0;
-	let pausedUntil = 0;
+	let paused: Countdown | undefined;
 	/** Sorted by priority, arrival order within one. */
 	const queue: Waiter[] = [];
 
@@ -38,9 +41,17 @@ export function createSemaphore(concurrency: number): Semaphore {
 	async function execute<T>(task: () => Promise<T>): Promise<T> {
 		try {
 			// Waited out while HOLDING the slot, which is what keeps the queue behind it waiting
-			// too. Once, not in a loop: a pause set during this wait is for the tasks that follow.
-			const wait = pausedUntil - Date.now();
-			if (wait > 0) await sleep(wait);
+			// too. The pause in force when the task got its slot, not a later one: a pause set
+			// during this wait is for the tasks that follow. Measured again after each sleep,
+			// because a timer may fire a moment early.
+			const pause = paused;
+			for (
+				let wait = remainingMs(pause, clock.now());
+				wait > 0;
+				wait = remainingMs(pause, clock.now())
+			) {
+				await sleep(Math.ceil(wait));
+			}
 			return await task();
 		} finally {
 			release();
@@ -65,7 +76,8 @@ export function createSemaphore(concurrency: number): Semaphore {
 
 	function pause(ms: number): void {
 		if (!(ms > 0)) return;
-		pausedUntil = Math.max(pausedUntil, Date.now() + ms);
+		const now = clock.now();
+		if (ms > remainingMs(paused, now)) paused = { at: now, ms };
 	}
 
 	return { run, pause };

@@ -5,13 +5,21 @@ export interface MemoryCacheOptions {
 	/** Entry cap; the least recently used entry goes first. Default 500. With 0 nothing is ever
 	 *  stored and only the in-flight de-duplication remains. */
 	maxEntries?: number;
-	/** Oldest kept copy that may still answer a failed fetch. Default 7 days. Keep it at or
-	 *  above the longest TTL in use. */
+	/** Oldest kept copy that may still answer a failed fetch, measured from the moment it was
+	 *  stored — the same age `staleIfError` and `peek` report. What a key gets past its expiry
+	 *  is therefore `maxStaleMs` minus its TTL, and a value at or below the longest TTL in use
+	 *  leaves those keys with no stale answer at all.
+	 *
+	 *  Default 30 days: the longest default TTL in this library is 7 days, so every key keeps
+	 *  at least three weeks in which an outage, a spent quota or a spell offline is answered
+	 *  from the last good copy. Nothing here outlives the process, and a module whose data must
+	 *  not be shown that long narrows the bound per key with `staleIfError`. 0 switches stale
+	 *  answers off. */
 	maxStaleMs?: number;
 }
 
 const DEFAULT_MAX_ENTRIES = 500;
-const DEFAULT_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 /** How long a copy that answered a failure is served without asking again. Long enough that
  *  re-reads during an outage do not re-run every fetcher, short enough that a read after the
  *  outage reaches the network instead of serving that copy for the key's whole TTL. */
@@ -22,9 +30,17 @@ interface Stored {
 	storedAt: number;
 }
 
+interface Fresh extends Stored {
+	expiresAt: number;
+	/** Set on a kept copy put here because it answered a failure: the error it answered. Such
+	 *  an entry is not a fetched answer, and every read of it is checked as one more answer to
+	 *  that failure. */
+	heldFor?: { error: unknown };
+}
+
 interface Entry {
 	/** Answers reads until `expiresAt`. */
-	fresh?: Stored & { expiresAt: number };
+	fresh?: Fresh;
 	/** The stand-in for a persistent layer: what a failed fetch is answered from. */
 	kept?: Stored;
 }
@@ -37,6 +53,24 @@ interface Flight {
 
 function isUsableTtl(ttlMs: number): boolean {
 	return Number.isFinite(ttlMs) && ttlMs > 0;
+}
+
+/** The caller's verdict on `copy` as an answer to `error`. A predicate that throws has not
+ *  agreed, and its exception must not replace the fetch error the caller is owed. */
+function permits<T>(
+	options: CacheWrapOptions<T> | undefined,
+	error: unknown,
+	copy: Stored,
+	now: number,
+): boolean {
+	// `null` is a remembered miss: no evidence once the source cannot be asked.
+	if (copy.value === null || copy.value === undefined) return false;
+	if (options?.staleIfError === undefined) return true;
+	try {
+		return options.staleIfError(error, now - copy.storedAt, copy.value as T) !== false;
+	} catch {
+		return false;
+	}
 }
 
 /** The default `Cache`: one process, no persistence. Each call returns an independent cache. */
@@ -87,32 +121,45 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 		options: CacheWrapOptions<T> | undefined,
 	): Stored | undefined {
 		const now = Date.now();
-		function mayAnswer(copy: Stored): boolean {
-			return options?.staleIfError?.(error, now - copy.storedAt) !== false;
-		}
-
 		const entry = entries.get(key);
 		const kept = options?.persist === false ? undefined : entry?.kept;
-		// A kept `null` is a remembered miss past its TTL: no evidence, so the error surfaces.
 		if (
 			entry !== undefined &&
 			kept !== undefined &&
-			kept.value !== null &&
-			kept.value !== undefined &&
 			now - kept.storedAt <= maxStaleMs &&
-			mayAnswer(kept)
+			permits(options, error, kept, now)
 		) {
+			// Held, so that re-reads during an outage do not each run the fetcher. Never over a
+			// fetched value still inside its TTL (a failed refresh must not shorten its life or
+			// put an older copy in front of it).
+			const current = entry.fresh;
+			const free = current === undefined || current.expiresAt <= now || current.heldFor !== undefined;
 			const hold = Math.min(ttlMs, STALE_HOLD_MS);
-			if (isUsableTtl(hold)) {
+			if (free && isUsableTtl(hold)) {
 				// `storedAt` stays the kept copy's own: its age keeps growing while it is held.
-				entry.fresh = { value: kept.value, storedAt: kept.storedAt, expiresAt: now + hold };
+				entry.fresh = {
+					value: kept.value,
+					storedAt: kept.storedAt,
+					expiresAt: now + hold,
+					heldFor: { error },
+				};
 			}
 			return kept;
 		}
 		// The fresh copy a refresh skipped was a valid answer a moment ago, and it is the only
 		// one a key outside the kept layer has.
-		if (skipped !== undefined && mayAnswer(skipped)) return skipped;
+		if (skipped !== undefined && permits(options, error, skipped, now)) return skipped;
 		return undefined;
+	}
+
+	/** Whether a held copy answers THIS read: the conditions under which it answered the
+	 *  failure, asked again for this caller and the copy's present age. */
+	function holdAnswers<T>(held: Fresh, now: number, options: CacheWrapOptions<T> | undefined): boolean {
+		return (
+			options?.persist !== false &&
+			now - held.storedAt <= maxStaleMs &&
+			permits(options, held.heldFor?.error, held, now)
+		);
 	}
 
 	async function load<T>(
@@ -152,10 +199,18 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 		const now = Date.now();
 		const entry = entries.get(key);
 		const fresh = entry?.fresh !== undefined && entry.fresh.expiresAt > now ? entry.fresh : undefined;
-		if (entry !== undefined && fresh !== undefined && options?.refresh !== true) {
+		if (
+			entry !== undefined &&
+			fresh !== undefined &&
+			options?.refresh !== true &&
+			(fresh.heldFor === undefined || holdAnswers(fresh, now, options))
+		) {
 			put(key, entry);
 			return Promise.resolve(fresh.value as T);
 		}
+		// A held copy is the kept one under another name: only a FETCHED value counts as the
+		// answer a refresh skipped.
+		const skipped = fresh?.heldFor === undefined ? fresh : undefined;
 
 		// Joined refresh or not: a second request would buy the same answer twice.
 		const running = flights.get(key);
@@ -170,7 +225,7 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 		});
 		const flight: Flight = { promise, detached: false };
 		flights.set(key, flight);
-		settle(load(flight, key, ttlMs, fetcher, fresh, options));
+		settle(load(flight, key, ttlMs, fetcher, skipped, options));
 		return promise;
 	}
 
@@ -178,8 +233,13 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 		const now = Date.now();
 		const entry = entries.get(key);
 		// The newest stored value first; no TTL check, the caller applies its own to the age.
-		for (const copy of [entry?.fresh, entry?.kept]) {
-			if (copy !== undefined && now - copy.storedAt <= maxStaleMs) {
+		// `maxStaleMs` bounds what is past its TTL only: a value `wrap` still serves as fresh is
+		// never hidden here.
+		const fresh = entry?.fresh;
+		for (const copy of [fresh, entry?.kept]) {
+			if (copy === undefined) continue;
+			const live = copy === fresh && fresh.expiresAt > now && fresh.heldFor === undefined;
+			if (live || now - copy.storedAt <= maxStaleMs) {
 				return Promise.resolve({ value: copy.value as T, ageMs: now - copy.storedAt });
 			}
 		}

@@ -4,7 +4,7 @@ import { redactUrl } from './redact';
 import { parseRetryAfter } from './retry';
 import { DEFAULT_TIMEOUT_MS, withTimeout } from './timeout';
 
-export { redactUrl } from './redact';
+export { redactText, redactUrl } from './redact';
 
 export interface JsonRequest {
 	/** Short module name, carried on every error. */
@@ -28,7 +28,8 @@ export interface JsonResponse {
  * One GET, one attempt, no limiter: the transport floor every provider client builds on.
  * Never throws for an HTTP status — the caller decides which statuses are definitive misses
  * (cacheable `null`) and which are failures (`toHttpError`). Throws `TimeoutError`,
- * `NetworkError` (the request or the body read failed), or `ParseError` (ok status, body not
+ * `NetworkError` (the request or the body read failed; its `cause` is a redacted summary of
+ * what the fetch implementation threw, never that object), or `ParseError` (ok status, body not
  * JSON). Sends no header of its own.
  */
 export function requestJson(fetch: FetchLike, request: JsonRequest): Promise<JsonResponse> {
@@ -47,6 +48,7 @@ export function requestJson(fetch: FetchLike, request: JsonRequest): Promise<Jso
 			} catch (cause) {
 				throw new NetworkError(`${provider}: request to ${redactUrl(url)} failed`, {
 					provider,
+					url,
 					cause,
 				});
 			}
@@ -71,6 +73,7 @@ export function requestJson(fetch: FetchLike, request: JsonRequest): Promise<Jso
 			} catch (cause) {
 				throw new NetworkError(`${provider}: reading the answer of ${redactUrl(url)} failed`, {
 					provider,
+					url,
 					cause,
 				});
 			}

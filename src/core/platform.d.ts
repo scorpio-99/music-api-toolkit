@@ -6,6 +6,9 @@
 declare function setTimeout(callback: () => void, ms?: number): unknown;
 declare function clearTimeout(handle: unknown): void;
 
+// Read behind a `typeof` check only: the limiters fall back to the wall clock without it.
+declare var performance: { now(): number } | undefined;
+
 interface AbortSignal {
 	readonly aborted: boolean;
 }
