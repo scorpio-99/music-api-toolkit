@@ -9,8 +9,11 @@ declare function clearTimeout(handle: unknown): void;
 // Read behind a `typeof` check only: the limiters fall back to the wall clock without it.
 declare var performance: { now(): number } | undefined;
 
+// Kept in step with `AbortSignalLike` (`fetch.ts`), the published stand-in for this global.
 interface AbortSignal {
 	readonly aborted: boolean;
+	addEventListener(type: 'abort', listener: () => void, options?: { once?: boolean }): void;
+	removeEventListener(type: 'abort', listener: () => void): void;
 }
 
 interface AbortController {

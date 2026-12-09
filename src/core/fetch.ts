@@ -14,10 +14,37 @@ export interface FetchResponseLike {
 	text(): Promise<string>;
 }
 
+/**
+ * The part of an abort signal the library relies on, and the type a hand-written fetch can
+ * expect when the project has no platform types at all.
+ *
+ * The global `AbortSignal` is never named in a public signature: `src/` is compiled with
+ * neither the DOM lib nor Node's types, and the declarations that stand in for them
+ * (`platform.d.ts`) are not published. A bare `AbortSignal` in the built `.d.ts` files is
+ * therefore TS2304 for a consumer who has neither lib and does not set `skipLibCheck`.
+ */
+export interface AbortSignalLike {
+	readonly aborted: boolean;
+	addEventListener(type: 'abort', listener: () => void, options?: { once?: boolean }): void;
+	removeEventListener(type: 'abort', listener: () => void): void;
+}
+
+/**
+ * The abort signal a request carries: the platform's own `AbortSignal` type where the
+ * consumer's project declares one (the DOM lib, `@types/node`, React Native's types), else
+ * `AbortSignalLike`. Looked up through `typeof globalThis`, which resolves in every project,
+ * so the global `fetch` stays assignable to `FetchLike` without a cast (its `init.signal`
+ * wants the full platform type, which no small structural type satisfies) while the published
+ * types still compile where no such global exists.
+ */
+export type PlatformAbortSignal = typeof globalThis extends { AbortSignal: { prototype: infer S } }
+	? S
+	: AbortSignalLike;
+
 /** The part of `RequestInit` the library sends. Every request is a GET. */
 export interface FetchInitLike {
 	headers?: Record<string, string>;
-	signal?: AbortSignal;
+	signal?: PlatformAbortSignal;
 }
 
 /** Any fetch implementation: the platform `fetch`, a framework's replacement, a test fake.

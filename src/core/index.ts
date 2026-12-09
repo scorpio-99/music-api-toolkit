@@ -14,9 +14,11 @@ export {
 } from './errors';
 export {
 	resolveFetch,
+	type AbortSignalLike,
 	type FetchInitLike,
 	type FetchLike,
 	type FetchResponseLike,
+	type PlatformAbortSignal,
 	type ResponseHeadersLike,
 } from './fetch';
 export { DEFAULT_TIMEOUT_MS, MAX_TIMER_MS, sleep, withTimeout } from './timeout';

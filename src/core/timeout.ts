@@ -1,4 +1,5 @@
 import { TimeoutError } from './errors';
+import type { PlatformAbortSignal } from './fetch';
 
 /** Default per-request budget. A runtime's fetch may have no timeout of its own: a stalled
  *  connection then holds its caller, and the limiter slot it occupies, for a minute or more. */
@@ -32,7 +33,7 @@ export function sleep(ms: number): Promise<void> {
  */
 export function withTimeout<T>(
 	timeoutMs: number,
-	run: (signal: AbortSignal) => Promise<T>,
+	run: (signal: PlatformAbortSignal) => Promise<T>,
 	options?: { provider?: string },
 ): Promise<T> {
 	// One mechanism on every runtime: `AbortSignal.timeout` is missing on some mobile runtimes
