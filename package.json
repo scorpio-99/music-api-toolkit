@@ -1,0 +1,159 @@
+{
+	"name": "music-api-toolkit",
+	"version": "0.1.0",
+	"description": "Typed, fetch-based clients for Apple Music, MusicBrainz, Wikidata, Wikipedia and Ticketmaster, with an id-first bridge between them. Zero dependencies; runs on Node, React Native and in browsers.",
+	"keywords": [
+		"apple-music",
+		"apple-music-api",
+		"musicbrainz",
+		"wikidata",
+		"wikipedia",
+		"ticketmaster",
+		"concerts",
+		"music-api",
+		"music-metadata",
+		"artist-metadata",
+		"typescript",
+		"react-native",
+		"expo",
+		"fetch",
+		"api-client",
+		"developer-token",
+		"mbid",
+		"pageviews"
+	],
+	"license": "MIT",
+	"author": "Scorpio-99",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/scorpio-99/music-api-toolkit.git"
+	},
+	"homepage": "https://github.com/scorpio-99/music-api-toolkit#readme",
+	"bugs": {
+		"url": "https://github.com/scorpio-99/music-api-toolkit/issues"
+	},
+	"type": "module",
+	"sideEffects": false,
+	"engines": {
+		"node": ">=20"
+	},
+	"files": [
+		"dist"
+	],
+	"main": "./dist/index.cjs",
+	"module": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"import": {
+				"types": "./dist/index.d.ts",
+				"default": "./dist/index.js"
+			},
+			"require": {
+				"types": "./dist/index.d.cts",
+				"default": "./dist/index.cjs"
+			}
+		},
+		"./core": {
+			"import": {
+				"types": "./dist/core.d.ts",
+				"default": "./dist/core.js"
+			},
+			"require": {
+				"types": "./dist/core.d.cts",
+				"default": "./dist/core.cjs"
+			}
+		},
+		"./wikimedia": {
+			"import": {
+				"types": "./dist/wikimedia.d.ts",
+				"default": "./dist/wikimedia.js"
+			},
+			"require": {
+				"types": "./dist/wikimedia.d.cts",
+				"default": "./dist/wikimedia.cjs"
+			}
+		},
+		"./wikidata": {
+			"import": {
+				"types": "./dist/wikidata.d.ts",
+				"default": "./dist/wikidata.js"
+			},
+			"require": {
+				"types": "./dist/wikidata.d.cts",
+				"default": "./dist/wikidata.cjs"
+			}
+		},
+		"./wikipedia": {
+			"import": {
+				"types": "./dist/wikipedia.d.ts",
+				"default": "./dist/wikipedia.js"
+			},
+			"require": {
+				"types": "./dist/wikipedia.d.cts",
+				"default": "./dist/wikipedia.cjs"
+			}
+		},
+		"./musicbrainz": {
+			"import": {
+				"types": "./dist/musicbrainz.d.ts",
+				"default": "./dist/musicbrainz.js"
+			},
+			"require": {
+				"types": "./dist/musicbrainz.d.cts",
+				"default": "./dist/musicbrainz.cjs"
+			}
+		},
+		"./identity": {
+			"import": {
+				"types": "./dist/identity.d.ts",
+				"default": "./dist/identity.js"
+			},
+			"require": {
+				"types": "./dist/identity.d.cts",
+				"default": "./dist/identity.cjs"
+			}
+		},
+		"./apple-music": {
+			"import": {
+				"types": "./dist/apple-music.d.ts",
+				"default": "./dist/apple-music.js"
+			},
+			"require": {
+				"types": "./dist/apple-music.d.cts",
+				"default": "./dist/apple-music.cjs"
+			}
+		},
+		"./ticketmaster": {
+			"import": {
+				"types": "./dist/ticketmaster.d.ts",
+				"default": "./dist/ticketmaster.js"
+			},
+			"require": {
+				"types": "./dist/ticketmaster.d.cts",
+				"default": "./dist/ticketmaster.cjs"
+			}
+		},
+		"./package.json": "./package.json"
+	},
+	"scripts": {
+		"build": "tsup",
+		"typecheck": "tsc --noEmit -p tsconfig.src.json && tsc --noEmit -p tsconfig.json",
+		"lint": "eslint .",
+		"format": "prettier --write .",
+		"format:check": "prettier --check .",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"check": "npm run lint && npm run typecheck && npm run test && npm run build"
+	},
+	"devDependencies": {
+		"@eslint/js": "^10.0.1",
+		"@types/node": "^22.0.0",
+		"eslint": "^10.16.0",
+		"prettier": "^3.10.2",
+		"tsup": "^8.5.1",
+		"typescript": "~6.0.3",
+		"typescript-eslint": "^8.75.0",
+		"vitest": "~4.0.18"
+	}
+}

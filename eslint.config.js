@@ -1,0 +1,66 @@
+import eslint from '@eslint/js';
+import tseslint from 'typescript-eslint';
+
+export default tseslint.config(
+	{ ignores: ['dist/', 'coverage/', 'node_modules/', '**/*.d.ts'] },
+	eslint.configs.recommended,
+	...tseslint.configs.recommendedTypeChecked,
+	{
+		languageOptions: {
+			parserOptions: {
+				projectService: { allowDefaultProject: ['eslint.config.js'] },
+				tsconfigRootDir: import.meta.dirname,
+			},
+		},
+		rules: {
+			'no-console': 'error',
+			'func-style': ['error', 'declaration'],
+			'@typescript-eslint/consistent-type-imports': ['error', { fixStyle: 'inline-type-imports' }],
+			'@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', caughtErrors: 'none' }],
+			// A cache or a limiter hands callers the error it was given, whatever its type.
+			'@typescript-eslint/prefer-promise-reject-errors': ['error', { allowThrowingUnknown: true }],
+			'no-restricted-syntax': [
+				'error',
+				{ selector: 'ExportDefaultDeclaration', message: 'Named exports only.' },
+				{
+					selector: "MemberExpression[object.name='process'][property.name='env']",
+					message:
+						'Configuration is passed in explicitly; the library never reads the environment.',
+				},
+			],
+		},
+	},
+	{
+		// The library runs on Node, React Native and in browsers: nothing Node-only in `src/`.
+		files: ['src/**/*.ts'],
+		rules: {
+			'no-restricted-globals': [
+				'error',
+				'process',
+				'Buffer',
+				'__dirname',
+				'__filename',
+				'require',
+				'window',
+				'document',
+			],
+			'no-restricted-imports': [
+				'error',
+				{ patterns: [{ group: ['node:*'], message: 'No Node-only module in library code.' }] },
+			],
+		},
+	},
+	{
+		// The build and test tools read their configuration from a default export.
+		files: ['*.config.ts', '*.config.js'],
+		rules: { 'no-restricted-syntax': 'off' },
+	},
+	{
+		files: ['test/**/*.ts'],
+		rules: {
+			'@typescript-eslint/unbound-method': 'off',
+			'@typescript-eslint/require-await': 'off',
+			'func-style': 'off',
+		},
+	},
+);

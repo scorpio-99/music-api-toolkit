@@ -1,0 +1,11 @@
+{
+	// `src/` alone, with neither the DOM lib nor Node's types: the only platform globals in
+	// scope are the ones declared in `src/**/platform.d.ts`, so a Node-only or browser-only API
+	// in library code fails this check.
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"types": []
+	},
+	"include": ["src/**/*.ts"],
+	"exclude": ["node_modules", "dist", "coverage"]
+}
