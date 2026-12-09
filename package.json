@@ -140,7 +140,7 @@
 		"build": "tsup",
 		"prepack": "npm run build",
 		"typecheck": "tsc --noEmit -p tsconfig.src.json && tsc --noEmit -p tsconfig.json",
-		"typecheck:dist": "tsc --ignoreConfig --noEmit --strict --target es2022 --lib es2022 --module esnext --moduleResolution bundler --skipLibCheck false dist/*.d.ts",
+		"typecheck:dist": "node scripts/typecheck-dist.mjs",
 		"lint": "eslint .",
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
