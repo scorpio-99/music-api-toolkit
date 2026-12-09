@@ -19,12 +19,17 @@ export interface WikipediaLicenseInfo {
 	url: string;
 }
 
+/** The place of a request in the Wikimedia gate's queue: `high` for a read a person is
+ *  waiting on, `low` for background work that may wait behind everything else. */
+export type WikipediaRequestPriority = 'high' | 'normal' | 'low';
+
 /** Per-call options every method accepts. */
 export interface WikipediaRequestOptions {
-	/** Passed to the Wikimedia gate: `high` for a read a person is waiting on. Default
-	 *  "normal". */
-	priority?: 'high' | 'normal';
-	/** Skip the cache read; the result is still written. Default false. */
+	/** Passed to the Wikimedia gate. Default "normal". */
+	priority?: WikipediaRequestPriority;
+	/** Go to the network instead of answering from the cache; the result is written. If the
+	 *  request fails the call rejects — it is never answered from a stored copy. Default
+	 *  false. */
 	refresh?: boolean;
 }
 
@@ -65,13 +70,14 @@ export interface WikipediaBiographyOptions {
 	/** Only the lead section (`exintro`). Default false: on some editions the lead is a
 	 *  one-sentence stub while the body holds the biography. */
 	introOnly?: boolean;
-	/** A cleaned text shorter than this is no biography (stub, shell page). Default 40. */
+	/** A cleaned text shorter than this is no biography (stub, shell page). Default 40. An
+	 *  empty text is none whatever the value, 0 included. */
 	minLength?: number;
 	/** A cleaned text at least this long ends the language walk. Shorter ones are kept as
 	 *  candidates and the walk continues; the longest candidate wins. Default 120. */
 	preferredLength?: number;
 	/** When the text does not end on a sentence terminator it is cut back to the last one,
-	 *  unless that would leave fewer than this many characters. Default 120. */
+	 *  unless that would leave fewer than this many characters. Default 122. */
 	minLengthAfterSentenceTrim?: number;
 	/** Characters that end a sentence. Default [".", "!", "?", "。", "！", "？", "।", "۔"]. */
 	sentenceTerminators?: readonly string[];
@@ -99,8 +105,8 @@ export interface WikipediaBiography {
 		/** Always true: an extract has its markup, headings and pronunciation aids removed.
 		 *  The licence requires saying so ("adapted from"). */
 		modified: true;
-		/** The text is shorter than the article: the API cut it at `maxChars`, or the clean-up
-		 *  trimmed it back to a sentence end. */
+		/** The text is shorter than the article: the API cut it at `maxChars`, the clean-up
+		 *  trimmed it back to a sentence end, or only the lead section was read (`introOnly`). */
 		truncated: boolean;
 	};
 }
@@ -154,8 +160,8 @@ export interface WikipediaPageviewSeries {
 	/** The article read: `title` trimmed and in its space form. */
 	article: WikipediaArticle;
 	window: WikipediaResolvedPageviewWindow;
-	access: string;
-	agent: string;
+	access: WikipediaPageviewAccess;
+	agent: WikipediaPageviewAgent;
 	/** Only buckets the API returned; a day or month without views may be absent. */
 	points: WikipediaPageviewPoint[];
 	/** Sum of `points`. 0 when the API has no data for this title (HTTP 404). */
@@ -173,7 +179,9 @@ export interface WikipediaPageviewTotal {
 export interface WikipediaPageviewSpikeOptions {
 	/** Length of the recent period, in days. Default 7. */
 	recentDays?: number;
-	/** Length of the baseline period before it, in days. Default 53. */
+	/** Length of the baseline period before it, in days. Default 53. The whole period must be
+	 *  there to be compared with: a window that holds fewer days, or data that only starts
+	 *  after the period's first day (a young article), gives no judgement (null). */
 	baselineDays?: number;
 	/** recent daily average / baseline daily average needed for `spiking`. Default 2.5. */
 	minRatio?: number;
@@ -195,6 +203,18 @@ export interface WikipediaPageviewSpike {
 
 // --- Client ------------------------------------------------------------------------------
 
+/** Cache lifetimes in ms. */
+export interface WikipediaTtlConfig {
+	/** Raw extract per article, hits. Default 7 days. */
+	biographyMs: number;
+	/** Missing page / disambiguation page / empty extract. Default: same as `biographyMs`. */
+	biographyMissMs: number;
+	/** Monthly pageview series. Default 7 days. */
+	pageviewsMonthlyMs: number;
+	/** Daily pageview series. Default 1 day. */
+	pageviewsDailyMs: number;
+}
+
 export interface WikipediaClientConfig {
 	/** The shared Wikimedia client. Every request of this module goes through its gate; pass
 	 *  the SAME instance to the wikidata client, or the two will exceed the per-client limits. */
@@ -208,17 +228,8 @@ export interface WikipediaClientConfig {
 	languages?: readonly string[];
 	biography?: WikipediaBiographyOptions;
 	pageviews?: WikipediaPageviewDefaults;
-	/** Cache lifetimes in ms. */
-	ttl?: {
-		/** Raw extract per article, hits. Default 7 days. */
-		biography?: number;
-		/** Missing page / disambiguation page / empty extract. Default: same as `biography`. */
-		biographyMiss?: number;
-		/** Monthly pageview series. Default 7 days. */
-		pageviewsMonthly?: number;
-		/** Daily pageview series. Default 1 day. */
-		pageviewsDaily?: number;
-	};
+	/** Overrides of the cache lifetimes. */
+	ttl?: Partial<WikipediaTtlConfig>;
 	/** Clock for the pageview windows, for tests and deterministic windows. Default:
 	 *  `Date.now`. */
 	now?: () => number;
@@ -228,9 +239,10 @@ export interface WikipediaClient {
 	/**
 	 * The biography extract of the first preferred language that has a long enough one, else
 	 * the longest shorter candidate. Resolves `null` when no preferred language yields one (no
-	 * title, page missing, disambiguation page, text under `minLength`). Rejects with a typed
-	 * error when a request it needed failed — it never answers with a later language because an
-	 * earlier one failed, which would make the result flip between calls. Rejects with
+	 * title, page missing, disambiguation page, text empty or under `minLength`). Rejects with
+	 * a typed error when a request it needed failed — it never answers with a later language
+	 * because an earlier one failed, which would make the result flip between calls, and never
+	 * with a stored copy in place of the failure. Rejects with
 	 * `TypeError` for an invalid language code or title. At most one Action API request per
 	 * language tried.
 	 */
@@ -239,7 +251,7 @@ export interface WikipediaClient {
 		options?: WikipediaRequestOptions,
 	): Promise<WikipediaBiography | null>;
 	/** One article's pageviews. HTTP 404 ("no data for this title") is a series with
-	 *  `total: 0`; every other failure rejects. */
+	 *  `total: 0`; every other failure rejects, and is never answered from a stored copy. */
 	getPageviews(
 		article: WikipediaArticle,
 		options?: WikipediaPageviewOptions,
@@ -252,7 +264,8 @@ export interface WikipediaClient {
 		options?: WikipediaPageviewOptions,
 	): Promise<WikipediaPageviewTotal>;
 	/** `measurePageviewSpike` over a daily window of `recentDays + baselineDays` for the
-	 *  articles, read one after another. `null`: not enough data to judge. */
+	 *  articles, read one after another. `null`: not enough data to judge (no article, too few
+	 *  days with data, or data that does not reach back over the whole baseline). */
 	getPageviewSpike(
 		articles: readonly WikipediaArticle[],
 		options?: WikipediaPageviewSpikeOptions & WikipediaRequestOptions,

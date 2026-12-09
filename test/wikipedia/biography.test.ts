@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { HttpError } from '../../src/core/index';
+import { describe, expect, it, vi } from 'vitest';
+import { HttpError, createMemoryCache, type Cache, type CacheWrapOptions } from '../../src/core/index';
 import { WikimediaApiError } from '../../src/wikimedia/index';
 import {
 	WIKIPEDIA_TEXT_LICENSE,
@@ -122,6 +122,36 @@ describe('getBiography: one article', () => {
 		expect(wikimedia.actions[0]?.params).toMatchObject({ exintro: '1', exchars: '600' });
 	});
 
+	it('reports a lead-only text as truncated, cut or not', async () => {
+		const wikimedia = fakeWikimedia({
+			action: () => extractAnswer({ title: 'T', html: paragraphs(LONG) }),
+		});
+		const whole = createWikipediaClient({ wikimedia: wikimedia.client });
+		const lead = createWikipediaClient({ wikimedia: wikimedia.client, biography: { introOnly: true } });
+		expect((await whole.getBiography({ lang: 'en', title: 'T' }))?.attribution.truncated).toBe(false);
+		expect((await lead.getBiography({ lang: 'en', title: 'T' }))?.attribution).toMatchObject({
+			modified: true,
+			truncated: true,
+		});
+	});
+
+	it('passes each priority to the gate as given', async () => {
+		const wikimedia = fakeWikimedia({
+			action: () => extractAnswer({ title: 'T', html: paragraphs(LONG) }),
+		});
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache: false });
+		for (const priority of ['high', 'normal', 'low'] as const) {
+			await wikipedia.getBiography({ lang: 'en', title: 'T' }, { priority });
+		}
+		await wikipedia.getBiography({ lang: 'en', title: 'T' });
+		expect(wikimedia.actions.map((call) => call.options?.priority)).toEqual([
+			'high',
+			'normal',
+			'low',
+			undefined,
+		]);
+	});
+
 	it('rejects with TypeError for an invalid language or title, before any request', async () => {
 		const wikimedia = fakeWikimedia();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, languages: ['en', 'de'] });
@@ -238,6 +268,75 @@ describe('getBiography: the language walk', () => {
 		expect(hosts(wikimedia.actions)).toEqual(['en.wikipedia.org']);
 	});
 
+	it('reads only the own entries of `titles`', async () => {
+		const wikimedia = fakeWikimedia();
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
+		// A well-formed language code that every object inherits a property for.
+		expect(await wikipedia.getBiography({ titles: { en: 'A' }, languages: ['constructor'] })).toBeNull();
+		expect(wikimedia.actions).toEqual([]);
+	});
+
+	describe('the default length guards', () => {
+		/** One sentence of exactly `length` characters. */
+		const exact = (length: number) => `A${'a'.repeat(length - 2)}.`;
+
+		async function walk(enLength: number) {
+			const wikimedia = fakeWikimedia({
+				action: byHost({
+					'en.wikipedia.org': paragraphs(exact(enLength)),
+					'de.wikipedia.org': paragraphs(LONG_DE),
+				}),
+			});
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, languages: ['en', 'de'] });
+			const both = await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } });
+			const requests = wikimedia.actions.length;
+			const alone = await wikipedia.getBiography({ lang: 'en', title: 'A' });
+			return { both, requests, alone };
+		}
+
+		it('39 characters are no biography', async () => {
+			const { both, alone } = await walk(39);
+			expect(alone).toBeNull();
+			expect(both?.lang).toBe('de');
+		});
+
+		it('40 characters are one, and a candidate a longer language beats', async () => {
+			const { both, requests, alone } = await walk(40);
+			expect(alone?.text).toHaveLength(40);
+			expect(both?.lang).toBe('de');
+			expect(requests).toBe(2);
+		});
+
+		it('119 characters do not end the walk', async () => {
+			const { both, requests, alone } = await walk(119);
+			expect(alone?.text).toHaveLength(119);
+			expect(both?.lang).toBe('de');
+			expect(requests).toBe(2);
+		});
+
+		it('120 characters end it: the next language is never read', async () => {
+			const { both, requests } = await walk(120);
+			expect(both).toMatchObject({ lang: 'en' });
+			expect(both?.text).toHaveLength(120);
+			expect(requests).toBe(1);
+		});
+
+		it('a text is cut back to a sentence only when 122 characters remain', async () => {
+			const read = async (length: number) => {
+				const wikimedia = fakeWikimedia({
+					action: () =>
+						extractAnswer({ title: 'T', html: paragraphs(`${exact(length)} And then a tail`) }),
+				});
+				const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
+				return wikipedia.getBiography({ lang: 'en', title: 'T' });
+			};
+			expect((await read(121))?.text).toBe(`${exact(121)} And then a tail`);
+			expect((await read(121))?.attribution.truncated).toBe(false);
+			expect((await read(122))?.text).toBe(exact(122));
+			expect((await read(122))?.attribution.truncated).toBe(true);
+		});
+	});
+
 	it('takes the thresholds as options', async () => {
 		const wikimedia = fakeWikimedia({
 			action: byHost({
@@ -263,7 +362,7 @@ describe('getBiography: the language walk', () => {
 });
 
 describe('getBiography: misses', () => {
-	const TTL = { biography: 5_000, biographyMiss: 1_000 };
+	const TTL = { biographyMs: 5_000, biographyMissMs: 1_000 };
 
 	async function read(answer: unknown) {
 		const wikimedia = fakeWikimedia({ action: () => answer });
@@ -329,13 +428,50 @@ describe('getBiography: misses', () => {
 		expect(cache.writes[0]?.ttlMs).toBe(1_000);
 	});
 
+	it('an empty text is null even with a minimum length of 0', async () => {
+		for (const html of ['', '<h2>Members</h2>', '<p> </p>', '<p>(<span class="IPA">ˈɛɡ</span>)</p>']) {
+			const wikimedia = fakeWikimedia({ action: () => extractAnswer({ title: 'Example', html }) });
+			const wikipedia = createWikipediaClient({
+				wikimedia: wikimedia.client,
+				biography: { minLength: 0 },
+			});
+			expect(await wikipedia.getBiography({ lang: 'en', title: 'Example' })).toBeNull();
+		}
+	});
+
+	it('a minimum length of 0 lets the shortest text through, and an empty language is walked past', async () => {
+		const wikimedia = fakeWikimedia({
+			action: byHost({ 'en.wikipedia.org': '<h2>Members</h2>', 'de.wikipedia.org': '<p>A.</p>' }),
+		});
+		const wikipedia = createWikipediaClient({
+			wikimedia: wikimedia.client,
+			languages: ['en', 'de'],
+			biography: { minLength: 0 },
+		});
+		expect(await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } })).toMatchObject({
+			text: 'A.',
+			lang: 'de',
+		});
+	});
+
+	it('a transform that empties the text leaves no biography', async () => {
+		const wikimedia = fakeWikimedia({
+			action: () => extractAnswer({ title: 'Example', html: paragraphs(LONG) }),
+		});
+		const wikipedia = createWikipediaClient({
+			wikimedia: wikimedia.client,
+			biography: { minLength: 0, cleanup: { en: { transform: () => '' } } },
+		});
+		expect(await wikipedia.getBiography({ lang: 'en', title: 'Example' })).toBeNull();
+	});
+
 	it('the miss TTL defaults to the hit TTL', async () => {
 		const wikimedia = fakeWikimedia({ action: () => extractAnswer({ title: 'Example', missing: true }) });
 		const cache = recordingCache();
 		const wikipedia = createWikipediaClient({
 			wikimedia: wikimedia.client,
 			cache,
-			ttl: { biography: 5_000 },
+			ttl: { biographyMs: 5_000 },
 		});
 		await wikipedia.getBiography({ lang: 'en', title: 'Example' });
 		expect(cache.writes[0]?.ttlMs).toBe(5_000);
@@ -500,6 +636,117 @@ describe('getBiography: cache', () => {
 		expect(cache.writes).toHaveLength(2);
 	});
 
+	describe('a failed read is never answered from a stored copy', () => {
+		const failure = new HttpError('synthetic', {
+			provider: 'wikimedia',
+			status: 503,
+			url: 'https://en.wikipedia.org/w/api.php',
+		});
+
+		/** A client over the default cache whose article can be switched to failing. */
+		function switchable(first: unknown, cache?: Cache) {
+			let answer: unknown = first;
+			const wikimedia = fakeWikimedia({
+				action: () => {
+					if (answer instanceof Error) throw answer;
+					return answer;
+				},
+			});
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache });
+			return { wikimedia, wikipedia, set: (next: unknown) => (answer = next) };
+		}
+
+		it('a failed refresh rejects although a text is stored', async () => {
+			const world = switchable(extractAnswer({ title: 'T', html: paragraphs(LONG) }));
+			expect((await world.wikipedia.getBiography({ lang: 'en', title: 'T' }))?.text).toBe(LONG);
+
+			world.set(failure);
+			expect(
+				await rejectionOf(
+					world.wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true }),
+				),
+			).toBe(failure);
+			// Every refresh asks again; none is answered from the copy the first one skipped.
+			expect(
+				await rejectionOf(
+					world.wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true }),
+				),
+			).toBe(failure);
+			expect(world.wikimedia.actions).toHaveLength(3);
+		});
+
+		it('a failed refresh rejects although a miss is remembered', async () => {
+			const world = switchable(extractAnswer({ title: 'T', missing: true }));
+			expect(await world.wikipedia.getBiography({ lang: 'en', title: 'T' })).toBeNull();
+
+			world.set(failure);
+			expect(
+				await rejectionOf(
+					world.wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true }),
+				),
+			).toBe(failure);
+		});
+
+		it('a failed refresh of the first language does not hand out the second', async () => {
+			let failing = false;
+			const wikimedia = fakeWikimedia({
+				action: (call) => {
+					if (failing && call.host === 'en.wikipedia.org') throw failure;
+					return extractAnswer({ title: 'T', html: paragraphs(SHORT) });
+				},
+			});
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, languages: ['en', 'de'] });
+			await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } });
+			failing = true;
+			expect(
+				await rejectionOf(
+					wikipedia.getBiography({ titles: { en: 'A', de: 'B' } }, { refresh: true }),
+				),
+			).toBe(failure);
+		});
+
+		it('an expired text does not answer a failure without refresh either', async () => {
+			vi.useFakeTimers();
+			try {
+				const world = switchable(
+					extractAnswer({ title: 'T', html: paragraphs(LONG) }),
+					createMemoryCache(),
+				);
+				await world.wikipedia.getBiography({ lang: 'en', title: 'T' });
+				world.set(failure);
+				// Inside the TTL the stored text is the answer and nothing is asked.
+				expect((await world.wikipedia.getBiography({ lang: 'en', title: 'T' }))?.text).toBe(LONG);
+				expect(world.wikimedia.actions).toHaveLength(1);
+
+				vi.advanceTimersByTime(7 * 24 * 60 * 60 * 1000 + 1);
+				expect(await rejectionOf(world.wikipedia.getBiography({ lang: 'en', title: 'T' }))).toBe(
+					failure,
+				);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('tells the cache so on every read', async () => {
+			const seen: CacheWrapOptions<unknown>[] = [];
+			const inner = recordingCache();
+			const cache: Cache = {
+				...inner,
+				wrap: (key, ttlMs, fetcher, options) => {
+					if (options !== undefined) seen.push(options as CacheWrapOptions<unknown>);
+					return inner.wrap(key, ttlMs, fetcher, options);
+				},
+			};
+			const world = switchable(extractAnswer({ title: 'T', html: paragraphs(LONG) }), cache);
+			await world.wikipedia.getBiography({ lang: 'en', title: 'T' });
+			await world.wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true });
+			expect(seen.map((options) => options.refresh)).toEqual([false, true]);
+			for (const options of seen) {
+				expect(options.staleIfError?.(failure, 0, { title: 'T', html: 'x' })).toBe(false);
+			}
+		});
+	});
+
 	it.each([
 		['the default cache', undefined],
 		['no cache at all', false as const],
@@ -542,7 +789,7 @@ describe('getBiography: the two-language configuration', () => {
 				maxChars: 1500,
 				minLength: 40,
 				preferredLength: 120,
-				minLengthAfterSentenceTrim: 120,
+				minLengthAfterSentenceTrim: 122,
 				sentenceTerminators: ['.'],
 				cleanup: { '*': mergeCleanupRules(enBiographyCleanup, deBiographyCleanup) },
 			},

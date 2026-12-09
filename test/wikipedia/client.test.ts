@@ -37,7 +37,10 @@ describe('createWikipediaClient', () => {
 		['a zero extract length', { biography: { maxChars: 0 } }],
 		['a negative minimum length', { biography: { minLength: -1 } }],
 		['an empty sentence terminator', { biography: { sentenceTerminators: ['.', ''] } }],
-		['a zero TTL', { ttl: { biography: 0 } }],
+		['a zero TTL', { ttl: { biographyMs: 0 } }],
+		['a negative miss TTL', { ttl: { biographyMissMs: -1 } }],
+		['a pageview TTL that is no number', { ttl: { pageviewsDailyMs: Number.NaN } }],
+		['an unknown agent', { pageviews: { agent: 'robot' as 'spider' } }],
 		['a negative publishing lag', { pageviews: { dayPublishLagDays: -1 } }],
 		['an unknown access', { pageviews: { access: 'tablet' as 'desktop' } }],
 		['a malformed default window', { pageviews: { window: { kind: 'months', count: 0 } } }],
@@ -80,7 +83,7 @@ describe('createWikipediaClient', () => {
 			wikimedia: wikimedia.client,
 			cache,
 			now: () => NOW,
-			ttl: { pageviewsMonthly: 111, pageviewsDaily: 222 },
+			ttl: { pageviewsMonthlyMs: 111, pageviewsDailyMs: 222 },
 		});
 		await wikipedia.getPageviews({ lang: 'en', title: 'T' });
 		await wikipedia.getPageviews({ lang: 'en', title: 'T' }, { window: { kind: 'days', count: 7 } });

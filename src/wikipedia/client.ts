@@ -88,7 +88,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		configured('pageviews.window', () => resolvePageviewWindow(window, Date.UTC(2020, 0, 15)));
 	}
 
-	const biographyTtl = positive('ttl.biography', config.ttl?.biography ?? 7 * DAY_MS);
+	const biographyTtlMs = positive('ttl.biographyMs', config.ttl?.biographyMs ?? 7 * DAY_MS);
 	const context: WikipediaContext = {
 		wikimedia,
 		cache: resolveCache(config.cache),
@@ -114,10 +114,13 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 			dayPublishLagDays,
 		},
 		ttl: {
-			biography: biographyTtl,
-			biographyMiss: positive('ttl.biographyMiss', config.ttl?.biographyMiss ?? biographyTtl),
-			pageviewsMonthly: positive('ttl.pageviewsMonthly', config.ttl?.pageviewsMonthly ?? 7 * DAY_MS),
-			pageviewsDaily: positive('ttl.pageviewsDaily', config.ttl?.pageviewsDaily ?? DAY_MS),
+			biographyMs: biographyTtlMs,
+			biographyMissMs: positive('ttl.biographyMissMs', config.ttl?.biographyMissMs ?? biographyTtlMs),
+			pageviewsMonthlyMs: positive(
+				'ttl.pageviewsMonthlyMs',
+				config.ttl?.pageviewsMonthlyMs ?? 7 * DAY_MS,
+			),
+			pageviewsDailyMs: positive('ttl.pageviewsDailyMs', config.ttl?.pageviewsDailyMs ?? DAY_MS),
 		},
 		now,
 	};

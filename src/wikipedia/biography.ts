@@ -1,3 +1,4 @@
+import { neverStale } from '../core/index';
 import { articleUrl, assertLang, normalizeTitle } from './article';
 import { mergeCleanupRules } from './cleanup-presets';
 import type { WikipediaContext } from './context';
@@ -19,8 +20,8 @@ import type {
  *
  * Raw, not cleaned: the cleaned text depends on rules that include functions, which cannot be
  * part of a key, and a stored cleaned text would keep being served after the rules changed.
- * `null` for the miss, not a marker object: a cache may answer a failed request from an old
- * stored value, and a remembered miss is no evidence a failure should be answered with.
+ * `null` for the miss, not a marker object: a cache never answers a failed request from a
+ * stored `null`.
  */
 export type ExtractRecord = { title: string; html: string } | null;
 
@@ -116,11 +117,15 @@ function readExtract(
 	const { ttl, biography } = context;
 	return context.cache.wrap<ExtractRecord>(
 		extractKey(article.lang, article.title, biography.maxChars, biography.introOnly),
-		ttl.biography,
+		ttl.biographyMs,
 		() => fetchExtract(context, article, options),
 		{
 			refresh: options?.refresh === true,
-			ttlFor: (record) => (record === null || record.html === '' ? ttl.biographyMiss : ttl.biography),
+			ttlFor: (record) =>
+				record === null || record.html === '' ? ttl.biographyMissMs : ttl.biographyMs,
+			// A failed read rejects, with or without `refresh`: an old text handed out in place
+			// of the failure could not be told from a current one.
+			staleIfError: neverStale,
 		},
 	);
 }
@@ -174,7 +179,8 @@ export async function getBiography(
 	request: WikipediaBiographyRequest,
 	options?: WikipediaRequestOptions,
 ): Promise<WikipediaBiography | null> {
-	const { minLength, preferredLength, minLengthAfterSentenceTrim, sentenceTerminators } = context.biography;
+	const { minLength, preferredLength, minLengthAfterSentenceTrim, sentenceTerminators, introOnly } =
+		context.biography;
 	let best: WikipediaBiography | null = null;
 
 	for (const { article, requestedTitle } of candidatesOf(context, request)) {
@@ -191,8 +197,9 @@ export async function getBiography(
 			sentenceTerminators,
 		});
 		// Second line behind the page property: stubs, shell pages and set-index pages on
-		// editions that do not mark them.
-		if (text.length < minLength) continue;
+		// editions that do not mark them. An empty text is no biography under any `minLength`,
+		// 0 included.
+		if (text === '' || text.length < minLength) continue;
 
 		const biography: WikipediaBiography = {
 			text,
@@ -206,7 +213,8 @@ export async function getBiography(
 				articleUrl: articleUrl(article.lang, record.title),
 				license: WIKIPEDIA_TEXT_LICENSE,
 				modified: true,
-				truncated,
+				// A lead section is a part of the article even when nothing was cut from it.
+				truncated: truncated || introOnly,
 			},
 		};
 		if (text.length >= preferredLength) return biography;

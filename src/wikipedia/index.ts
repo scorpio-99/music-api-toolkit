@@ -28,5 +28,7 @@ export type {
 	WikipediaPageviewTotal,
 	WikipediaPageviewWindow,
 	WikipediaRequestOptions,
+	WikipediaRequestPriority,
 	WikipediaResolvedPageviewWindow,
+	WikipediaTtlConfig,
 } from './types';

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { HttpError, RateLimitError, TimeoutError } from '../../src/core/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import {
@@ -6,6 +6,8 @@ import {
 	WikipediaResponseError,
 	createWikipediaClient,
 	type WikipediaArticle,
+	type WikipediaPageviewAccess,
+	type WikipediaPageviewAgent,
 } from '../../src/wikipedia/index';
 import { deferred, fakeResponse, flush, type Deferred } from '../core/helpers';
 import { at, fakeWikimedia, pageviewAnswer, recordingCache, rejectionOf, type JsonCall } from './fixtures';
@@ -273,6 +275,75 @@ describe('getPageviews: cache', () => {
 		await wikipedia.getPageviews(EN, { refresh: true });
 		expect(wikimedia.json).toHaveLength(2);
 		expect(cache.writes).toHaveLength(2);
+	});
+});
+
+describe('getPageviews: a failed read is never answered from a stored copy', () => {
+	const failure = new HttpError('synthetic', {
+		provider: 'wikimedia',
+		status: 503,
+		url: 'https://x.test/',
+	});
+
+	function switchable(first: unknown) {
+		let answer: unknown = first;
+		const wikimedia = fakeWikimedia({
+			json: () => {
+				if (answer instanceof Error) throw answer;
+				return answer;
+			},
+		});
+		// The default cache: the one that keeps a copy a failure could be answered from.
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		return { wikimedia, wikipedia, set: (next: unknown) => (answer = next) };
+	}
+
+	it('a failed refresh rejects although a series is stored', async () => {
+		const world = switchable(MONTHS);
+		expect((await world.wikipedia.getPageviews(EN)).total).toBe(1400);
+		world.set(failure);
+		expect(await rejectionOf(world.wikipedia.getPageviews(EN, { refresh: true }))).toBe(failure);
+		expect(await rejectionOf(world.wikipedia.getPageviewTotal([EN], { refresh: true }))).toBe(failure);
+		expect(world.wikimedia.json).toHaveLength(3);
+		// Without refresh the stored series is still the answer inside its TTL.
+		expect((await world.wikipedia.getPageviews(EN)).total).toBe(1400);
+	});
+
+	it('a failed refresh rejects although a zero is stored', async () => {
+		const world = switchable(null);
+		expect((await world.wikipedia.getPageviews(EN)).total).toBe(0);
+		world.set(failure);
+		expect(await rejectionOf(world.wikipedia.getPageviews(EN, { refresh: true }))).toBe(failure);
+	});
+
+	it('an expired series does not answer a failure without refresh either', async () => {
+		vi.useFakeTimers();
+		const world = switchable(MONTHS);
+		await world.wikipedia.getPageviews(EN);
+		world.set(failure);
+		vi.advanceTimersByTime(7 * 24 * 60 * 60 * 1000 + 1);
+		expect(await rejectionOf(world.wikipedia.getPageviews(EN))).toBe(failure);
+	});
+});
+
+describe('getPageviews: the series names what was read', () => {
+	it('carries access and agent as their unions', async () => {
+		const wikimedia = fakeWikimedia({ json: () => MONTHS });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		const series = await wikipedia.getPageviews(EN, { access: 'mobile-app', agent: 'spider' });
+		expectTypeOf(series.access).toEqualTypeOf<WikipediaPageviewAccess>();
+		expectTypeOf(series.agent).toEqualTypeOf<WikipediaPageviewAgent>();
+		expect([series.access, series.agent]).toEqual(['mobile-app', 'spider']);
+	});
+
+	it('passes a low priority to the gate', async () => {
+		const wikimedia = fakeWikimedia({ json: () => MONTHS });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		await wikipedia.getPageviewTotal([EN, DE], { priority: 'low' });
+		expect(wikimedia.json.map((call) => call.options)).toEqual([
+			{ priority: 'low' },
+			{ priority: 'low' },
+		]);
 	});
 });
 

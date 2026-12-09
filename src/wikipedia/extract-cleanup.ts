@@ -8,7 +8,8 @@ import type { WikipediaArticle, WikipediaBiographyCleanupRules, WikipediaBiograp
 // nests quantifiers over the same class.
 
 export const DEFAULT_SENTENCE_TERMINATORS: readonly string[] = ['.', '!', '?', '。', '！', '？', '।', '۔'];
-export const DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM = 120;
+/** A cut back to the last sentence end must leave at least this much text. */
+export const DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM = 122;
 
 /** Phonetic notation: IPA Extensions and Spacing Modifier Letters, which hold the stress and
  *  length marks (ˈ ˌ ː) too. */
@@ -130,9 +131,27 @@ function removeElements(
 	return result + html.slice(cursor);
 }
 
+/**
+ * Whether a `class` attribute marks a pronunciation aid: a class that is `IPA` or has `IPA` as
+ * one of its hyphen-separated parts, in any letter case. That covers the notation itself
+ * (`IPA`, `IPA nowrap`) and the language label in front of it (`IPA-label`,
+ * `IPA-label-small`); left in, the label reads "(German:)". A class that merely contains the
+ * letters (`IPAddress`, `zipalign`) is ordinary text.
+ *
+ * The class names are per the markup of the IPA templates and unverified against the live
+ * API.
+ */
+function isPronunciationClass(classes: string): boolean {
+	return classes
+		.toLowerCase()
+		.split(/\s+/)
+		.some((token) => token.split(/[-_]/).includes('ipa'));
+}
+
 /** Tags that separate blocks of text. They become a space: stripped to nothing, the last
- *  sentence of one paragraph would run into the first word of the next. */
-const BLOCK_TAG = /<\/?(?:p|br|li|ul|ol|dl|dt|dd|div|blockquote|table|tr|td|th)(?:\s[^>]*)?>/gi;
+ *  sentence of one paragraph would run into the first word of the next. The self-closed form
+ *  without a space (`<br/>`) is a separator like the others. */
+const BLOCK_TAG = /<\/?(?:p|br|li|ul|ol|dl|dt|dd|div|blockquote|table|tr|td|th)(?:\s[^>]*|\/)?>/gi;
 
 // --- Plain text --------------------------------------------------------------------------
 
@@ -215,14 +234,26 @@ function heal(text: string): string {
 		.trim();
 }
 
-/** The index of the first `(` that is never closed, or -1. */
-function unclosedParenthesis(text: string): number {
-	const starts: number[] = [];
-	for (let index = 0; index < text.length; index++) {
-		if (text[index] === '(') starts.push(index);
-		else if (text[index] === ')') starts.pop();
-	}
-	return starts[0] ?? -1;
+/**
+ * What is left of a parenthetical whose content was removed: nothing, separators only, or a
+ * label that ends in a colon with nothing behind it ("(German:)", "(pronounced: ; )").
+ * `content` is the text between the parentheses.
+ */
+function isEmptiedParenthetical(content: string): boolean {
+	const residue = content.replace(/[\s;,]+$/, '');
+	return residue === '' || residue.endsWith(':') || residue.endsWith('\uff1a');
+}
+
+/**
+ * The index of a parenthetical that opens and runs to the end of the text without closing,
+ * or -1: the first `(` behind the last `)`.
+ *
+ * Only the END of the text is looked at. A `(` that is followed by a `)` anywhere is not a
+ * cut-off parenthetical, whatever the count of the pairs says: one unmatched `(` early in the
+ * text ("a hit :-( in 1990 (her debut)") would otherwise take everything behind it along.
+ */
+function trailingUnclosedParenthesis(text: string): number {
+	return text.indexOf('(', text.lastIndexOf(')') + 1);
 }
 
 /** Terminators of scripts written without spaces: the next sentence follows directly. */
@@ -252,6 +283,12 @@ function lastSentenceEnd(text: string, terminators: readonly string[]): number {
 }
 
 const TRUNCATION_MARKER = /(?:\.\.\.|\u2026)\s*$/;
+/**
+ * Marks that close a quotation or a parenthetical BEHIND the sentence terminator: `."`, `?”`,
+ * `.)`, `.»`. A text that ends on them is complete; judged on its very last character it
+ * would be cut back by one sentence and lose a finished one ("Critics called it "a
+ * triumph."").
+ */
 const CLOSING_MARKS = /["'\u201d\u2019\u00bb)\]]+$/;
 
 export interface CleanExtractOptions extends Pick<
@@ -267,11 +304,12 @@ export interface CleanExtractOptions extends Pick<
  * The clean-up pipeline on its own: an HTML extract in, plain text out. For callers that
  * fetch extracts themselves or test their rules.
  *
- * Without `rules` only the neutral steps run: elements with the class `IPA` and headings are
- * removed, tags stripped and entities decoded (in this order, so an escaped `&lt;b&gt;` stays
- * literal text), `/…/` and `[…]` groups holding phonetic characters removed, and the text is
- * brought to end on a sentence. `truncated` says the text is shorter than what was read: the
- * API's cut marker was there, or the end was trimmed back.
+ * Without `rules` only the neutral steps run: comments, elements with an `IPA` class and
+ * headings are removed, tags stripped and entities decoded (in this order, so an escaped
+ * `&lt;b&gt;` stays literal text), `/…/` and `[…]` groups holding phonetic characters and the
+ * parentheticals those removals emptied are removed, and the text is brought to end on a
+ * sentence. `truncated` says the text is shorter than what was read: the API's cut marker
+ * was there, or the end was trimmed back.
  */
 export function cleanBiographyExtract(
 	html: string,
@@ -286,12 +324,16 @@ export function cleanBiographyExtract(
 	);
 	const minAfterTrim = options?.minLengthAfterSentenceTrim ?? DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM;
 
+	// Comments go before the element scan: a tag inside one (`<!-- <span class="IPA"> -->`) is
+	// not markup, and read as an opening tag it would take the text behind it along.
+	const withoutComments = (typeof html === 'string' ? html : '').replace(/<!--[\s\S]*?-->/g, ' ');
+
 	// Pronunciation aids and headings go by STRUCTURE, which is why the extract is read as
 	// HTML: flattened to plain text, a respelling is indistinguishable from content.
-	const withoutElements = removeElements(typeof html === 'string' ? html : '', (name, attributes) => {
+	const withoutElements = removeElements(withoutComments, (name, attributes) => {
 		if (HEADING_NAME.test(name)) return ' ';
 		const classes = attributeValue(attributes, 'class');
-		if (classes !== undefined && classes.split(/\s+/).includes('IPA')) return '';
+		if (classes !== undefined && isPronunciationClass(classes)) return '';
 		if (pronunciationWords.length > 0 && (name === 'i' || name === 'span')) {
 			const title = attributeValue(attributes, 'title');
 			if (title !== undefined) {
@@ -304,12 +346,7 @@ export function cleanBiographyExtract(
 
 	// Tags first, entities second: the other way round an escaped tag in the article text
 	// would be decoded and then stripped as markup.
-	let text = decodeHtmlEntities(
-		withoutElements
-			.replace(/<!--[\s\S]*?-->/g, ' ')
-			.replace(BLOCK_TAG, ' ')
-			.replace(/<[^>]+>/g, ''),
-	);
+	let text = decodeHtmlEntities(withoutElements.replace(BLOCK_TAG, ' ').replace(/<[^>]+>/g, ''));
 
 	let truncated = false;
 	if (TRUNCATION_MARKER.test(text)) {
@@ -319,22 +356,22 @@ export function cleanBiographyExtract(
 
 	text = removeBracketNotation(removeSlashNotation(text));
 
-	if (pronunciationWords.length > 0 || parentheticalWords.length > 0 || parentheticalPrefixes.length > 0) {
-		text = removeParentheticals(text, (inner) => {
-			const content = inner.trim().toLowerCase();
-			// A label whose notation is gone: "(German pronunciation:)".
-			const label = content.replace(/[\s:]+$/, '');
-			if (pronunciationWords.some((word) => endsWithWord(label, word))) return true;
-			if (parentheticalPrefixes.some((prefix) => content.startsWith(prefix))) return true;
-			return parentheticalWords.some((word) => containsWord(content, word));
-		});
-	}
+	text = removeParentheticals(text, (inner) => {
+		const content = inner.trim().toLowerCase();
+		// The shell of a removed notation: "(German:)". No language rule is needed to see it.
+		if (isEmptiedParenthetical(content)) return true;
+		// A label whose notation is gone, without the colon: "(German pronunciation)".
+		const label = content.replace(/[\s:]+$/, '');
+		if (pronunciationWords.some((word) => endsWithWord(label, word))) return true;
+		if (parentheticalPrefixes.some((prefix) => content.startsWith(prefix))) return true;
+		return parentheticalWords.some((word) => containsWord(content, word));
+	});
 
 	text = heal(text);
 
 	// A trailing parenthetical that never closes is a cut-off one. Dropped before the
 	// sentence check, because an abbreviation dot inside it ("… (engl.") passes for an end.
-	const unclosed = unclosedParenthesis(text);
+	const unclosed = trailingUnclosedParenthesis(text);
 	if (unclosed !== -1) {
 		text = text.slice(0, unclosed).trim();
 		truncated = true;

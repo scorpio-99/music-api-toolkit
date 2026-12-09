@@ -5,6 +5,7 @@ import type {
 	WikipediaPageviewAccess,
 	WikipediaPageviewAgent,
 	WikipediaPageviewWindow,
+	WikipediaTtlConfig,
 } from './types';
 
 export interface ResolvedBiographyOptions {
@@ -34,6 +35,6 @@ export interface WikipediaContext {
 	languages: readonly string[];
 	biography: ResolvedBiographyOptions;
 	pageviews: ResolvedPageviewDefaults;
-	ttl: { biography: number; biographyMiss: number; pageviewsMonthly: number; pageviewsDaily: number };
+	ttl: WikipediaTtlConfig;
 	now: () => number;
 }
