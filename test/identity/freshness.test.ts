@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HttpError, createMemoryCache } from '../../src/core/index';
+import { ConfigError, HttpError, createMemoryCache } from '../../src/core/index';
 import { createIdentityBridge, type ArtistLinks } from '../../src/identity/index';
 import { configTag, linksKey, nameMatchKey } from '../../src/identity/keys';
 import { DEFAULT_HOME_WIKI_BY_COUNTRY } from '../../src/identity/home-wiki';
@@ -49,7 +49,10 @@ function takeDown(routes: Routes): void {
 
 /** Bridge and Wikidata client on ONE cache that keeps copies for a year, short lifetimes: the
  *  setup in which a cache's own fallback would answer a failed read from an old copy. */
-function agedWorld(routes: Routes, bridge: { linksMs?: number; nameMatchMs?: number } = {}): World {
+function agedWorld(
+	routes: Routes,
+	bridge: { linksMs?: number; nameMatchMs?: number; maxStaleMs?: number } = {},
+): World {
 	vi.useFakeTimers({ toFake: ['Date'] });
 	return createWorld(routes, {
 		cache: recordingCache({ maxStaleMs: 365 * DAY_MS }),
@@ -93,6 +96,59 @@ describe('an outage past the lifetime of every entry', () => {
 		expect((await world.cache.peek(key))?.ageMs).toBe(3 * DAY_MS);
 		// No Wikidata read was papered over on the way: the search was asked and failed.
 		expect(world.count('search:')).toBe(2);
+	});
+
+	it('says how old the copy is that answered', async () => {
+		const routes = bridgedRoutes();
+		const world = agedWorld(routes);
+		const first = await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(first).not.toHaveProperty('staleAgeMs');
+		vi.setSystemTime(Date.now() + 3 * DAY_MS + 5000);
+		takeDown(routes);
+		const later = await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(later).toMatchObject({ stale: true, staleAgeMs: 3 * DAY_MS + 5000 });
+	});
+
+	it('answers "failed" once the copy is older than ttl.maxStaleMs: 30 days by default', async () => {
+		const routes = bridgedRoutes();
+		const world = agedWorld(routes);
+		await world.bridge.resolveArtistLinks(APPLE_ID);
+		takeDown(routes);
+		vi.setSystemTime(Date.now() + 30 * DAY_MS);
+		expect(await world.bridge.resolveArtistLinks(APPLE_ID)).toMatchObject({
+			stale: true,
+			staleAgeMs: 30 * DAY_MS,
+		});
+		vi.setSystemTime(Date.now() + 1000);
+		const beyond = await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(beyond).toMatchObject({ status: 'failed', links: { wikidataQid: null, titles: {} } });
+		expect(beyond.stale).toBeUndefined();
+		expect(beyond).not.toHaveProperty('staleAgeMs');
+		expect(beyond.error).toBeInstanceOf(HttpError);
+	});
+
+	it('honours a configured ttl.maxStaleMs, and 0 switches stale answers off', async () => {
+		for (const [maxStaleMs, age, stale] of [
+			[2 * DAY_MS, 2 * DAY_MS, true],
+			[2 * DAY_MS, 2 * DAY_MS + 1, false],
+			[0, 2 * HOUR_MS, false],
+		] as const) {
+			vi.useRealTimers();
+			const routes = bridgedRoutes();
+			const world = agedWorld(routes, { maxStaleMs });
+			await world.bridge.resolveArtistLinks(APPLE_ID);
+			takeDown(routes);
+			vi.setSystemTime(Date.now() + age);
+			const later = await world.bridge.resolveArtistLinks(APPLE_ID);
+			expect(later.status).toBe(stale ? 'found' : 'failed');
+			expect(later.stale).toBe(stale ? true : undefined);
+		}
+	});
+
+	it('refuses a ttl.maxStaleMs that is no age', () => {
+		for (const maxStaleMs of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+			expect(() => createWorld({}, { bridge: { ttl: { maxStaleMs } } })).toThrow(ConfigError);
+		}
 	});
 
 	it('answers "failed" when no complete result was ever stored for the artist', async () => {

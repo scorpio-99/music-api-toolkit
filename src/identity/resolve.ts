@@ -56,18 +56,23 @@ interface RouteTrace {
  *  resolve so it is not asked again. */
 type SearchPreset = 'none' | { failed: unknown } | undefined;
 
-/** The stored copy with an item behind it, whatever its age. A stored "no item" never
- *  answers a failure: past its lifetime a remembered miss is no evidence. */
+/** The stored copy with an item behind it and its age, up to `maxStaleMs` old: beyond that an
+ *  artist's item, titles and ids are no longer a fair answer to "the lookup failed". A stored
+ *  "no item" never answers a failure: past its lifetime a remembered miss is no evidence. */
 async function storedFoundCopy(
 	context: IdentityContext,
 	key: string,
 	qid: string | null,
-): Promise<ArtistLinks | null> {
+): Promise<{ links: ArtistLinks; ageMs: number } | null> {
 	try {
 		const stored = await context.cache.peek<ArtistLinks | null>(key);
 		const links = stored?.value;
-		if (links === null || links === undefined || !isQid(links.wikidataQid)) return null;
-		return qid === null || links.wikidataQid === qid ? links : null;
+		if (stored === null || links === null || links === undefined || !isQid(links.wikidataQid))
+			return null;
+		// An age that is no number cannot be shown to be inside the bound.
+		if (!(stored.ageMs <= context.maxStaleMs) || context.maxStaleMs === 0) return null;
+		if (qid !== null && links.wikidataQid !== qid) return null;
+		return { links, ageMs: Math.max(0, stored.ageMs) };
 	} catch {
 		return null;
 	}
@@ -77,7 +82,7 @@ async function storedFoundCopy(
  * One cached, joined resolve. A complete result (an item, or a definitive "none") is stored.
  * A partial one and a failure are not — the entry's lifetime would serve them as the complete
  * answer. Either is answered by a stored complete copy when there is one, even one past its
- * lifetime, and the result says so (`stale`). This is the ONE place of the bridge and of the
+ * lifetime but no older than `ttl.maxStaleMs`, and the result says so (`stale`, `staleAgeMs`). This is the ONE place of the bridge and of the
  * Wikidata reads below it where an old copy answers a failure: the cache's own fallback is
  * off everywhere (`neverStale`), because it cannot tell a stored item from a stored miss.
  * With `refresh` not even this copy answers: the failure or the partial result surfaces.
@@ -111,7 +116,7 @@ async function cachedLinks(
 		);
 		if (!refresh) {
 			const stored = await storedFoundCopy(context, key, partial?.links.wikidataQid ?? null);
-			if (stored !== null) return staleResult(stored, reason);
+			if (stored !== null) return staleResult(stored.links, stored.ageMs, reason);
 		}
 		return partial === null ? failedResult(reason) : partialResult(partial);
 	}
