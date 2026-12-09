@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { decodeHtmlEntities, foldName } from '../../src/core/index';
+
+describe('text', () => {
+	it('foldName strips diacritics, case and outer whitespace', () => {
+		expect(foldName('Beyoncé')).toBe('beyonce');
+		expect(foldName('beyonce ')).toBe(foldName('Beyoncé'));
+		expect(foldName('  SIGUR RÓS\n')).toBe('sigur ros');
+		expect(foldName('Motörhead')).toBe('motorhead');
+		// Precomposed and decomposed spellings of one name fold to the same string.
+		expect(foldName('Björk')).toBe(foldName('Björk'));
+	});
+
+	it('foldName keeps inner whitespace and punctuation', () => {
+		expect(foldName('AC/DC')).toBe('ac/dc');
+		expect(foldName("Guns N' Roses")).toBe("guns n' roses");
+		expect(foldName('The  National')).toBe('the  national');
+		expect(foldName('P!nk')).toBe('p!nk');
+		expect(foldName('The National')).not.toBe(foldName('TheNational'));
+	});
+
+	it('foldName leaves non-Latin scripts intact', () => {
+		expect(foldName('椎名林檎')).toBe('椎名林檎');
+		expect(foldName('椎名林檎')).not.toBe(foldName('宇多田ヒカル'));
+		expect(foldName('Кино')).toBe('кино');
+		expect(foldName('')).toBe('');
+	});
+
+	it('decodes decimal and hex references, astral included', () => {
+		expect(decodeHtmlEntities('Beyonc&#233;')).toBe('Beyoncé');
+		expect(decodeHtmlEntities('Beyonc&#xE9; &#xe9;')).toBe('Beyoncé é');
+		expect(decodeHtmlEntities('Rock &#038; Roll')).toBe('Rock & Roll');
+		expect(decodeHtmlEntities('&#127925; &#x1F3B5;')).toBe('🎵 🎵');
+		expect(decodeHtmlEntities('&#8217;')).toBe('’');
+	});
+
+	it('decodes the named entities', () => {
+		expect(decodeHtmlEntities('a&nbsp;b &amp; c &lt;d&gt; &quot;e&quot; &apos;f&apos;')).toBe(
+			'a b & c <d> "e" \'f\'',
+		);
+		// Entities outside the short list stay as written.
+		expect(decodeHtmlEntities('&copy; &eacute;')).toBe('&copy; &eacute;');
+	});
+
+	it('numeric references decode once; named ones cascade behind &amp;', () => {
+		expect(decodeHtmlEntities('&amp;#038;')).toBe('&#038;');
+		expect(decodeHtmlEntities('&amp;#x26;')).toBe('&#x26;');
+		expect(decodeHtmlEntities('&amp;nbsp;')).toBe('&nbsp;');
+		expect(decodeHtmlEntities('&amp;quot;live&amp;quot;')).toBe('"live"');
+		expect(decodeHtmlEntities('&amp;lt;i&amp;gt; &amp;apos;')).toBe("<i> '");
+		expect(decodeHtmlEntities('&amp;amp;')).toBe('&amp;');
+	});
+
+	it('an out-of-range reference stays as written', () => {
+		expect(decodeHtmlEntities('&#1114112;')).toBe('&#1114112;');
+		expect(decodeHtmlEntities('&#x110000;')).toBe('&#x110000;');
+		expect(decodeHtmlEntities('&#99999999999; ok &#65;')).toBe('&#99999999999; ok A');
+		expect(decodeHtmlEntities('&#1114111;')).toBe('\u{10FFFF}');
+	});
+
+	it('text without entities is returned unchanged', () => {
+		expect(decodeHtmlEntities('Plain text, no entity.')).toBe('Plain text, no entity.');
+		expect(decodeHtmlEntities('Tom & Jerry &; &#; &#x;')).toBe('Tom & Jerry &; &#; &#x;');
+		expect(decodeHtmlEntities('')).toBe('');
+	});
+});
