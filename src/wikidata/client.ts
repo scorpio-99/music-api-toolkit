@@ -1,0 +1,37 @@
+import { ConfigError, resolveCache, silentLogger } from '../core/index';
+import { getClaims } from './claims';
+import type { WikidataContext } from './context';
+import { getLabels, getSitelinks } from './entities';
+import { getGenres } from './genres';
+import { findEntityByExternalId, searchEntities } from './search';
+import type { WikidataClient, WikidataClientConfig } from './types';
+
+const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The Wikidata readers over one shared Wikimedia client and one cache. */
+export function createWikidataClient(config: WikidataClientConfig): WikidataClient {
+	const wikimedia = config?.wikimedia;
+	if (typeof wikimedia?.action !== 'function') {
+		throw new ConfigError('`wikimedia` is required: pass the client from `createWikimediaClient`.');
+	}
+	const ttlMs = config.ttlMs ?? DEFAULT_TTL_MS;
+	if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+		throw new ConfigError(`\`ttlMs\` must be a positive number, got ${String(ttlMs)}.`);
+	}
+	const context: WikidataContext = {
+		wikimedia,
+		cache: resolveCache(config.cache),
+		logger: config.logger ?? silentLogger,
+		ttlMs,
+	};
+
+	return {
+		findEntityByExternalId: (property, value, options) =>
+			findEntityByExternalId(context, property, value, options),
+		getSitelinks: (qids, options) => getSitelinks(context, qids, options),
+		getLabels: (qids, options) => getLabels(context, qids, options),
+		getClaims: (qid, property, options) => getClaims(context, qid, property, options),
+		getGenres: (qid, options) => getGenres(context, qid, options),
+		searchEntities: (text, options) => searchEntities(context, text, options),
+	};
+}
