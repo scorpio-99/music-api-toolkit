@@ -2,7 +2,7 @@ import { ConfigError, resolveCache, silentLogger } from '../core/index';
 import { isQid } from '../wikidata/index';
 import { DEFAULT_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
 import { getArticleTitles } from './articles';
-import { APPLE_ARTIST_ID_PROPERTY, type IdentityContext } from './context';
+import { APPLE_ARTIST_ID_PROPERTY, readOptionsOf, type IdentityContext } from './context';
 import { disambiguateSameNameWith } from './disambiguation';
 import { DEFAULT_HOME_WIKI_BY_COUNTRY } from './home-wiki';
 import { configTag, storefrontTag } from './keys';
@@ -16,6 +16,10 @@ const DEFAULT_NAME_MATCH_TTL_MS = 24 * 60 * 60 * 1000;
 const EDITION_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const STOREFRONT_PATTERN = /^[a-z]{2}$/;
 
+function configError(message: string): ConfigError {
+	return new ConfigError(message, { provider: 'identity' });
+}
+
 function isEdition(value: unknown): value is string {
 	return typeof value === 'string' && EDITION_PATTERN.test(value);
 }
@@ -23,7 +27,7 @@ function isEdition(value: unknown): value is string {
 function resolveLanguages(languages: readonly string[] | undefined): readonly string[] {
 	if (languages === undefined) return DEFAULT_LANGUAGES;
 	if (!Array.isArray(languages) || languages.length === 0 || !languages.every(isEdition)) {
-		throw new ConfigError(
+		throw configError(
 			'`languages` must be a non-empty array of Wikipedia edition codes such as "en" or "zh-min-nan".',
 		);
 	}
@@ -36,12 +40,12 @@ function resolveHomeWikis(
 	if (table === false) return {};
 	if (table === undefined) return DEFAULT_HOME_WIKI_BY_COUNTRY;
 	if (typeof table !== 'object' || table === null) {
-		throw new ConfigError('`homeWikiByCountry` must be a table of country item → edition, or `false`.');
+		throw configError('`homeWikiByCountry` must be a table of country item → edition, or `false`.');
 	}
 	const copy: Record<string, string> = {};
 	for (const [country, edition] of Object.entries(table)) {
 		if (!isQid(country) || !isEdition(edition)) {
-			throw new ConfigError(
+			throw configError(
 				`\`homeWikiByCountry\` maps a country item id to an edition code; got ${country} → ${String(edition)}.`,
 			);
 		}
@@ -59,7 +63,7 @@ function resolveStorefronts(storefronts: readonly string[] | undefined): readonl
 			(storefront) => typeof storefront === 'string' && STOREFRONT_PATTERN.test(storefront),
 		);
 	if (!valid) {
-		throw new ConfigError('`appleStorefronts` must be a non-empty array of two-letter storefront codes.');
+		throw configError('`appleStorefronts` must be a non-empty array of two-letter storefront codes.');
 	}
 	return [...new Set(storefronts as readonly string[])];
 }
@@ -67,7 +71,7 @@ function resolveStorefronts(storefronts: readonly string[] | undefined): readonl
 function resolveTtl(name: string, value: number | undefined, fallback: number): number {
 	const ttl = value ?? fallback;
 	if (!Number.isFinite(ttl) || ttl <= 0) {
-		throw new ConfigError(`\`ttl.${name}\` must be a positive number, got ${String(ttl)}.`);
+		throw configError(`\`ttl.${name}\` must be a positive number, got ${String(ttl)}.`);
 	}
 	return ttl;
 }
@@ -81,7 +85,7 @@ function resolveTtl(name: string, value: number | undefined, fallback: number): 
 export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBridge {
 	const wikidata = config?.wikidata;
 	if (typeof wikidata?.findEntityByExternalId !== 'function') {
-		throw new ConfigError('`wikidata` is required: pass the client from `createWikidataClient`.');
+		throw configError('`wikidata` is required: pass the client from `createWikidataClient`.');
 	}
 	const languages = resolveLanguages(config.languages);
 	const homeWikiByCountry = resolveHomeWikis(config.homeWikiByCountry);
@@ -105,12 +109,14 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 	return {
 		resolveArtistLinks: async (appleArtistId, options) =>
 			resolveArtistLinks(context, appleArtistId, options),
-		resolveEntityLinks: async (qid, options) => resolveEntityLinks(context, qid, options?.priority),
+		resolveEntityLinks: async (qid, options) => resolveEntityLinks(context, qid, readOptionsOf(options)),
 		getArticleTitles: async (appleArtistId, options) => getArticleTitles(context, appleArtistId, options),
 		findEntityByAppleId: async (appleArtistId, options) =>
-			wikidata.findEntityByExternalId(APPLE_ARTIST_ID_PROPERTY, assertAppleArtistId(appleArtistId), {
-				priority: options?.priority,
-			}),
+			wikidata.findEntityByExternalId(
+				APPLE_ARTIST_ID_PROPERTY,
+				assertAppleArtistId(appleArtistId),
+				readOptionsOf(options),
+			),
 		// Bulk reads at the default priority, Wikidata only: one cached search per entry.
 		disambiguateSameName: (artists, options) =>
 			disambiguateSameNameWith(

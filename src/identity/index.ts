@@ -13,6 +13,7 @@ export type {
 	IdentityMusicBrainzMode,
 	IdentityReadOptions,
 	IdentityResolveOptions,
+	IdentityTtlConfig,
 	SameNameCandidate,
 	SameNameOptions,
 } from './types';

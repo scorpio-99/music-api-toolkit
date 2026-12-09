@@ -1,6 +1,5 @@
-import { foldName } from '../core/index';
-import { isQid, stringOf } from '../wikidata/index';
-import type { WikimediaRequestPriority } from '../wikimedia/index';
+import { foldName, neverStale } from '../core/index';
+import { isQid, stringOf, type WikidataReadOptions } from '../wikidata/index';
 import {
 	APPLE_ARTIST_ID_PROPERTY,
 	MUSICBRAINZ_ARTIST_ID_PROPERTY,
@@ -9,8 +8,8 @@ import {
 	failedResult,
 	hostOfError,
 	messageOfError,
-	neverStale,
 	partialResult,
+	partialSignal,
 	type IdentityContext,
 } from './context';
 import { readEntityDetails } from './entity-details';
@@ -26,9 +25,9 @@ async function claimStrings(
 	context: IdentityContext,
 	qid: string,
 	property: string,
-	priority: WikimediaRequestPriority | undefined,
+	read: WikidataReadOptions,
 ): Promise<string[]> {
-	const claims = await context.wikidata.getClaims(qid, property, { priority });
+	const claims = await context.wikidata.getClaims(qid, property, read);
 	const values: string[] = [];
 	for (const claim of claims) {
 		const value = stringOf(claim.value);
@@ -47,20 +46,21 @@ async function claimStrings(
  *     exact-name items than are read;
  *   - that item must not list Apple ids (P2850) without this one: it is then another artist's.
  * `null` = no acceptable item. Rejects when the search or a claims read did not answer: that
- * is no verdict.
+ * is no verdict. The claims reads reject on a failure whatever the Wikidata cache holds, so
+ * the guard never passes on a remembered "no such statement".
  */
 export async function findNameMatchedQid(
 	context: IdentityContext,
 	appleArtistId: string,
 	name: string,
-	priority: WikimediaRequestPriority | undefined,
+	read: WikidataReadOptions,
 ): Promise<string | null> {
 	const wanted = foldName(name);
 	if (wanted === '') return null;
 	const found = await context.wikidata.searchEntities(name, {
 		language: context.languages[0] ?? 'en',
 		limit: NAME_SEARCH_LIMIT,
-		priority,
+		priority: read.priority,
 	});
 	const candidates: string[] = [];
 	for (const candidate of found) {
@@ -73,47 +73,49 @@ export async function findNameMatchedQid(
 	if (candidates.length === 0 || candidates.length > MAX_EXACT_CANDIDATES) return null;
 
 	const mbids = await Promise.all(
-		candidates.map((qid) => claimStrings(context, qid, MUSICBRAINZ_ARTIST_ID_PROPERTY, priority)),
+		candidates.map((qid) => claimStrings(context, qid, MUSICBRAINZ_ARTIST_ID_PROPERTY, read)),
 	);
 	const acts = candidates.filter((_, index) => (mbids[index]?.length ?? 0) > 0);
 	const act = acts[0];
 	if (act === undefined || acts.length !== 1) return null;
 	// An item without any Apple id passes, and so does one that lists the asked id (the search
 	// index may lag behind the statement).
-	const appleIds = await claimStrings(context, act, APPLE_ARTIST_ID_PROPERTY, priority);
+	const appleIds = await claimStrings(context, act, APPLE_ARTIST_ID_PROPERTY, read);
 	return appleIds.length > 0 && !appleIds.includes(appleArtistId) ? null : act;
 }
 
 /**
  * The links of the name-matched item, on their own short-lived key — never an identifier
- * key, so no call without the name match can read a guess. `null` = the guard answered "no
- * acceptable item" (a stored verdict). The item's own P434 stays out: a guess must never
- * feed an identity match elsewhere. An expired guess answers nothing, not even a failure.
+ * key, so no call without the name match can read a guess. The key carries the folded name:
+ * a verdict answers for the name it was reached with and for no other spelling. `null` = the
+ * guard answered "no acceptable item" (a stored verdict). The item's own P434 stays out: a
+ * guess must never feed an identity match elsewhere. An expired guess answers nothing, not
+ * even a failure.
  */
 export async function resolveByName(
 	context: IdentityContext,
 	appleArtistId: string,
 	name: string,
-	priority: WikimediaRequestPriority | undefined,
+	read: WikidataReadOptions,
 ): Promise<ArtistLinksResult | null> {
 	try {
 		const links = await context.cache.wrap<ArtistLinks | null>(
-			nameMatchKey(context.configTag, appleArtistId),
+			nameMatchKey(context.configTag, appleArtistId, foldName(name)),
 			context.nameMatchTtlMs,
 			async () => {
-				const qid = await findNameMatchedQid(context, appleArtistId, name, priority);
+				const qid = await findNameMatchedQid(context, appleArtistId, name, read);
 				if (qid === null) return null;
 				context.logger.debug('identity: no identifier route, an item matched by name', {
 					appleArtistId,
 					qid,
 				});
-				const read = await readEntityDetails(context, qid, priority, false);
-				if (read.details === null) return null;
-				const matched: ArtistLinks = { ...read.details, mbid: null, matchedBy: 'name' };
-				if (!read.complete) throw new PartialLinksSignal(matched, read.error);
+				const entity = await readEntityDetails(context, qid, read, false);
+				if (entity.details === null) return null;
+				const matched: ArtistLinks = { ...entity.details, mbid: null, matchedBy: 'name' };
+				if (!entity.complete) throw partialSignal(matched, entity.error);
 				return matched;
 			},
-			{ staleIfError: neverStale },
+			{ refresh: read.refresh === true, staleIfError: neverStale },
 		);
 		return links === null ? null : answeredResult(links);
 	} catch (error) {
@@ -126,12 +128,16 @@ export async function resolveByName(
 	}
 }
 
-/** A stored name match (not a stored "no acceptable item") that is still within its lifetime.
- *  A cache read, no request. */
-export async function hasFreshNameMatch(context: IdentityContext, appleArtistId: string): Promise<boolean> {
+/** A name match stored for THIS name (not a stored "no acceptable item") that is still within
+ *  its lifetime. A cache read, no request. */
+export async function hasFreshNameMatch(
+	context: IdentityContext,
+	appleArtistId: string,
+	name: string,
+): Promise<boolean> {
 	try {
 		const stored = await context.cache.peek<ArtistLinks | null>(
-			nameMatchKey(context.configTag, appleArtistId),
+			nameMatchKey(context.configTag, appleArtistId, foldName(name)),
 		);
 		return stored !== null && stored.ageMs < context.nameMatchTtlMs && isQid(stored.value?.wikidataQid);
 	} catch {
