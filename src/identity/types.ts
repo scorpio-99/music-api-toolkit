@@ -1,4 +1,4 @@
-import type { Cache, Logger } from '../core/index';
+import type { Cache, Logger, StaleOnError } from '../core/index';
 import type { MusicBrainzClient } from '../musicbrainz/index';
 import type { WikidataClient, WikidataExternalIdMatch } from '../wikidata/index';
 import type { WikimediaRequestPriority } from '../wikimedia/index';
@@ -49,6 +49,15 @@ export interface IdentityBridgeConfig {
 	/** Lifetimes of the bridge's own entries; every field is optional and falls back to its
 	 *  default. */
 	ttl?: Partial<IdentityTtlConfig>;
+	/** Whether `resolveArtistLinks` and `resolveEntityLinks` answer a failed (or partial)
+	 *  lookup from the last complete result stored for the artist, flagged `stale`. Default
+	 *  `'reads'`: a lookup without `refresh` does, a failed `refresh` is `failed` (or
+	 *  `partial`). `'reads-and-refresh'`: a failed `refresh` is answered that way too.
+	 *  `'never'`: no lookup is. The package-wide rule (`StaleOnError`): never from a copy older
+	 *  than `ttl.maxStaleMs`, never from a stored "none". It governs the bridge's own results;
+	 *  the Wikidata client below has a `staleOnError` of its own. Anything else is a
+	 *  `ConfigError`. */
+	staleOnError?: StaleOnError;
 }
 
 export interface IdentityTtlConfig {
@@ -116,7 +125,8 @@ export interface IdentityArtistLinksResult {
 	 * result stored for this artist — possibly past its lifetime, never older than
 	 * `ttl.maxStaleMs` — instead of a `failed` or partial one. `error` carries the failure and
 	 * `staleAgeMs` the copy's age. Only a stored result with an item ever answers this way,
-	 * never a stored "none"; never with `refresh`. Absent otherwise.
+	 * never a stored "none"; with `refresh` only under `staleOnError: 'reads-and-refresh'`, and
+	 * never under `staleOnError: 'never'`. Absent otherwise.
 	 */
 	stale?: boolean;
 	/** With `stale: true` only: the time since the copy in `links` was stored, in ms. */
@@ -140,7 +150,8 @@ export interface IdentityReadOptions {
 	 * `true`: go to the network. Stored answers are skipped — the bridge's own entries and the
 	 * Wikidata and MusicBrainz reads below them — and replaced by what comes back. A failure
 	 * SURFACES: `resolveArtistLinks` / `resolveEntityLinks` answer `failed` (or `partial`) and
-	 * never `stale`; `getArticleTitles` / `findEntityByAppleId` reject. Without it, a stored
+	 * not `stale`, unless the bridge was created with `staleOnError: 'reads-and-refresh'`;
+	 * `getArticleTitles` / `findEntityByAppleId` reject. Without it, a stored
 	 * answer within its lifetime is returned without a request.
 	 */
 	refresh?: boolean;
@@ -229,6 +240,13 @@ export interface IdentityBridge {
 	getArticleTitles(
 		appleArtistId: string | number,
 		options?: IdentityReadOptions & { knownQid?: string | null },
+	): Promise<IdentityArticleTitles | null>;
+	/** With the item already held no Apple id is needed: pass `null` in its place. `knownQid`
+	 *  is then required and must be an item id (`TypeError` otherwise): there is nothing else
+	 *  to look the artist up by. */
+	getArticleTitles(
+		appleArtistId: null,
+		options: IdentityReadOptions & { knownQid: string },
 	): Promise<IdentityArticleTitles | null>;
 
 	/** The item that carries this Apple id and its sitelink count. Wikidata only, one cached

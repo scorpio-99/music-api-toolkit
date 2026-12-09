@@ -303,22 +303,59 @@ their callers but store nothing.
 `neverStale` is the ready-made `staleIfError` for a key whose stored copy must never answer a
 failure.
 
-### What the modules do with it
+### `staleOnError`: may a failed read be answered from an older copy
 
-One `refresh` rule holds in every module that caches: `refresh: true` goes to the network, and
-when that request fails the failure surfaces. No stored copy answers a failed refresh, in any
-module.
+Every client of this library that caches takes the same setting, `staleOnError`, with the same
+three values:
 
-Without `refresh`, a stored answer within its lifetime is returned without a request. What happens
-when the request then fails differs by module:
+| Value                 | A read without `refresh` whose request fails | A `refresh: true` whose request fails     |
+| --------------------- | -------------------------------------------- | ----------------------------------------- |
+| `'never'`             | rejects                                      | rejects                                   |
+| `'reads'`             | may be answered from an older stored copy    | rejects                                   |
+| `'reads-and-refresh'` | may be answered from an older stored copy    | may be answered from an older stored copy |
 
-| Module                           | A failed read without `refresh`                                                                                                                                                                                                                                                         |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| apple-music, wikidata, wikipedia | Rejects. A stored copy past its lifetime never answers (`neverStale`).                                                                                                                                                                                                                  |
-| identity                         | `resolveArtistLinks` and `resolveEntityLinks` may answer from the last complete result stored for the artist, even one past its lifetime but no older than `ttl.maxStaleMs` (default 30 days), and flag it `stale: true` with `staleAgeMs` and the `error`. Never from a stored "none". |
-| ticketmaster                     | May answer from a stored copy no older than `ttl.maxStaleMs` (default and ceiling 24 hours), never after a 401 or 403 and never from a stored miss or an empty result. Each such answer is reported to the `onStale` callback.                                                          |
+`'reads-and-refresh'` is the mode for a reload that keeps showing what it had when the reload
+fails. `refresh: true` always goes to the network first, in every mode; the mode only decides what
+a failure turns into.
 
-The details are on each module's page.
+Whatever the mode, the rule has four fixed parts:
+
+1. The copy is no older than the client's `ttl.maxStaleMs`, measured from when it was stored. `0`
+   switches stale answers off like `'never'` does.
+2. A stored miss never answers a failure: `null`, an empty list, an empty result, a zero series.
+   A remembered "nothing there" is no evidence once the source cannot be asked.
+3. Never after HTTP 401 or 403 from a provider that takes a credential (Apple Music,
+   Ticketmaster): a rejected token or key must be seen. The Wikimedia hosts take no credential and
+   use 403 for a missing User-Agent and as a throttle status, so there it is a failure like any
+   other. An invalid call argument (`TypeError`, `RangeError`) is never answered either.
+4. Every answer from an older copy is signalled, so it can be told from a fresh one: the client's
+   `onStale` callback (apple-music, wikidata, wikipedia, ticketmaster), or `stale: true` in the
+   result (identity).
+
+Each module keeps the default that fits its data:
+
+| Module              | Default   | Signal                                         | `ttl.maxStaleMs` default       |
+| ------------------- | --------- | ---------------------------------------------- | ------------------------------ |
+| apple-music         | `'never'` | `onStale(StaleAnswerEvent)`                    | 24 hours                       |
+| wikidata, wikipedia | `'never'` | `onStale(StaleAnswerEvent)`                    | 30 days                        |
+| identity            | `'reads'` | `stale: true`, `staleAgeMs`, `error` in result | 30 days                        |
+| ticketmaster        | `'reads'` | `onStale(TicketmasterStaleEvent)`              | 24 hours, which is the ceiling |
+
+`StaleAnswerEvent` is `{ key, ageMs, error }`: the cache key of the copy (it names the module, the
+kind of read and its subject, and never carries a secret; its shape is internal), the copy's age
+and the failure it answered. A callback that throws or rejects never fails the read. Callers that
+joined one request share its one signal. musicbrainz and wikimedia do not cache and have no such
+setting.
+
+With an injected cache the setting relies on that cache keeping the contract above: it asks
+`staleIfError` before it answers a failure, on every such read, and for `'reads-and-refresh'` it
+answers a failed refresh from the copy the refresh skipped.
+
+For a module of your own, `wrapWithStaleOnError(cache, key, ttlMs, fetcher, options)` is
+`cache.wrap` under this rule (`staleOnError`, `maxStaleMs`, `credentialed`, `isMiss`, `refuses`,
+`onStale`, plus the wrap options), `resolveStaleOnError(value, fallback, provider)` validates the
+config value (`ConfigError` otherwise), and `staleOnErrorCovers(mode, refresh)` is the table above
+as a function.
 
 ### Keys
 
@@ -719,6 +756,14 @@ Every name `music-api-toolkit/core` exports; the root entry `music-api-toolkit` 
   `staleIfError`, `quotaBound`.
 - `CachePeek`: what `peek` resolves with: `value`, `ageMs`.
 - `neverStale`: the `staleIfError` that never lets a stored copy answer a failure.
+- `StaleOnError`: `'never' | 'reads' | 'reads-and-refresh'`, the `staleOnError` setting of every
+  caching client.
+- `StaleAnswerEvent`: what an `onStale` callback is told: `key`, `ageMs`, `error`.
+- `wrapWithStaleOnError`: `cache.wrap` under the `staleOnError` rule.
+- `StaleOnErrorWrapOptions`: its options: `staleOnError`, `maxStaleMs`, `credentialed`, `isMiss`,
+  `refuses`, `onStale`, and the wrap options but `staleIfError`.
+- `resolveStaleOnError`: a config value checked against the three modes, with a fallback.
+- `staleOnErrorCovers`: whether a mode lets an older copy answer a read with or without `refresh`.
 - `createMemoryCache`: the in-memory implementation.
 - `MemoryCacheOptions`: `maxEntries`, `maxStaleMs`.
 - `resolveCache`: the cache for a client's `cache` option.

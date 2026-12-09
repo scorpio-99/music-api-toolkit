@@ -1,4 +1,4 @@
-import type { Cache, FetchLike, Logger } from '../core/index';
+import type { Cache, FetchLike, Logger, StaleAnswerEvent, StaleOnError } from '../core/index';
 import type { AppleMusicArtistViewName } from './types';
 
 /** The queue lane of a request. A background crawl (`low`) never waits ahead of something a
@@ -7,9 +7,11 @@ export type AppleMusicRequestPriority = 'high' | 'normal' | 'low';
 
 export interface AppleMusicTokenRequest {
 	/** `initial`: no usable token is held. `expiring`: the held token is inside
-	 *  `tokenRefreshMarginMs`. `unauthorized`: Apple answered 401 for `rejectedToken` —
-	 *  sign a new token, do not hand back a stored copy of the same one. */
-	reason: 'initial' | 'expiring' | 'unauthorized';
+	 *  `tokenRefreshMarginMs`. `recheck` (only with `tokenFreshness: 'supplier'`): a token is
+	 *  held and not near its `exp`; the supplier is asked whether it still is the one to use.
+	 *  `unauthorized`: Apple answered 401 for `rejectedToken` — sign a new token, do not hand
+	 *  back a stored copy of the same one. */
+	reason: 'initial' | 'expiring' | 'recheck' | 'unauthorized';
 	rejectedToken?: string;
 }
 
@@ -32,8 +34,17 @@ export interface AppleMusicRetryPolicy {
 	baseDelayMs: number;
 	/** Ceiling for the computed delay, and the longest `Retry-After` that is waited out: a
 	 *  response that asks for a longer pause is NOT retried — the error (`RateLimitError` for
-	 *  a 429) surfaces at once with its `retryAfterMs`. Default 10 000. */
+	 *  a 429) surfaces at once with its `retryAfterMs`, unless `onLongRetryAfter` says
+	 *  otherwise. Default 10 000. */
 	maxDelayMs: number;
+	/** What happens when a retried status names a `Retry-After` above `maxDelayMs`. `'fail'`
+	 *  (default): the request is not repeated and the error surfaces with its `retryAfterMs`
+	 *  — a repeat sent earlier than the server asked is one more request it has said it will
+	 *  refuse. `'clamp'`: the request waits `maxDelayMs` and is repeated while attempts are
+	 *  left, for a caller that would rather spend an attempt than show a failure (Apple
+	 *  documents no rate limit, so the header is the only figure there is, and it is not
+	 *  always exact). Anything else is a `ConfigError`. */
+	onLongRetryAfter: 'fail' | 'clamp';
 	/** Uniform random 0..jitterMs added after the ceiling, so a burst that was throttled
 	 *  together does not come back together. Default 500. */
 	jitterMs: number;
@@ -67,6 +78,10 @@ export interface AppleMusicTtlConfig {
 	 *  route that answered a 404 other than code 40403. Default 10 min: a pre-release id
 	 *  appears later. */
 	notFoundMs: number;
+	/** How old a stored copy may be to answer a failed request, measured from when it was
+	 *  stored; read only when `staleOnError` is not `'never'`. Default 24 h, like the longest
+	 *  default lifetime here; 0: never. */
+	maxStaleMs: number;
 }
 
 const MINUTE = 60_000;
@@ -86,6 +101,7 @@ export const APPLE_MUSIC_DEFAULT_TTL: Readonly<AppleMusicTtlConfig> = Object.fre
 	genresMs: 24 * HOUR,
 	storefrontsMs: 24 * HOUR,
 	notFoundMs: 10 * MINUTE,
+	maxStaleMs: 24 * HOUR,
 });
 
 export const APPLE_MUSIC_DEFAULT_RETRY: Readonly<AppleMusicRetryPolicy> = Object.freeze({
@@ -94,6 +110,7 @@ export const APPLE_MUSIC_DEFAULT_RETRY: Readonly<AppleMusicRetryPolicy> = Object
 	baseDelayMs: 500,
 	maxDelayMs: 10_000,
 	jitterMs: 500,
+	onLongRetryAfter: 'fail',
 });
 
 /** The resources that can be fetched by a list of ids. */
@@ -173,6 +190,22 @@ export interface AppleMusicClientConfig {
 	 *  unknown field is a `ConfigError`, so a misspelt name cannot leave a default in force
 	 *  silently. */
 	ttl?: Partial<AppleMusicTtlConfig>;
+	/** Whether a cached read whose request failed may be answered from an older stored copy
+	 *  (the package-wide `StaleOnError` rule). Default `'never'`: a failure always surfaces,
+	 *  because an old answer handed out in its place cannot be told from a fresh one.
+	 *  `'reads'`: a read without `refresh` may be answered that way; `'reads-and-refresh'`: a
+	 *  failed `refresh` too (a reload that fails keeps what was shown). Never from a copy
+	 *  older than `ttl.maxStaleMs`, never after a 401 or 403, never from a remembered miss
+	 *  (a `null`, an empty relationship page), and never for a read that is not cached
+	 *  (`cache: false`, `request` without `cache: { ttlMs }`). Use it with `onStale`.
+	 *  Anything else is a `ConfigError`. */
+	staleOnError?: StaleOnError;
+	/** Default: none. Called every time a read is answered from an older copy because its
+	 *  request failed, before that read resolves: the one signal that the answer is not the
+	 *  catalog's present state. Once per request that failed; callers that joined one request
+	 *  share its one call. Never called under `staleOnError: 'never'`. Its outcome is not
+	 *  waited for and cannot fail the read. */
+	onStale?: (event: StaleAnswerEvent) => unknown;
 
 	/** Concurrent requests of this client. Default 6. Apple documents no rate limit; a 429 is
 	 *  the only signal. Two clients do not share the budget: create one per token. */
@@ -194,6 +227,22 @@ export interface AppleMusicClientConfig {
 	 *  number >= 0. Default 300 000 (5 min): longer than a request can wait in the queue and
 	 *  be retried, so none goes out with a token that runs out on the way. */
 	tokenRefreshMarginMs?: number;
+	/** Who decides that the held token is still the one to use; only read with `getToken`
+	 *  (`ConfigError` together with a static `token`).
+	 *
+	 *  `'expiry'` (default): this client does, from the token's own `exp`. The supplier is
+	 *  asked when no token is held, inside `tokenRefreshMarginMs` of `exp`, and after a 401.
+	 *  Right for a supplier that SIGNS a token on demand.
+	 *
+	 *  `'supplier'`: the supplier does. It is asked again (`reason: 'recheck'`, or `'expiring'`
+	 *  inside the margin) whatever `exp` says, at most once a minute, one call shared by the
+	 *  requests that are waiting; between two asks the held token is used without a call. A
+	 *  failed ask keeps the held token. Right for a supplier that HANDS OUT a token it does not
+	 *  sign (a server endpoint, a remote configuration, a store another part of the app
+	 *  renews): such a source can replace or revoke a token long before its `exp`, and the
+	 *  supplier should answer from its own memory, because it is on the path of a request once
+	 *  a minute. */
+	tokenFreshness?: 'expiry' | 'supplier';
 	/** Default `'https://api.music.apple.com'`. For tests and proxies. */
 	baseUrl?: string;
 }
@@ -206,7 +255,8 @@ export interface AppleMusicReadOptions {
 	/** Default `'normal'`. */
 	priority?: AppleMusicRequestPriority;
 	/** Skips the stored answer, fetches, and overwrites it on success. A failed refresh
-	 *  throws and leaves the stored answer in place. */
+	 *  throws and leaves the stored answer in place (under the client's
+	 *  `staleOnError: 'reads-and-refresh'` it resolves with that answer instead). */
 	refresh?: boolean;
 	/** `false`: this call neither reads nor writes the cache and shares no request in flight.
 	 *  `{ ttlMs }`: this call's own time to live, a finite number >= 0 (0: fetched, not stored);

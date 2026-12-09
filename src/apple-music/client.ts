@@ -1,4 +1,11 @@
-import { ConfigError, createSemaphore, resolveCache, resolveFetch, silentLogger } from '../core/index';
+import {
+	ConfigError,
+	createSemaphore,
+	resolveCache,
+	resolveFetch,
+	resolveStaleOnError,
+	silentLogger,
+} from '../core/index';
 import { createAlbumMethods, type AlbumMethods } from './albums';
 import { createArtistMethods, type ArtistMethods } from './artists';
 import { createChartsMethods, type ChartsMethods } from './charts';
@@ -29,9 +36,20 @@ const DEFAULT_CONCURRENCY = 6;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_TOKEN_REFRESH_MARGIN_MS = 300_000;
 
-/** A typed client for the Apple Music CATALOG, authorised by a developer token alone: no
- *  Music User Token, no library, no playback. Failures throw (core's error classes and
- *  `AppleMusicError`); `null` and an empty list are answers, never a swallowed error. */
+/**
+ * A typed client for the Apple Music CATALOG, authorised by a developer token alone: no
+ * Music User Token, no library, no playback. Failures throw (core's error classes and
+ * `AppleMusicError`); `null` and an empty list are answers, never a swallowed error.
+ *
+ * The 404 rule of the typed methods. A method that reads ONE resource by id (`getAlbum`,
+ * `getSong`, `getArtist`, `getPlaylist`, `getMusicVideo`, `getStorefront`) resolves `null` for
+ * HTTP 404, whatever its error code: the id is not in this storefront, which is a fact about
+ * the catalog and not a failed request. The `null` is remembered for `ttl.notFoundMs`. A
+ * relationship, view or track method resolves an empty page for a 404 and marks it
+ * `missing: true` unless the 404 carries code 40403 (the list exists and is empty). Every
+ * other status throws, and so does every 404 of `request` and of the list-by-ids, search and
+ * chart routes. A caller that needs "unknown id" as an error checks for `null`.
+ */
 export interface AppleMusicClient
 	extends
 		SearchMethods,
@@ -111,6 +129,9 @@ const CONFIG_FIELDS: readonly string[] = [
 	'tokenTimeoutMs',
 	'retry',
 	'tokenRefreshMarginMs',
+	'tokenFreshness',
+	'staleOnError',
+	'onStale',
 	'baseUrl',
 ];
 
@@ -149,6 +170,11 @@ function resolveRetry(given: Partial<AppleMusicRetryPolicy> | undefined): AppleM
 	nonNegative('retry.jitterMs', policy.jitterMs);
 	if (!Array.isArray(policy.retryStatuses)) {
 		throw configError('apple-music: `retry.retryStatuses` must be an array of status codes.');
+	}
+	if (policy.onLongRetryAfter !== 'fail' && policy.onLongRetryAfter !== 'clamp') {
+		throw configError(
+			`apple-music: \`retry.onLongRetryAfter\` must be 'fail' or 'clamp', got ${String(policy.onLongRetryAfter)}.`,
+		);
 	}
 	return policy;
 }
@@ -202,6 +228,22 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 	if (config.onUnauthorized !== undefined && typeof config.onUnauthorized !== 'function') {
 		throw configError('apple-music: `onUnauthorized` must be a function.');
 	}
+	const { onStale } = config;
+	if (onStale !== undefined && typeof onStale !== 'function') {
+		throw configError('apple-music: `onStale` must be a function.');
+	}
+	const freshness = config.tokenFreshness ?? 'expiry';
+	if (freshness !== 'expiry' && freshness !== 'supplier') {
+		throw configError(
+			`apple-music: \`tokenFreshness\` must be 'expiry' or 'supplier', got ${String(freshness)}.`,
+		);
+	}
+	if (freshness === 'supplier' && !hasSupplier) {
+		throw configError(
+			"apple-music: `tokenFreshness: 'supplier'` needs `getToken`: a static `token` has no supplier to ask.",
+		);
+	}
+	const staleOnError = resolveStaleOnError(config.staleOnError, 'never', APPLE_MUSIC_PROVIDER);
 	const secrets = createSecretScrubber();
 	// The one logger of the client: it cannot fail a request and prints no token.
 	const logger = secrets.logger(config.logger ?? silentLogger);
@@ -216,6 +258,7 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 			getToken: config.getToken,
 			onUnauthorized: config.onUnauthorized,
 			refreshMarginMs,
+			freshness,
 			timeoutMs: tokenTimeoutMs,
 			logger,
 			secrets,
@@ -227,6 +270,8 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 		timeoutMs,
 		retry: resolveRetry(config.retry),
 		ttl: resolveTtl(config.ttl),
+		staleOnError,
+		onStale,
 	});
 
 	async function request<T = unknown>(path: string, options?: AppleMusicRawRequestOptions): Promise<T> {

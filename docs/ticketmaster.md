@@ -195,8 +195,8 @@ take the same rules as an optional last argument.
 
 ### The keyword fallback
 
-When no attraction resolves, `getEventsForArtist` searches events by keyword (one request of 50,
-`sort: 'date,asc'`; upcoming events only unless you pass `upcomingOnly: false`) and keeps only
+When no attraction resolves, `getEventsForArtist` searches events by keyword (one request of 50, or of the
+client's `keywordFallbackPageSize`, `sort: 'date,asc'`; upcoming events only unless you pass `upcomingOnly: false`) and keeps only
 what is safe:
 
 - events with the artist's name in their **lineup** (the keyword search also matches titles,
@@ -207,7 +207,8 @@ what is safe:
   is applied to the results. An event without coordinates cannot prove it is in range and is
   dropped under `near`.
 
-Only that one page is read. The result is sorted with `compareTicketmasterEventsByStart`, then cut
+Only that one page is read; `keywordFallbackPageSize` (a whole number from 1 to 200, the API's
+largest page) sets how many events it asks for, and is part of the stored entry's key. The result is sorted with `compareTicketmasterEventsByStart`, then cut
 to `maxItems` when you passed one (a whole number of at least 1), so what stays are the next
 shows. `result.truncated` is `true` when the page came back full, when the API reported more hits
 than the page holds, or when `maxItems` cut the list. `collapseUpsells` and `includeUndated` apply
@@ -221,28 +222,30 @@ Switch it off with `keywordFallback: false`.
 `createTicketmasterClient(config)` takes a `TicketmasterClientConfig`. `FetchLike`, `Cache` and
 `Logger` are types of the core module (`music-api-toolkit/core`, or the package root).
 
-| Option               | Default                                           | Meaning                                                                                                                                                                                 |
-| -------------------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apiKey`             | required                                          | Your own Discovery API key; the library ships none. Sent as the `apikey` query parameter and nowhere else.                                                                              |
-| `fetch`              | platform `fetch`                                  | Any `FetchLike`.                                                                                                                                                                        |
-| `cache`              | an in-memory cache of the client's own            | A `Cache`, or `false`: nothing is stored, neither in a cache nor in the client's own memory (search memo, event index, package memo). See [Caching](#caching).                          |
-| `logger`             | silent                                            | A `Logger` (`{ debug, warn }`). A logger that throws never fails a read.                                                                                                                |
-| `now`                | `Date.now`                                        | The clock every age and every "upcoming" filter is read from, epoch ms. The pacing of requests and the quota block are not on it: those waits are measured on the runtime's own clocks. |
-| `baseUrl`            | `'https://app.ticketmaster.com/discovery/v2'`     | Trailing slashes are dropped. A non-default root is part of every cache key.                                                                                                            |
-| `locale`             | `'*'`                                             | Discovery `locale`. With a single locale, venues of events that cross ticketing systems come back without a name.                                                                       |
-| `segmentId`          | `TICKETMASTER_MUSIC_SEGMENT_ID`                   | Segment every events and attractions query is pinned to. `null` removes the pin (sports, theatre, film).                                                                                |
-| `timeoutMs`          | `15000`                                           | Per request, body read included; a positive number.                                                                                                                                     |
-| `rateLimit`          | see [Rate limits](#rate-limits-quota-vs-throttle) | `TicketmasterRateLimitConfig`.                                                                                                                                                          |
-| `retry`              | see [Rate limits](#rate-limits-quota-vs-throttle) | `Partial<TicketmasterRetryConfig>`: when one request is sent again. Every re-send is one more call to the API.                                                                          |
-| `ttl`                | see [Caching](#caching)                           | `Partial<TicketmasterTtlConfig>`, `maxStaleMs` included. The fields that hold Event Content are refused above 24 hours.                                                                 |
-| `coordinateDecimals` | `2`                                               | Decimal places coordinates are rounded to, in the request and in the cache key (about 1.1 km). A whole number from 0 to 6 (`TICKETMASTER_MAX_COORDINATE_DECIMALS`).                     |
-| `collapseUpsells`    | `true`                                            | Fold upsell / VIP sibling listings into their standard event. `false`, or `TicketmasterCollapseUpsellOptions`.                                                                          |
-| `images`             | `'all'`                                           | Which images a resource keeps (`TicketmasterImageSelection`): `'all'`, `'none'`, or a list of picks (`TicketmasterPickImageOptions`), one kept image per pick. Part of the cache key.   |
-| `genreRules`         | `TICKETMASTER_DEFAULT_GENRE_RULES`                | `Partial<TicketmasterGenreRules>`: the word lists of the same-name guard. English genre names by default; see [Genre rules](#genre-rules).                                              |
-| `getArtistGenres`    | none                                              | Genres of the asking artist, for the same-name guard.                                                                                                                                   |
-| `onQuota`            | none                                              | Called with a `TicketmasterQuotaSnapshot` for every response that carries a usable rate-limit reading.                                                                                  |
-| `onRateLimit`        | none                                              | Called with a `TicketmasterRateLimitEvent` for every 429, after classification, before any re-send or throw.                                                                            |
-| `onStale`            | none                                              | Called with a `TicketmasterStaleEvent` every time a read is answered from a stored copy because its request failed. See [Caching](#caching).                                            |
+| Option                    | Default                                           | Meaning                                                                                                                                                                                                                                                                   |
+| ------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apiKey`                  | required                                          | Your own Discovery API key; the library ships none. Sent as the `apikey` query parameter and nowhere else.                                                                                                                                                                |
+| `fetch`                   | platform `fetch`                                  | Any `FetchLike`.                                                                                                                                                                                                                                                          |
+| `cache`                   | an in-memory cache of the client's own            | A `Cache`, or `false`: nothing is stored, neither in a cache nor in the client's own memory (search memo, event index, package memo). See [Caching](#caching).                                                                                                            |
+| `logger`                  | silent                                            | A `Logger` (`{ debug, warn }`). A logger that throws never fails a read.                                                                                                                                                                                                  |
+| `now`                     | `Date.now`                                        | The clock every age and every "upcoming" filter is read from, epoch ms. The pacing of requests and the quota block are not on it: those waits are measured on the runtime's own clocks.                                                                                   |
+| `baseUrl`                 | `'https://app.ticketmaster.com/discovery/v2'`     | Trailing slashes are dropped. A non-default root is part of every cache key.                                                                                                                                                                                              |
+| `locale`                  | `'*'`                                             | Discovery `locale`. With a single locale, venues of events that cross ticketing systems come back without a name.                                                                                                                                                         |
+| `segmentId`               | `TICKETMASTER_MUSIC_SEGMENT_ID`                   | Segment every events and attractions query is pinned to. `null` removes the pin (sports, theatre, film).                                                                                                                                                                  |
+| `timeoutMs`               | `15000`                                           | Per request, body read included; a positive number.                                                                                                                                                                                                                       |
+| `rateLimit`               | see [Rate limits](#rate-limits-quota-vs-throttle) | `TicketmasterRateLimitConfig`.                                                                                                                                                                                                                                            |
+| `retry`                   | see [Rate limits](#rate-limits-quota-vs-throttle) | `Partial<TicketmasterRetryConfig>`: when one request is sent again. Every re-send is one more call to the API.                                                                                                                                                            |
+| `ttl`                     | see [Caching](#caching)                           | `Partial<TicketmasterTtlConfig>`, `maxStaleMs` included. The fields that hold Event Content are refused above 24 hours.                                                                                                                                                   |
+| `coordinateDecimals`      | `2`                                               | Decimal places coordinates are rounded to, in the request and in the cache key (about 1.1 km). A whole number from 0 to 6 (`TICKETMASTER_MAX_COORDINATE_DECIMALS`).                                                                                                       |
+| `collapseUpsells`         | `true`                                            | Fold upsell / VIP sibling listings into their standard event. `false`, or `TicketmasterCollapseUpsellOptions`.                                                                                                                                                            |
+| `images`                  | `'all'`                                           | Which images a resource keeps (`TicketmasterImageSelection`): `'all'`, `'none'`, or a list of picks (`TicketmasterPickImageOptions`), one kept image per pick. Part of the cache key.                                                                                     |
+| `genreRules`              | `TICKETMASTER_DEFAULT_GENRE_RULES`                | `Partial<TicketmasterGenreRules>`: the word lists of the same-name guard. English genre names by default; see [Genre rules](#genre-rules).                                                                                                                                |
+| `getArtistGenres`         | none                                              | Genres of the asking artist, for the same-name guard.                                                                                                                                                                                                                     |
+| `onQuota`                 | none                                              | Called with a `TicketmasterQuotaSnapshot` for every response that carries a usable rate-limit reading.                                                                                                                                                                    |
+| `onRateLimit`             | none                                              | Called with a `TicketmasterRateLimitEvent` for every 429, after classification, before any re-send or throw.                                                                                                                                                              |
+| `onStale`                 | none                                              | Called with a `TicketmasterStaleEvent` every time a read is answered from a stored copy because its request failed. See [Caching](#caching).                                                                                                                              |
+| `staleOnError`            | `'reads'`                                         | `'never' \| 'reads' \| 'reads-and-refresh'` (`StaleOnError`, from `music-api-toolkit/core`): which failed requests a stored copy may answer. `'reads'`: reads without `refresh`. `'reads-and-refresh'`: a failed `refresh` too. `'never'`: none. See [Caching](#caching). |
+| `keywordFallbackPageSize` | `50`                                              | Events the keyword fallback of `getEventsForArtist` asks for in its one request. A whole number from 1 to 200. See [The keyword fallback](#the-keyword-fallback).                                                                                                         |
 
 An invalid configuration throws `ConfigError` (from `music-api-toolkit/core`) when the factory
 runs:
@@ -260,6 +263,8 @@ runs:
   negative or non-finite `retry` delay;
 - a negative or non-finite `ttl` field; `ttl.eventsMs`, `ttl.eventMs`, `ttl.searchMs`,
   `ttl.emptyArtistEventsMs`, `ttl.venuesMs` or `ttl.maxStaleMs` above 24 hours;
+- a `staleOnError` that is not one of its three values;
+- a `keywordFallbackPageSize` that is not a whole number from 1 to 200;
 - a `coordinateDecimals` that is not a whole number from 0 to 6;
 - a `genreRules` that is not an object, or a list in it that is not an array of strings.
 
@@ -271,20 +276,31 @@ memory, and several instances together overrun the key's per-second budget.
 
 Options every call accepts (`TicketmasterReadOptions`):
 
-| Option     | Default    | Meaning                                                                                                                                                   |
-| ---------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refresh`  | `false`    | Go to the network. The stored copy is replaced only on success; a failure surfaces.                                                                       |
-| `priority` | `'normal'` | `TicketmasterRequestPriority`: `'high'`, `'normal'` or `'low'`; any other value rejects with `TypeError` when the request is about to be sent. See below. |
+| Option     | Default      | Meaning                                                                                                                                                                                                                                                       |
+| ---------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refresh`  | `false`      | Go to the network. The stored copy is replaced only on success; a failure surfaces (with `staleOnError: 'reads-and-refresh'` a stored copy may answer it).                                                                                                    |
+| `priority` | `'normal'`   | `TicketmasterRequestPriority`: `'high'`, `'normal'` or `'low'`; any other value rejects with `TypeError` when the request is about to be sent. See below.                                                                                                     |
+| `retry`    | the client's | `TicketmasterRetryOverride`: this call's own bounds on re-sends, `{ attempts?, throttleAttempts?, maxDelayMs? }`. Each is capped by the client's `retry` figure of the same name: a call can ask for fewer sends or shorter waits, never for more. See below. |
 
 A waiting request is served before every waiting request of a lower lane, in arrival order within
 one: `'high'` for what a person is looking at, `'low'` for work nobody is waiting on. The lanes
 share the one per-second budget.
 
-`refresh` follows the rule every module of this library shares: a failed refresh rejects with the
-failure and is never answered from a stored copy, `getEvent` and its event index included. Only a
-read **without** `refresh` may be answered from a stored copy when its request fails, under the
-rules in [Caching](#caching). A refresh that arrives while a plain read of the same key is in
-flight shares that request, not a stored answer that stood in for its failure. One method narrows
+`retry` on a call is for a read a person is waiting on, which should fail fast where background
+work may wait out a throttle: `{ attempts: 1, throttleAttempts: 1 }` sends the request once and
+surfaces its first 429 or 5xx; `maxDelayMs` shortens the wait before a re-send (a `Retry-After`
+above it is not waited out; the failure surfaces). It applies to every request the call sends. A
+value that is not a whole number of at least 1 (`maxDelayMs`: a number of at least 0) rejects with
+`RangeError`, a `retry` that is not an object with `TypeError`, before any request. A call that
+joins a request already in flight shares that request and its bounds.
+
+`refresh` goes to the network in every mode. With the default `staleOnError: 'reads'` a failed
+refresh rejects with the failure and is never answered from a stored copy, `getEvent` and its
+event index included; only a read **without** `refresh` may be answered from a stored copy when
+its request fails, under the rules in [Caching](#caching). With `'reads-and-refresh'` a failed
+refresh is answered under the same rules; with `'never'` nothing is. A refresh that arrives while
+a plain read of the same key is in flight shares that request, and under `'reads'` not a stored
+answer that stood in for its failure. One method narrows
 what `refresh` covers: `getEventsForArtist` re-reads the events, not the attraction candidates
 (see [Methods](#methods)).
 
@@ -460,8 +476,16 @@ previous evening.
 `pickTicketmasterImage(images, options?)` takes `TicketmasterPickImageOptions`: `minWidth`
 (default 0), `maxWidth` (default unbounded), `ratio` (one or several, best first, in the API's
 form `'16_9'`), `prefer` (`'largest'`, the default, or `'smallest'` within the band) and
-`excludeFallback` (default `false`). With nothing in the band it returns the smallest image at or
-above `minWidth`, else the widest, else the first.
+`excludeFallback` (default `false`) and `outOfBand` (`'nearest'`, the default, or `'none'`). The
+band is yours to set per slot: a list thumbnail might take `{ minWidth: 300, maxWidth: 800 }`, a
+full-width header `{ minWidth: 1000 }`. An image without a usable `width` is never in a band.
+
+When no image is inside the band, the rule is, in this order: the **smallest** image at or above
+`minWidth` (too large is better than too small: it scales down cleanly); else the **widest** image
+below it; else the **first** image, when none states a width. `ratio` and `prefer` do not apply
+there; `excludeFallback` does. `outOfBand: 'none'` returns `undefined` instead, for a slot that
+would rather show its own placeholder than an image of the wrong size. Any other `outOfBand`
+throws `TypeError`.
 
 ## Upsell collapse
 
@@ -659,8 +683,15 @@ console.log(fresh.events.length);
   identity you pass, so two same-name artists share one request and still get different answers.
   The keyword fallback is stored the same way: per name (and per `upcomingOnly`), before the genre
   rule, the scope cut and `maxItems`.
-- **`refresh`.** A failed refresh rejects; no stored copy answers it.
-- **Stale answers** apply to reads without `refresh`: when the request fails, a stored copy up to
+- **`refresh`.** A failed refresh rejects; no stored copy answers it, unless `staleOnError` is
+  `'reads-and-refresh'`.
+- **`staleOnError`** is the package-wide setting
+  ([the `staleOnError` rule](core.md#staleonerror-may-a-failed-read-be-answered-from-an-older-copy));
+  this client's default is `'reads'`, `'never'` switches stale answers off, and
+  `'reads-and-refresh'` extends everything below to a failed `refresh`, which a copy still inside
+  its TTL may then answer too. The 24-hour ceiling, the 401/403 rule and the miss rule hold in
+  every mode.
+- **Stale answers** apply to reads without `refresh` by default: when the request fails, a stored copy up to
   `ttl.maxStaleMs` old (24 hours) answers instead, a spent day quota included. It never applies
   after a 401 or 403 (a rejected key) or to an invalid call argument (a `TypeError` or
   `RangeError` surfaces), and `0` disables it. The age is checked on every read the copy answers,
@@ -675,11 +706,12 @@ console.log(fresh.events.length);
   rejected with, `ageMs` the copy's age. It is called once per failed request and once for every
   later read the same copy answers while the cache holds the failure; callers that joined one
   request share its one call, and a call that reads several stored answers (a list in chunks,
-  `getEventsForArtist`) can report several. It is never called for a fresh cache hit, for a read
-  with `refresh`, or for a failure that surfaces. With a cache of your own it depends on that
+  `getEventsForArtist`) can report several. It is never called for a fresh cache hit, for a
+  failure that surfaces, or (outside `'reads-and-refresh'`) for a read with `refresh`. With a cache of your own it depends on that
   cache asking `staleIfError` for every such read, as the
   [cache contract](core.md#the-cache-contract) requires.
-- A copy answers a failure only once it is past its TTL and no older than `maxStaleMs`. With the
+- A copy answers a failed read without `refresh` only once it is past its TTL (inside it no
+  request is sent) and no older than `maxStaleMs`. With the
   defaults the attraction candidates (7 days) are therefore never answered stale; lower
   `attractionCandidatesMs` below `maxStaleMs` if you want that.
 - **A miss never answers a failure.** A stored "nothing there" is no evidence once the API cannot
@@ -728,14 +760,23 @@ database, a second cache, another process) are yours to remove.
 ### The event index
 
 Events that arrive from the network in a list or page answer are indexed by id in the instance
-(2 000 events at most), so a detail read after a list needs no request. The index is a store of
-Event Content like the cache and obeys the same rules:
+(2 000 events at most), so a detail read after a list needs no request.
+
+Its lifetime: an indexed event answers `getEvent` without a request for `ttl.eventMs` (3 hours by
+default) from the moment the list that carried it arrived, the same lifetime as an event fetched
+by id. After that it only ever answers a failed request, up to `ttl.maxStaleMs` (24 hours). It
+lives in memory: it is gone with the process, with `reset()`, and for the oldest entries beyond
+2 000; it is never written to the cache you passed. Lower `ttl.eventMs` if a detail view must not
+show an event status up to three hours old; `getEvent(id, { refresh: true })` always asks.
+
+The index is a store of Event Content like the cache and obeys the same rules:
 
 - `getEvent` answers from it only while the entry is younger than `ttl.eventMs`; an event carries
   its status, and an older one is read again.
-- `getEvent` with `refresh` never reads it: the request is sent, and its failure surfaces.
+- `getEvent` with `refresh` never reads it first: the request is sent, and its failure surfaces
+  (under `staleOnError: 'reads-and-refresh'` the indexed event may answer that failure).
 - When the request of a plain `getEvent` fails and the cache has no copy that may answer, an
-  indexed event may: inside `ttl.maxStaleMs`, never after a 401 or 403. `onStale` reports it
+  indexed event may (not under `staleOnError: 'never'`): inside `ttl.maxStaleMs`, never after a 401 or 403. `onStale` reports it
   with kind `'event'`.
 - Only answers from the network feed it. A list served from a stored copy says nothing new about
   its events, and an entry is replaced only by one fetched later.
@@ -868,9 +909,10 @@ Everything `music-api-toolkit/ticketmaster` exports (the package root re-exports
 - `TicketmasterGenreRules`: `genreRules`: the word lists of the same-name guard.
 - `TicketmasterCollapseUpsellOptions`: `upsellPattern`, `addOnPattern`, `dropOrphanAddOns` for the upsell collapse.
 - `TicketmasterImageSelection`: `'all'`, `'none'` or a list of `TicketmasterPickImageOptions`.
-- `TicketmasterPickImageOptions`: width band, ratio, `prefer` and `excludeFallback` of one image pick.
+- `TicketmasterPickImageOptions`: width band (`minWidth`, `maxWidth`), `ratio`, `prefer`, `excludeFallback` and `outOfBand` of one image pick.
 - `TicketmasterTransformOptions`: `{ images? }` for the `toTicketmaster…` transforms.
-- `TicketmasterReadOptions`: `refresh` and `priority`, accepted by every read.
+- `TicketmasterReadOptions`: `refresh`, `priority` and `retry`, accepted by every read.
+- `TicketmasterRetryOverride`: a call's own `retry` bounds: `attempts`, `throttleAttempts`, `maxDelayMs`, each capped by the client's.
 - `TicketmasterRequestPriority`: `'high' | 'normal' | 'low'`.
 - `TicketmasterListOptions`: read options plus `maxItems`, `collapseUpsells`, `includeUndated`.
 - `TicketmasterAttractionEventsOptions`: list options plus `near`, `countryCode`, `upcomingOnly` (`getEventsByAttraction`).

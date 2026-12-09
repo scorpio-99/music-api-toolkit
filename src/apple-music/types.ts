@@ -80,6 +80,11 @@ export interface AppleMusicRelationship<T> {
 export interface AppleMusicPage<T> {
 	data: T[];
 	next?: string;
+	/** `true`: the route itself answered 404 — the artist, album or playlist the list hangs
+	 *  on is not in this storefront — and `data` is empty for that reason. Absent for a list
+	 *  that exists and is empty (an ok answer without entries, or Apple's 404 with code 40403).
+	 *  Only on a result of the relationship, view and track methods. */
+	missing?: true;
 }
 
 /** The tracks of an album or a playlist, in the shape of a page: `truncated` says the page cap

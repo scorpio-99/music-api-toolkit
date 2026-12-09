@@ -1,4 +1,4 @@
-import { neverStale } from '../core/index';
+import { wrapWithStaleOnError } from '../core/index';
 import { wikipediaEditionSubdomain } from '../wikidata/index';
 import { editionOf, normalizeTitle, wikipediaArticleUrl } from './article';
 import { mergeWikipediaCleanupRules } from './cleanup-presets';
@@ -116,7 +116,8 @@ function readExtract(
 	options: WikipediaReadOptions | undefined,
 ): Promise<ExtractRecord> {
 	const { ttl, biography } = context;
-	return context.cache.wrap<ExtractRecord>(
+	return wrapWithStaleOnError<ExtractRecord>(
+		context.cache,
 		extractKey(article.lang, article.title, biography.maxChars, biography.introOnly),
 		ttl.biographyMs,
 		() => fetchExtract(context, article, options),
@@ -124,9 +125,12 @@ function readExtract(
 			refresh: options?.refresh === true,
 			ttlFor: (record) =>
 				record === null || record.html === '' ? ttl.biographyMissMs : ttl.biographyMs,
-			// A failed read rejects, with or without `refresh`: an old text handed out in place
-			// of the failure could not be told from a current one.
-			staleIfError: neverStale,
+			// By default a failed read rejects, with or without `refresh`: an old text handed
+			// out in place of the failure could not be told from a current one.
+			staleOnError: context.staleOnError,
+			maxStaleMs: ttl.maxStaleMs,
+			isMiss: (record) => record === null || record.html === '',
+			onStale: context.onStale,
 		},
 	);
 }
@@ -225,8 +229,14 @@ export async function getBiography(
 	request: WikipediaBiographyRequest,
 	options?: WikipediaReadOptions,
 ): Promise<WikipediaBiography | null> {
-	const { minLength, preferredLength, minLengthAfterSentenceTrim, sentenceTerminators, introOnly } =
-		context.biography;
+	const {
+		minLength,
+		preferredLength,
+		minLengthAfterSentenceTrim,
+		sentenceTerminators,
+		closingMarks,
+		introOnly,
+	} = context.biography;
 	let best: WikipediaBiography | null = null;
 
 	for (const { article, requestedTitle } of candidatesOf(context, request)) {
@@ -241,6 +251,7 @@ export async function getBiography(
 			article: canonical,
 			minLengthAfterSentenceTrim,
 			sentenceTerminators,
+			closingMarks,
 		});
 		// Second line behind the page property: stubs, shell pages and set-index pages on
 		// editions that do not mark them. An empty text is no biography under any `minLength`,

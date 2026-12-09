@@ -143,6 +143,18 @@ one comes within `tokenRefreshMarginMs` of its `exp` (`'expiring'`), and once pe
   fails at that point.
 - A supplier that throws or rejects never becomes an unhandled rejection.
 
+Who decides that the held token is still the one to use is `tokenFreshness`:
+
+| `tokenFreshness`     | The supplier is asked                                                                                                                              | Use it when                                                                                                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'expiry'` (default) | when no token is held, inside `tokenRefreshMarginMs` of the token's `exp`, after a 401                                                             | `getToken` signs a token on demand, or fetches one that is only ever replaced near its `exp`. The token's own `exp` is then the whole truth.                                                        |
+| `'supplier'`         | as above, and again whatever `exp` says (`reason: 'recheck'`), at most once per 60 seconds, one call shared by the requests waiting at that moment | `getToken` hands out a token it does not sign: a server endpoint, a remote configuration, a store another part of the app renews. Such a source can rotate or revoke a token long before its `exp`. |
+
+Under `'supplier'` the held token is used without a call between two asks, a failed ask keeps the
+held token (and is logged), and a 401 still starts a renewal at once. The supplier is on the path
+of a request once a minute, so it should answer from its own memory, not sign or fetch on every
+call. With a static `token` the option is a `ConfigError`.
+
 `onUnauthorized` receives an `AppleMusicUnauthorizedEvent`, `{ rejectedToken, path, renewed }`;
 `path` is the path of the rejected request, without its query. It may return a promise; its outcome
 is not waited for and cannot fail the request (a throw is logged at `warn`, a rejection is
@@ -188,29 +200,34 @@ for reading `expiresAt`, never proof that a token is genuine.
 `AppleMusicClientConfig`. Exactly one of `token` and `getToken` is required. `FetchLike`, `Cache`
 and `Logger` are types of `music-api-toolkit/core` (see [core](core.md)).
 
-| Option                 | Default                         | Meaning                                                                                                                                                                                 |
-| ---------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `token`                | —                               | A static developer token.                                                                                                                                                               |
-| `getToken`             | —                               | `(request: AppleMusicTokenRequest) => string \| Promise<string>`: supplies the token; see above.                                                                                        |
-| `onUnauthorized`       | none                            | Told about a 401 (`AppleMusicUnauthorizedEvent`), once per rejected token, after the renewal was tried. An observer, not a renewal mechanism.                                           |
-| `storefront`           | `'us'`                          | Default storefront: two lower-case letters.                                                                                                                                             |
-| `language`             | none                            | Default `l=` language tag (`'en-GB'`). None means the storefront's own default language.                                                                                                |
-| `fetch`                | platform `fetch`                | Any `FetchLike`.                                                                                                                                                                        |
-| `cache`                | own in-memory cache             | A `Cache`, or `false` to store nothing (requests in flight are still shared).                                                                                                           |
-| `logger`               | silent                          | A `Logger` (`{ debug, warn }`). A logger that throws or rejects never fails a request; a developer token inside a line is replaced with `[redacted]`.                                   |
-| `ttl`                  | `APPLE_MUSIC_DEFAULT_TTL`       | `Partial<AppleMusicTtlConfig>`: lifetimes per resource family, every field ending in `Ms`; 0 stores nothing. See [Caching](#caching).                                                   |
-| `concurrency`          | `6`                             | Concurrent requests of this client: an integer of at least 1.                                                                                                                           |
-| `timeoutMs`            | `15000`                         | Per attempt, body read included. Greater than 0.                                                                                                                                        |
-| `tokenTimeoutMs`       | `timeoutMs`                     | The deadline of one `getToken` call. Greater than 0.                                                                                                                                    |
-| `retry`                | `APPLE_MUSIC_DEFAULT_RETRY`     | `Partial<AppleMusicRetryPolicy>`: `attempts` 3 (the first send included; 1 never repeats), `retryStatuses` 429/500/502/503/504, `baseDelayMs` 500, `maxDelayMs` 10 000, `jitterMs` 500. |
-| `tokenRefreshMarginMs` | `300000`                        | `getToken` is asked again once the held token's `exp` is closer than this many milliseconds. At least 0.                                                                                |
-| `baseUrl`              | `'https://api.music.apple.com'` | For tests and proxies.                                                                                                                                                                  |
+| Option                 | Default                         | Meaning                                                                                                                                                                                                                                                              |
+| ---------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `token`                | —                               | A static developer token.                                                                                                                                                                                                                                            |
+| `getToken`             | —                               | `(request: AppleMusicTokenRequest) => string \| Promise<string>`: supplies the token; see above.                                                                                                                                                                     |
+| `onUnauthorized`       | none                            | Told about a 401 (`AppleMusicUnauthorizedEvent`), once per rejected token, after the renewal was tried. An observer, not a renewal mechanism.                                                                                                                        |
+| `storefront`           | `'us'`                          | Default storefront: two lower-case letters.                                                                                                                                                                                                                          |
+| `language`             | none                            | Default `l=` language tag (`'en-GB'`). None means the storefront's own default language.                                                                                                                                                                             |
+| `fetch`                | platform `fetch`                | Any `FetchLike`.                                                                                                                                                                                                                                                     |
+| `cache`                | own in-memory cache             | A `Cache`, or `false` to store nothing (requests in flight are still shared).                                                                                                                                                                                        |
+| `logger`               | silent                          | A `Logger` (`{ debug, warn }`). A logger that throws or rejects never fails a request; a developer token inside a line is replaced with `[redacted]`.                                                                                                                |
+| `ttl`                  | `APPLE_MUSIC_DEFAULT_TTL`       | `Partial<AppleMusicTtlConfig>`: lifetimes per resource family, every field ending in `Ms`; 0 stores nothing. See [Caching](#caching).                                                                                                                                |
+| `staleOnError`         | `'never'`                       | `'never' \| 'reads' \| 'reads-and-refresh'` (`StaleOnError`, from `music-api-toolkit/core`): whether a read whose request failed may be answered from an older stored copy. See [Reliability](#reliability).                                                         |
+| `onStale`              | none                            | `(event: StaleAnswerEvent) => unknown`, called every time a read is answered from an older copy because its request failed. What it throws or rejects with is dropped.                                                                                               |
+| `concurrency`          | `6`                             | Concurrent requests of this client: an integer of at least 1.                                                                                                                                                                                                        |
+| `timeoutMs`            | `15000`                         | Per attempt, body read included. Greater than 0.                                                                                                                                                                                                                     |
+| `tokenTimeoutMs`       | `timeoutMs`                     | The deadline of one `getToken` call. Greater than 0.                                                                                                                                                                                                                 |
+| `retry`                | `APPLE_MUSIC_DEFAULT_RETRY`     | `Partial<AppleMusicRetryPolicy>`: `attempts` 3 (the first send included; 1 never repeats), `retryStatuses` 429/500/502/503/504, `baseDelayMs` 500, `maxDelayMs` 10 000, `onLongRetryAfter` `'fail'` (or `'clamp'`, see [Reliability](#reliability)), `jitterMs` 500. |
+| `tokenRefreshMarginMs` | `300000`                        | `getToken` is asked again once the held token's `exp` is closer than this many milliseconds. At least 0.                                                                                                                                                             |
+| `tokenFreshness`       | `'expiry'`                      | `'expiry' \| 'supplier'`: who decides that the held token is still the one to use; see [Sign on a server or at build time](#sign-on-a-server-or-at-build-time). Only with `getToken`.                                                                                |
+| `baseUrl`              | `'https://api.music.apple.com'` | For tests and proxies.                                                                                                                                                                                                                                               |
 
 An invalid configuration throws `ConfigError` (from `music-api-toolkit/core`) synchronously: no
 configuration object, both or neither of `token` and `getToken`, an empty `token`, a `getToken` or
 `onUnauthorized` that is not a function, a malformed storefront or language tag, a `concurrency`
 below 1, a `timeoutMs` or `tokenTimeoutMs` of 0, a negative `tokenRefreshMarginMs`, a negative
-`ttl` field, a `retry` value out of range, an empty `baseUrl`, and an unknown option at the top
+`ttl` field, a `retry` value out of range or an unknown `retry.onLongRetryAfter`, a `staleOnError`
+or `tokenFreshness` that is not one of its values (or `tokenFreshness` beside a static `token`),
+an `onStale` that is not a function, an empty `baseUrl`, and an unknown option at the top
 level or inside `ttl` or `retry` (a misspelt name would otherwise leave its default in force
 silently). An invalid argument of a method call is a
 `TypeError` or `RangeError` instead. Two clients share nothing; create one per token.
@@ -223,7 +240,7 @@ Options every method accepts (`AppleMusicReadOptions`; the two storefront routes
 | `storefront` | the client's | Overrides the storefront for this call.                                                                                                                                                                                                             |
 | `language`   | the client's | Overrides the language; `null` sends no `l=` at all.                                                                                                                                                                                                |
 | `priority`   | `'normal'`   | `'high'`, `'normal'` or `'low'` (`AppleMusicRequestPriority`): the queue lane. A background crawl never waits ahead of what a user is looking at. Any other value throws `TypeError` on a call that reaches the transport.                          |
-| `refresh`    | `false`      | Skips the stored answer, fetches, and overwrites it on success. A failed refresh throws and leaves the stored answer in place.                                                                                                                      |
+| `refresh`    | `false`      | Skips the stored answer, fetches, and overwrites it on success. A failed refresh throws and leaves the stored answer in place (with `staleOnError: 'reads-and-refresh'` it resolves with that answer instead).                                      |
 | `cache`      | —            | `false`: this call neither reads nor writes the cache and shares no request in flight. `{ ttlMs }`: this call's own lifetime, for a hit and for a remembered miss alike; a finite number of at least 0 (0: fetched, not stored), else `RangeError`. |
 
 Concurrent calls for the same answer share one request, whatever their priorities: a call that
@@ -270,8 +287,12 @@ tag like `en-GB` before any request; a malformed one throws `TypeError` on a cal
 ## Methods
 
 Ids may be passed as strings or numbers (`AppleMusicId`), except playlist ids, which are strings;
-results always carry strings. A single-resource method resolves `null` for an id the storefront
-does not carry.
+results always carry strings. **The 404 rule:** a single-resource method (`getArtist`, `getAlbum`, `getSong`, `getPlaylist`,
+`getMusicVideo`, the two preview methods) resolves `null` for an id the storefront does not carry;
+it does not throw `NotFoundError`. A list hanging on such an id (`getArtistView`,
+`getArtistAlbums`, `getArtistMusicVideos`, `getAlbumTracks`, `getPlaylistTracks`) resolves empty
+with `missing: true`. A multi-id method leaves out an id Apple does not return; a 404 of a
+multi-id route itself, and of `request()`, throws.
 
 Two levels of promise hold for the results. An entry at the **top level** of a method's result is
 checked: it has `attributes.name`, and its `type` is set (the wire leaves it out in places);
@@ -419,10 +440,11 @@ Never pass an id to `getCharts` that came from another storefront's list unfilte
   `full-albums` view. Use it with `sort: '-releaseDate'` for "newest releases", and sort
   client-side as well; use the views for "their albums".
 - `sort` is undocumented by Apple but honoured on `albums` and `music-videos`.
-- A 404 of `getArtistView`, `getArtistAlbums` or `getArtistMusicVideos` never throws. An artist
-  without entries (404 with code 40403) answers an empty page, remembered like any page. An
-  artist id the storefront does not carry (any other 404) answers an empty page as well,
-  remembered for `ttl.notFoundMs` only.
+- A 404 of `getArtistView`, `getArtistAlbums` or `getArtistMusicVideos` never throws, and the two
+  kinds can be told apart. An artist without entries (an ok answer without entries, or a 404 with
+  code 40403) answers `{ data: [] }`, remembered like any page. An artist id the storefront does
+  not carry (any other 404) answers `{ data: [], missing: true }`, remembered for
+  `ttl.notFoundMs` only. `missing` is absent on every other page.
 
 ### Songs, albums, playlists, music videos
 
@@ -438,8 +460,8 @@ Never pass an id to `getCharts` that came from another storefront's list unfilte
 - `relationships.tracks.data` on an album or playlist holds nested, unchecked entries
   (`AppleMusicNested<AppleMusicTrackResource>`). `getAlbumTracks(id)` and `getPlaylistTracks(id)`
   return the same entries checked (a name, a `type`; an entry without a wire `type` reads as a
-  song) as an `AppleMusicTrackList`: `{ data, truncated, next? }`, and `{ data: [], truncated:
-false }` for an unknown id.
+  song) as an `AppleMusicTrackList`: `{ data, truncated, next? }`, and
+  `{ data: [], truncated: false, missing: true }` for an id the storefront does not carry.
 - Both return the list whole: a `next` on the `tracks` relationship is followed, up to `maxPages`
   pages (`AppleMusicTracksOptions`; default `APPLE_MUSIC_DEFAULT_TRACK_PAGES`, 10, the page inside
   the album or playlist answer included; an integer from 1 to `APPLE_MUSIC_MAX_PAGES`, 100, else
@@ -507,7 +529,7 @@ asked for is left out.
 
 Paged methods (`getArtistView`, `getArtistAlbums`, `getArtistMusicVideos`) take `limit`, `offset`
 (`AppleMusicPageOptions`) and `maxPages` (`AppleMusicCollectOptions`) and resolve with an
-`AppleMusicPage`, `{ data, next? }`. `maxPages` defaults to 1, the first page only: a catalog
+`AppleMusicPage`, `{ data, next?, missing? }`. `maxPages` defaults to 1, the first page only: a catalog
 anomaly must not turn one call into an unbounded crawl. It is an integer from 1 to
 `APPLE_MUSIC_MAX_PAGES` (100).
 
@@ -532,19 +554,30 @@ or `maxPages` that is not an integer in range throws `RangeError` before any req
   exponential back-off and jitter. A timeout, a network failure and a 401 are not retried. The
   queue slot is given back during a back-off, and the repeat queues again at the caller's
   priority.
-- **No retry above the `Retry-After` cap.** A `Retry-After` up to `retry.maxDelayMs` is waited
-  out. A response that asks for a longer pause is not retried: a repeat after the capped delay
-  would be one more request the server has said it will refuse. The error surfaces at once with
-  its `retryAfterMs` (`AppleMusicRateLimitError` for a 429).
+- **No retry above the `Retry-After` cap, by default.** A `Retry-After` up to `retry.maxDelayMs`
+  is waited out. A response that asks for a longer pause is not retried
+  (`retry.onLongRetryAfter: 'fail'`): a repeat after the capped delay would be one more request
+  the server has said it will refuse. The error surfaces at once with its `retryAfterMs`
+  (`AppleMusicRateLimitError` for a 429). `onLongRetryAfter: 'clamp'` waits `maxDelayMs` instead
+  and repeats while attempts are left, for a caller that would rather spend an attempt than show
+  a failure; the last failure still carries the `retryAfterMs` Apple named.
 - **401.** Expired or revoked: a pause cannot fix it. The client asks `getToken` once for a
   different token and repeats the request with it, outside the retry budget.
 - **404.** On a single resource it is the answer `null`, remembered for 10 minutes
   (`ttl.notFoundMs`): a pre-release id appears later. On a relationship or view route, code 40403
-  is an empty page with the route's own lifetime, and any other 404 is an empty page remembered
-  for `ttl.notFoundMs`. On a multi-id route and on `request()` a 404 throws.
-- **Never stale.** A failure always surfaces, with or without `refresh`: an outage is not papered
-  over with an old answer the caller cannot tell from a fresh one. A failed `refresh` leaves the
-  stored answer in place for later reads inside its lifetime.
+  is an empty page with the route's own lifetime, and any other 404 is an empty page flagged
+  `missing: true`, remembered for `ttl.notFoundMs`. On a multi-id route and on `request()` a 404
+  throws.
+- **Never stale by default.** With `staleOnError: 'never'` a failure always surfaces, with or
+  without `refresh`: an outage is not papered over with an old answer the caller cannot tell from
+  a fresh one. A failed `refresh` leaves the stored answer in place for later reads inside its
+  lifetime.
+- **`staleOnError`.** `'reads'` answers a failed read without `refresh` from the stored copy,
+  `'reads-and-refresh'` a failed `refresh` too: at most `ttl.maxStaleMs` old (24 hours by
+  default), never after a 401 or 403, never from a remembered miss or an empty list, never for a
+  call with `cache: false` or a lifetime of 0, and each time reported to `onStale` with the key,
+  the copy's age and the failure. The setting is the package-wide one:
+  [the `staleOnError` rule](core.md#staleonerror-may-a-failed-read-be-answered-from-an-older-copy).
 
 ## Caching
 
@@ -565,6 +598,7 @@ value is a number of milliseconds of at least 0:
 | `genresMs`             | 24 h    |                                                                                                                                    |
 | `storefrontsMs`        | 24 h    |                                                                                                                                    |
 | `notFoundMs`           | 10 min  | A remembered miss: a single resource that answered 404, and a relationship or view route that answered a 404 other than code 40403 |
+| `maxStaleMs`           | 24 h    | No lifetime: how old a stored copy may be to answer a failed read under `staleOnError`. `0`: never                                 |
 
 ```ts
 import { createAppleMusicClient } from 'music-api-toolkit/apple-music';
@@ -769,10 +803,10 @@ The error base classes, `Cache`, `FetchLike` and `Logger` are exports of
 
 ### Config and option types
 
-- `AppleMusicClientConfig`: the factory's configuration.
-- `AppleMusicTtlConfig`: the lifetime per resource family, in milliseconds.
-- `AppleMusicRetryPolicy`: `attempts`, `retryStatuses`, `baseDelayMs`, `maxDelayMs`, `jitterMs`.
-- `AppleMusicTokenRequest`: what `getToken` receives: `reason` and, after a 401, `rejectedToken`.
+- `AppleMusicClientConfig`: the factory's configuration, `staleOnError`, `onStale` and `tokenFreshness` included.
+- `AppleMusicTtlConfig`: the lifetime per resource family, in milliseconds, and `maxStaleMs`.
+- `AppleMusicRetryPolicy`: `attempts`, `retryStatuses`, `baseDelayMs`, `maxDelayMs`, `onLongRetryAfter`, `jitterMs`.
+- `AppleMusicTokenRequest`: what `getToken` receives: `reason` (`'initial' | 'expiring' | 'recheck' | 'unauthorized'`) and, after a 401, `rejectedToken`.
 - `AppleMusicUnauthorizedEvent`: what `onUnauthorized` receives: `rejectedToken`, `path`, `renewed`.
 - `AppleMusicReadOptions`: the per-call options every method accepts: `storefront`, `language`, `priority`, `refresh`, `cache`.
 - `AppleMusicRequestPriority`: `'high' | 'normal' | 'low'`, the queue lane.
@@ -799,8 +833,8 @@ The error base classes, `Cache`, `FetchLike` and `Logger` are exports of
 
 ### Result types
 
-- `AppleMusicPage`: one page of a list: `{ data, next? }`.
-- `AppleMusicTrackList`: an `AppleMusicPage` of tracks plus `truncated`.
+- `AppleMusicPage`: one page of a list: `{ data, next?, missing? }`; `missing: true` when the resource the list hangs on answered 404.
+- `AppleMusicTrackList`: an `AppleMusicPage` of tracks plus `truncated` (and the page's `missing`).
 - `AppleMusicSearchResults`: one page per resource type.
 - `AppleMusicSearchSuggestion`: a term completion or a top result.
 - `AppleMusicChart`, `AppleMusicChartResults`: one chart (`chart`, `name?`, `data`, `next?`); the charts per type.

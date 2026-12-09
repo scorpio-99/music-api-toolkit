@@ -15,8 +15,10 @@ interface WikimediaGateSettings {
 	restConcurrency: number;
 	metricsConcurrency: number;
 	minIntervalMs: number;
-	requestsPerSecond: number;
-	requestsPerMinute: number;
+	/** `false`: no budget. */
+	requestsPerSecond: number | false;
+	requestsPerMinute: number | false;
+	maxConcurrent: number | false;
 	retryBaseDelayMs: number;
 	retryMaxDelayMs: number;
 	maxCooldownWaitMs: number;
@@ -77,6 +79,17 @@ function assertCount(name: string, value: number): void {
 	}
 }
 
+/** A budget: a positive integer, or `false` for none. */
+function assertBudget(name: string, value: number | false): void {
+	if (value === false) return;
+	if (!Number.isInteger(value) || value < 1) {
+		throw new ConfigError(
+			`${PROVIDER}: \`${name}\` must be a positive integer or false, got ${String(value)}.`,
+			{ provider: PROVIDER },
+		);
+	}
+}
+
 /**
  * The limits of ONE client: three lanes, a second budget and a minute budget across them, and
  * one pause mark. All state lives in the returned object; two gates share nothing, so two
@@ -86,8 +99,9 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 	assertCount('limits.actionConcurrency', settings.actionConcurrency);
 	assertCount('limits.restConcurrency', settings.restConcurrency);
 	assertCount('limits.metricsConcurrency', settings.metricsConcurrency);
-	assertCount('limits.requestsPerSecond', settings.requestsPerSecond);
-	assertCount('limits.requestsPerMinute', settings.requestsPerMinute);
+	assertBudget('limits.requestsPerSecond', settings.requestsPerSecond);
+	assertBudget('limits.requestsPerMinute', settings.requestsPerMinute);
+	assertBudget('limits.maxConcurrent', settings.maxConcurrent);
 	assertDuration('limits.minIntervalMs', settings.minIntervalMs);
 	assertDuration('retry.baseDelayMs', settings.retryBaseDelayMs);
 	assertDuration('retry.maxDelayMs', settings.retryMaxDelayMs);
@@ -116,19 +130,24 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 		rest: createLane(settings.restConcurrency),
 		metrics: createLane(settings.metricsConcurrency),
 	};
-	const minuteBudget = createRateLimiter({
-		maxPerWindow: settings.requestsPerMinute,
-		windowMs: MINUTE_MS,
-	});
+	const minuteBudget =
+		settings.requestsPerMinute === false
+			? undefined
+			: createRateLimiter({ maxPerWindow: settings.requestsPerMinute, windowMs: MINUTE_MS });
 	// The provider's per-second ceiling is for the client as a whole. A spacing per lane
 	// cannot keep it: three lanes at 250 ms each start twelve requests a second. The limiter
 	// counts ANY span of a second (not calendar seconds) and re-reads the clock after every
 	// wake, so the lanes cannot start a fifth request inside a second that began mid-burst.
-	const secondBudget = createRateLimiter({
-		maxPerWindow: settings.requestsPerSecond,
-		windowMs: SECOND_MS,
-	});
-	const limiters: RateLimiter[] = [minuteBudget, secondBudget];
+	const secondBudget =
+		settings.requestsPerSecond === false
+			? undefined
+			: createRateLimiter({ maxPerWindow: settings.requestsPerSecond, windowMs: SECOND_MS });
+	/** The ceiling over all lanes; absent when there is none. */
+	const overall = settings.maxConcurrent === false ? undefined : createSemaphore(settings.maxConcurrent);
+	const limiters: RateLimiter[] = [];
+	for (const limiter of [minuteBudget, secondBudget]) {
+		if (limiter !== undefined) limiters.push(limiter);
+	}
 	for (const lane of Object.values(lanes)) {
 		if (lane.pacer !== undefined) limiters.push(lane.pacer);
 	}
@@ -182,21 +201,31 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 		const ahead = cooldownLeft();
 		if (ahead > settings.maxCooldownWaitMs) return Promise.reject(refuse(ahead));
 
-		return semaphore.run(async () => {
-			// Waited out while HOLDING the slot, which keeps the queue behind it waiting too.
-			// Once, not in a loop: a throttle during this wait pauses or blocks the limiters
-			// below, and those are what keeps a request from being sent inside a pause.
-			const wait = cooldownLeft();
-			if (wait > settings.maxCooldownWaitMs) throw refuse(wait);
-			if (wait > 0) await sleep(wait);
-			await turn(pacer, rank, refuse);
-			await turn(minuteBudget, rank, refuse);
-			// LAST, so that it counts the requests as they start: a turn taken before the wait
-			// on another limiter is old by the time it is used, and several of those would
-			// then start together.
-			await turn(secondBudget, rank, refuse);
-			return task();
-		}, rank);
+		// The lane slot first, then the place under the overall ceiling: a request waiting for
+		// its lane holds no place another lane could use.
+		function inPlace<R>(work: () => Promise<R>): Promise<R> {
+			return overall === undefined ? work() : overall.run(work, rank);
+		}
+
+		return semaphore.run(
+			() =>
+				inPlace(async () => {
+					// Waited out while HOLDING the slot, which keeps the queue behind it waiting too.
+					// Once, not in a loop: a throttle during this wait pauses or blocks the limiters
+					// below, and those are what keeps a request from being sent inside a pause.
+					const wait = cooldownLeft();
+					if (wait > settings.maxCooldownWaitMs) throw refuse(wait);
+					if (wait > 0) await sleep(wait);
+					await turn(pacer, rank, refuse);
+					await turn(minuteBudget, rank, refuse);
+					// LAST, so that it counts the requests as they start: a turn taken before the wait
+					// on another limiter is old by the time it is used, and several of those would
+					// then start together.
+					await turn(secondBudget, rank, refuse);
+					return task();
+				}),
+			rank,
+		);
 	}
 
 	function throttled(retryAfterMs: number | undefined): number {

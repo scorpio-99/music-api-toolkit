@@ -1,5 +1,5 @@
 import { WikimediaApiError } from '../wikimedia/index';
-import { WIKIDATA_HOST, requestOptions, wrapOptions, type WikidataContext } from './context';
+import { WIKIDATA_HOST, requestOptions, cachedRead, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { assertProperty, assertQid, isWikidataQid } from './ids';
 import { claimsKey } from './keys';
@@ -83,9 +83,9 @@ export async function getClaims(
 ): Promise<WikidataClaim[]> {
 	assertQid(qid);
 	assertProperty(property);
-	return context.cache.wrap(
+	return cachedRead(
+		context,
 		claimsKey(qid, property),
-		context.ttlMs,
 		async () => {
 			let data: unknown;
 			try {
@@ -106,6 +106,6 @@ export async function getClaims(
 			}
 			return rankedClaims((claims as Record<string, unknown>)[property]);
 		},
-		wrapOptions(options),
+		options,
 	);
 }

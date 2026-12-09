@@ -83,6 +83,7 @@ const LIMIT_FIELDS = [
 	'minIntervalMs',
 	'requestsPerSecond',
 	'requestsPerMinute',
+	'maxConcurrent',
 ];
 const RETRY_FIELDS = ['baseDelayMs', 'maxDelayMs'];
 const SLOW_REQUEST_FIELDS = ['thresholdMs', 'pauseMs'];
@@ -141,6 +142,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		minIntervalMs: limits?.minIntervalMs ?? 250,
 		requestsPerSecond: limits?.requestsPerSecond ?? 4,
 		requestsPerMinute: limits?.requestsPerMinute ?? 180,
+		maxConcurrent: limits?.maxConcurrent ?? false,
 		retryBaseDelayMs: retry?.baseDelayMs ?? 5_000,
 		retryMaxDelayMs: retry?.maxDelayMs ?? 60_000,
 		maxCooldownWaitMs: config.maxCooldownWaitMs ?? 10_000,

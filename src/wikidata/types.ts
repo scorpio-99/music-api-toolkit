@@ -1,4 +1,4 @@
-import type { Cache, Logger } from '../core/index';
+import type { Cache, Logger, StaleAnswerEvent, StaleOnError } from '../core/index';
 import type { WikimediaClient, WikimediaRequestPriority } from '../wikimedia/index';
 
 export interface WikidataClientConfig {
@@ -13,6 +13,19 @@ export interface WikidataClientConfig {
 	/** Lifetimes of the cached reads; every field is optional and falls back to its default.
 	 *  A value that is not a positive number is a `ConfigError`. */
 	ttl?: Partial<WikidataTtlConfig>;
+	/** Whether a cached read whose request failed may be answered from an older stored copy
+	 *  (the package-wide `StaleOnError` rule). Default `'never'`: a failure always rejects,
+	 *  because the callers of these reads (a guard, an assembled result) must see it.
+	 *  `'reads'`: a read without `refresh` may be answered that way; `'reads-and-refresh'`: a
+	 *  failed `refresh` too. Never from a copy older than `ttl.maxStaleMs`, and never from a
+	 *  stored miss (no item, an empty claims or genre list, no label, no titles). Anything
+	 *  else is a `ConfigError`. */
+	staleOnError?: StaleOnError;
+	/** Default: none. Called every time a read is answered from an older copy because its
+	 *  request failed, before that read resolves: the one signal that the answer is not the
+	 *  source's present state. Never called under `staleOnError: 'never'`. What it throws or
+	 *  rejects with is dropped. */
+	onStale?: (event: StaleAnswerEvent) => unknown;
 }
 
 export interface WikidataTtlConfig {
@@ -20,20 +33,27 @@ export interface WikidataTtlConfig {
 	 *  hits and definitive misses alike. Default 7 days. A miss lives as long as a hit: an item
 	 *  that gains a statement is seen once the entry has expired, or at once with `refresh`. */
 	readsMs: number;
+	/** How old a stored copy may be to answer a failed read, measured from when it was stored;
+	 *  read only when `staleOnError` is not `'never'`. Default 30 days, the oldest copy the
+	 *  in-memory cache keeps: the bound matters for a persistent cache that keeps entries for
+	 *  good. A non-negative number; 0: never. */
+	maxStaleMs: number;
 }
 
 /**
  * The failure rule of every cached read of this module: a read that reaches the network and
- * fails REJECTS. It is never answered from a stored copy, whatever the copy's age — an empty
- * claims list or a remembered miss is no evidence once the source cannot be asked, and a caller
- * that builds on these reads (a guard, an assembled result) must see the failure to decide for
+ * fails REJECTS, unless the client was created with a `staleOnError` other than `'never'` and
+ * holds a copy that may answer. A remembered miss never does, whatever the mode — an empty
+ * claims list is no evidence once the source cannot be asked. With the default a caller that
+ * builds on these reads (a guard, an assembled result) sees every failure and decides for
  * itself. Within its lifetime a stored answer is returned without a request.
  */
 export interface WikidataReadOptions {
 	/** Default `normal`. */
 	priority?: WikimediaRequestPriority;
 	/** `true`: skip the stored answer and ask the network; the answer replaces the stored one.
-	 *  A failure rejects, as on every read. No effect on `searchEntities`, which is not cached. */
+	 *  A failure rejects, unless the client's `staleOnError` is `'reads-and-refresh'`. No effect
+	 *  on `searchEntities`, which is not cached. */
 	refresh?: boolean;
 }
 

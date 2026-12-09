@@ -20,3 +20,17 @@ export function pageviewsKey(
 ): string {
 	return `wikipedia:pageviews:v1:${lang}:${title}:${access}:${agent}:${granularity}:${start}:${end}`;
 }
+
+/** One article's summed views for a window: the entry of `totalStore: 'total'`. A scope of its
+ *  own, so a number is never read where a series is expected. */
+export function pageviewTotalKey(
+	lang: string,
+	title: string,
+	access: string,
+	agent: string,
+	granularity: string,
+	start: string,
+	end: string,
+): string {
+	return `wikipedia:pageview-total:v1:${lang}:${title}:${access}:${agent}:${granularity}:${start}:${end}`;
+}

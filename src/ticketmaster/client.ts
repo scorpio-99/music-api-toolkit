@@ -150,6 +150,7 @@ export function createTicketmasterClient(config: TicketmasterClientConfig): Tick
 		transport: createTicketmasterTransport(resolved, fetch, limiter),
 		store: createTicketmasterStore(resolveCache(config.cache), {
 			maxStaleMs: resolved.ttl.maxStaleMs,
+			staleOnError: resolved.staleOnError,
 			now: resolved.now,
 			keep: resolved.keep,
 			ownsCache: config.cache === undefined || config.cache === false,

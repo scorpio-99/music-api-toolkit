@@ -4,7 +4,8 @@ import type { Transport } from './transport';
 import type { AppleMusicId, AppleMusicSongResource } from './types';
 
 export interface SongMethods {
-	/** `/songs/{id}`. `null` for an id this storefront does not carry. */
+	/** `/songs/{id}`. `null` for an id this storefront does not carry (HTTP 404, remembered
+	 *  for `ttl.notFoundMs`; it never throws). */
 	getSong(id: AppleMusicId, options?: AppleMusicSongOptions): Promise<AppleMusicSongResource | null>;
 	/**
 	 * `/songs?ids=`, in the caller's order. With `include: ['artists']` every song carries one

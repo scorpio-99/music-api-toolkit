@@ -34,20 +34,27 @@ async function storedBridgedQid(context: IdentityContext, appleArtistId: string)
  */
 export async function getArticleTitles(
 	context: IdentityContext,
-	appleArtistId: string | number,
+	appleArtistId: string | number | null,
 	options: IdentityReadOptions & { knownQid?: string | null } = {},
 ): Promise<IdentityArticleTitles | null> {
-	const id = assertAppleArtistId(appleArtistId);
+	let qid = isWikidataQid(options.knownQid) ? options.knownQid : null;
+	if (appleArtistId === null && qid === null) {
+		throw new TypeError(
+			'identity: without an Apple artist id, `knownQid` must be a Wikidata item id such as "Q42".',
+		);
+	}
+	// An id that is given is checked even when the item is held: a wrong one is a mistake of
+	// the caller either way.
+	const id = appleArtistId === null ? null : assertAppleArtistId(appleArtistId);
 	const read = readOptionsOf(options);
 
-	let qid = isWikidataQid(options.knownQid) ? options.knownQid : null;
-	if (qid === null) {
+	if (qid === null && id !== null) {
 		const hit = await context.wikidata.findEntityByExternalId(APPLE_ARTIST_ID_PROPERTY, id, read);
 		// An item without any sitelink has no article: answered without a second request.
 		if (hit !== null && hit.sitelinkCount <= 0) return null;
 		qid = hit === null ? await storedBridgedQid(context, id) : hit.qid;
-		if (qid === null) return null;
 	}
+	if (qid === null) return null;
 
 	const sitelinks = (
 		await context.wikidata.getSitelinks([qid], { ...read, languages: context.sitelinkLanguages })

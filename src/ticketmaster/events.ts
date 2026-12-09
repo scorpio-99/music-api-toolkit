@@ -12,7 +12,6 @@ import type {
 	TicketmasterListOptions,
 	TicketmasterNearEventsOptions,
 	TicketmasterPage,
-	TicketmasterRequestPriority,
 	TicketmasterVenueEventCounts,
 	TicketmasterVenueEventsOptions,
 } from './model';
@@ -93,10 +92,12 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 	/** The transformed events of ONE `/events` page. */
 	async function fetchEventPage(
 		params: TicketmasterParams,
-		priority?: TicketmasterRequestPriority,
+		request?: Pick<TicketmasterReadOptions, 'priority' | 'retry'>,
 	): Promise<PageBatch<TicketmasterEvent> & { page?: TicketmasterRawPage }> {
-		const data = (await transport.get('/events.json', params, { priority })) as
-			TicketmasterRawCollection<'events', TicketmasterRawEvent> | null | undefined;
+		const data = (await transport.get('/events.json', params, {
+			priority: request?.priority,
+			retry: request?.retry,
+		})) as TicketmasterRawCollection<'events', TicketmasterRawEvent> | null | undefined;
 		// A collection without `_embedded` is an empty page, not an error.
 		const raw = Array.isArray(data?._embedded?.events) ? data._embedded.events : [];
 		const batch: PageBatch<TicketmasterEvent> & { page?: TicketmasterRawPage } = {
@@ -193,12 +194,12 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 	async function drain(
 		built: EventParams,
 		maxItems: number | undefined,
-		priority: TicketmasterRequestPriority | undefined,
+		request: Pick<TicketmasterReadOptions, 'priority' | 'retry'> | undefined,
 	): Promise<Omit<StoredEventList, 'fetchedAt'>> {
 		const { params, size } = built;
 		const wanted = maxItems === undefined ? Number.POSITIVE_INFINITY : Math.ceil(maxItems / size);
 		const collected = await collectPages(
-			(page) => fetchEventPage(page === 0 ? params : { ...params, page: String(page) }, priority),
+			(page) => fetchEventPage(page === 0 ? params : { ...params, page: String(page) }, request),
 			{
 				pageSize: size,
 				maxPages: Math.min(ticketmasterMaxPagesFor(size), wanted),
@@ -226,7 +227,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 			maxItems === undefined ? built.keyParams : { ...built.keyParams, maxItems: String(maxItems) };
 		const key = keys.imageKey('events:list', keyParams);
 		async function fetcher(): Promise<StoredEventList> {
-			const list = await drain(built, maxItems, options?.priority);
+			const list = await drain(built, maxItems, options);
 			return { ...list, fetchedAt: now() };
 		}
 		if (built.params.keyword !== undefined) {
@@ -267,7 +268,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		const params = number === 0 ? built.params : { ...built.params, page: String(number) };
 		const key = keys.imageKey('events:page', { ...built.keyParams, page: String(number) });
 		async function fetcher(): Promise<StoredEventPage> {
-			const batch = await fetchEventPage(params, options?.priority);
+			const batch = await fetchEventPage(params, options);
 			return {
 				fetchedAt: now(),
 				items: batch.items,
@@ -419,8 +420,9 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 	): Promise<TicketmasterEvent | null> {
 		const refresh = options?.refresh === true;
 		const indexed = eventIndex.get(id);
-		// The index answers like a stored copy does: only inside the single-event TTL (an event
-		// carries its status), and never a read that asks for the network.
+		// The index answers like a stored copy does: only inside the single-event TTL
+		// (`ttl.eventMs`; an event carries its status), and never a read that asks for the
+		// network.
 		if (!refresh && indexed !== undefined && now() - indexed.fetchedAt < config.ttl.eventMs) {
 			return withPackages(indexed.event);
 		}
@@ -435,7 +437,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 					const data = (await transport.get(
 						`/events/${encodeURIComponent(id)}.json`,
 						{ locale: config.locale },
-						{ priority: options?.priority, goneIsNull: true },
+						{ priority: options?.priority, retry: options?.retry, goneIsNull: true },
 					)) as TicketmasterRawEvent | null;
 					// `null` is GONE (404 / 410) and nothing else: a caller marks a saved event as
 					// delisted on it, so no other failure may arrive here as `null` (the transport
@@ -452,9 +454,9 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		} catch (error) {
 			// The stored copy had its turn inside the store; the list-fed index is what is left,
 			// under the store's own rules for answering a failure (age bound, no auth failure,
-			// no refresh).
+			// the client's `staleOnError`).
 			const ageMs = indexed === undefined ? 0 : now() - indexed.fetchedAt;
-			if (!refresh && indexed !== undefined && store.mayAnswerFailure(error, ageMs)) {
+			if (indexed !== undefined && store.mayAnswerFailure(error, ageMs, refresh)) {
 				store.reportStale({ kind: 'event', error, ageMs });
 				return withPackages(indexed.event);
 			}
@@ -485,11 +487,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 				for (const id of ids) counts[id] = 0;
 				let truncated = false;
 				for (const venueId of chunk(ids, VENUE_IDS_PER_COUNT_REQUEST)) {
-					const drained = await drain(
-						paramsOf({ ...query, venueId }),
-						undefined,
-						options?.priority,
-					);
+					const drained = await drain(paramsOf({ ...query, venueId }), undefined, options);
 					// The cap cut this group: its tallies are lower bounds, and the answer says so.
 					truncated ||= drained.truncated;
 					const byVenue = new Map<string, TicketmasterEvent[]>();

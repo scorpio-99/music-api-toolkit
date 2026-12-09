@@ -5,7 +5,8 @@ import type { AppleMusicId, AppleMusicMusicVideoResource } from './types';
 
 export interface MusicVideoMethods {
 	/** `/music-videos/{id}`. Label, ℗ line and composer come with
-	 *  `include: ['albums', 'songs']`. `null` for an unknown id. */
+	 *  `include: ['albums', 'songs']`. `null` for an unknown id (HTTP 404, remembered for
+	 *  `ttl.notFoundMs`; it never throws). */
 	getMusicVideo(
 		id: AppleMusicId,
 		options?: AppleMusicMusicVideoOptions,

@@ -5,7 +5,8 @@ import type { Transport } from './transport';
 import type { AppleMusicAlbumResource, AppleMusicId, AppleMusicTrackList } from './types';
 
 export interface AlbumMethods {
-	/** `/albums/{id}`. `null` for an id this storefront does not carry. */
+	/** `/albums/{id}`. `null` for an id this storefront does not carry (HTTP 404, remembered
+	 *  for `ttl.notFoundMs`; it never throws). */
 	getAlbum(id: AppleMusicId, options?: AppleMusicAlbumOptions): Promise<AppleMusicAlbumResource | null>;
 	/** `/albums?ids=`, in the caller's order, without the ids Apple did not return. */
 	getAlbums(
@@ -17,7 +18,7 @@ export interface AlbumMethods {
 	 *  `getAlbum(id, { include: ['tracks'] })`; a `next` of the relationship is followed for up
 	 *  to `maxPages` pages (default `APPLE_MUSIC_DEFAULT_TRACK_PAGES`), each a cache entry of its own.
 	 *  `truncated: true` (with the unread `next`) when the cap cut the list; `{ data: [],
-	 *  truncated: false }` for an unknown album. The `next` of an included relationship is per
+	 *  truncated: false, missing: true }` for an unknown album. The `next` of an included relationship is per
 	 *  Apple documentation, unverified against the live API. */
 	getAlbumTracks(id: AppleMusicId, options?: AppleMusicTracksOptions): Promise<AppleMusicTrackList>;
 }

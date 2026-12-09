@@ -5,17 +5,20 @@ import type { AppleMusicTokenRequest, AppleMusicUnauthorizedEvent } from './opti
 import type { SecretScrubber } from './secrets';
 import { decodeAppleMusicDeveloperToken } from './token';
 
-/** The least time between two `expiring` asks, whatever the first one brought: a failure, or a
+/** The least time between two asks for a token that is held (`expiring`, `recheck`), whatever
+ *  the first one brought: a failure, or a
  *  token that is still inside the margin (a device clock running fast, a supplier that vends a
  *  short lifetime or its stored copy). Without it each of these asks the supplier, often a
  *  network call, on every request. A 401 is not paced: it starts a renewal at once. */
-const EXPIRING_ASK_PACING_MS = 60_000;
+const HELD_TOKEN_ASK_PACING_MS = 60_000;
 
 interface TokenStateConfig {
 	token?: string;
 	getToken?: (request: AppleMusicTokenRequest) => string | Promise<string>;
 	onUnauthorized?: (event: AppleMusicUnauthorizedEvent) => unknown;
 	refreshMarginMs: number;
+	/** `supplier`: the supplier is asked for a held token whatever its `exp` says. */
+	freshness: 'expiry' | 'supplier';
 	/** The deadline of one `getToken` call. */
 	timeoutMs: number;
 	/** Guarded: it neither throws nor leaks a token. */
@@ -26,7 +29,7 @@ interface TokenStateConfig {
 
 export interface TokenState {
 	/** The token for the next request. Asks the supplier only when nothing usable is held or
-	 *  the held token nears its `exp`. May wait for the supplier: call it BEFORE taking a
+	 *  the held token nears its `exp` (`freshness: 'supplier'`: also for any held token, paced). May wait for the supplier: call it BEFORE taking a
 	 *  request slot. */
 	current(): Promise<string>;
 	/** What a request that got `token` from `current()` and then waited for its slot should be
@@ -58,7 +61,7 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 	let heldExpiresAt: number | undefined;
 	/** The single flight of an `initial` or `expiring` ask. */
 	let asking: Promise<string> | undefined;
-	let lastExpiringAskAt: number | undefined;
+	let lastHeldAskAt: number | undefined;
 	/** The single flight of a renewal, and the token it is for. */
 	let renewing: { rejected: string; result: Promise<string | null> } | undefined;
 	let lastReported: string | undefined;
@@ -96,7 +99,7 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 		return outcome.token;
 	}
 
-	function askOnce(reason: 'initial' | 'expiring'): Promise<string> {
+	function askOnce(reason: 'initial' | 'expiring' | 'recheck'): Promise<string> {
 		asking ??= ask({ reason })
 			.then((token) => {
 				hold(token);
@@ -120,12 +123,12 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 		}
 	}
 
-	/** Whether an `expiring` ask was started less than the pacing interval ago. A clock set back
+	/** Whether an ask for a held token was started less than the pacing interval ago. A clock set back
 	 *  reads as "not paced": the pause never grows beyond the interval. */
 	function paced(now: number): boolean {
-		if (lastExpiringAskAt === undefined) return false;
-		const since = now - lastExpiringAskAt;
-		return since >= 0 && since < EXPIRING_ASK_PACING_MS;
+		if (lastHeldAskAt === undefined) return false;
+		const since = now - lastHeldAskAt;
+		return since >= 0 && since < HELD_TOKEN_ASK_PACING_MS;
 	}
 
 	async function current(): Promise<string> {
@@ -138,16 +141,17 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 		}
 		if (heldToken === undefined) return askOnce('initial');
 		const now = Date.now();
-		if (heldExpiresAt !== undefined && heldExpiresAt - now <= marginMs) {
+		const expiring = heldExpiresAt !== undefined && heldExpiresAt - now <= marginMs;
+		if (expiring || config.freshness === 'supplier') {
 			// An ask in flight is joined; a new one starts only once per pacing interval.
 			if (asking === undefined && paced(now)) return heldToken;
-			if (asking === undefined) lastExpiringAskAt = now;
+			if (asking === undefined) lastHeldAskAt = now;
 			const fallback = heldToken;
 			try {
-				return await askOnce('expiring');
+				return await askOnce(expiring ? 'expiring' : 'recheck');
 			} catch {
 				logger.warn(
-					'apple-music: the token supplier failed for an expiring token; keeping the held one',
+					`apple-music: the token supplier failed for ${expiring ? 'an expiring' : 'a held'} token; keeping the held one`,
 				);
 				// Still the best there is; if it has run out, Apple's 401 starts a renewal.
 				return heldToken ?? fallback;

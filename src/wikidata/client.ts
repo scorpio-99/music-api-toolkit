@@ -1,4 +1,4 @@
-import { ConfigError, resolveCache, safeLogger } from '../core/index';
+import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/index';
 import { getClaims } from './claims';
 import type { WikidataContext } from './context';
 import { getLabels, getSitelinks } from './entities';
@@ -8,8 +8,10 @@ import type { WikidataClient, WikidataClientConfig } from './types';
 
 const DEFAULT_READS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const CONFIG_FIELDS: readonly string[] = ['wikimedia', 'cache', 'logger', 'ttl'];
-const TTL_FIELDS: readonly string[] = ['readsMs'];
+const DEFAULT_MAX_STALE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const CONFIG_FIELDS: readonly string[] = ['wikimedia', 'cache', 'logger', 'ttl', 'staleOnError', 'onStale'];
+const TTL_FIELDS: readonly string[] = ['readsMs', 'maxStaleMs'];
 
 function fail(message: string): never {
 	throw new ConfigError(`wikidata: ${message}`, { provider: 'wikidata' });
@@ -46,15 +48,26 @@ export function createWikidataClient(config: WikidataClientConfig): WikidataClie
 		fail('`wikimedia` is required: pass the client from `createWikimediaClient`.');
 	}
 	assertKnownFields('', config, CONFIG_FIELDS);
-	const ttlMs = optionalObject('ttl', config.ttl, TTL_FIELDS)?.readsMs ?? DEFAULT_READS_TTL_MS;
+	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
+	const ttlMs = ttl?.readsMs ?? DEFAULT_READS_TTL_MS;
 	if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
 		fail(`\`ttl.readsMs\` must be a positive number, got ${String(ttlMs)}.`);
+	}
+	const maxStaleMs = ttl?.maxStaleMs ?? DEFAULT_MAX_STALE_MS;
+	if (!Number.isFinite(maxStaleMs) || maxStaleMs < 0) {
+		fail(`\`ttl.maxStaleMs\` must be a non-negative number, got ${String(maxStaleMs)}.`);
+	}
+	if (config.onStale !== undefined && typeof config.onStale !== 'function') {
+		fail('`onStale` must be a function.');
 	}
 	const context: WikidataContext = {
 		wikimedia,
 		cache: resolveCache(config.cache),
 		logger: safeLogger(config.logger),
 		ttlMs,
+		staleOnError: resolveStaleOnError(config.staleOnError, 'never', 'wikidata'),
+		maxStaleMs,
+		onStale: config.onStale,
 	};
 
 	return {

@@ -72,24 +72,25 @@ const tuned = createWikimediaClient({
 
 `createWikimediaClient(config)` takes a `WikimediaClientConfig`:
 
-| Option                      | Default          | Meaning                                                                                                                                                                                                                                                                  |
-| --------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `userAgent`                 | required         | `name/version (contact)` as a string, or `{ name, version, contact }` (`UserAgentParts`). The contact is a URL or an e-mail address. `ConfigError` without a compliant one, and for a browser-like or HTTP-library string. Sent as `User-Agent` and as `Api-User-Agent`. |
-| `fetch`                     | platform `fetch` | Any `FetchLike`. Looked up when the factory runs; `ConfigError` when the runtime has none.                                                                                                                                                                               |
-| `logger`                    | silent           | A `Logger` (`{ debug, warn }`). A logger that throws or rejects never fails a request.                                                                                                                                                                                   |
-| `timeoutMs`                 | `15000`          | Budget of one request, headers and body. A positive number.                                                                                                                                                                                                              |
-| `limits.actionConcurrency`  | `1`              | Requests at once on the Action API (`/w/api.php`), counted across every host, wikidata.org included.                                                                                                                                                                     |
-| `limits.restConcurrency`    | `3`              | Requests at once on the REST lane: every URL that is neither the Action API nor a metrics endpoint.                                                                                                                                                                      |
-| `limits.metricsConcurrency` | `1`              | Requests at once on the metrics endpoints (`wikimedia.org/api/rest_v1/metrics/…`, pageviews included). This lane runs beside the REST lane.                                                                                                                              |
-| `limits.minIntervalMs`      | `250`            | Minimum start-to-start spacing inside one lane. `0` switches the spacing off. It smooths a lane's burst; it does not bound the client, because the lanes run side by side.                                                                                               |
-| `limits.requestsPerSecond`  | `4`              | Requests started in any span of one second, counted across all lanes. A positive integer; it cannot be switched off.                                                                                                                                                     |
-| `limits.requestsPerMinute`  | `180`            | Requests started in any span of one minute, counted across all lanes. A positive integer.                                                                                                                                                                                |
-| `retry.baseDelayMs`         | `5000`           | The pause after a throttle answer that names no `Retry-After`; doubled per consecutive throttle. A non-negative number.                                                                                                                                                  |
-| `retry.maxDelayMs`          | `60000`          | Ceiling of that pause. It returns to `baseDelayMs` after the first answered request. A non-negative number.                                                                                                                                                              |
-| `maxCooldownWaitMs`         | `10000`          | A request that would wait longer than this for a pause to end is not queued and not sent: it rejects with `RateLimitError` at once, `retryAfterMs` being what is left of the pause. A non-negative number; `0` never waits.                                              |
-| `maxCooldownMs`             | `300000`         | The longest pause one throttle answer can start, whatever its `Retry-After` says. A positive number.                                                                                                                                                                     |
-| `slowRequest.thresholdMs`   | `1000`           | Action API only: a request that took longer than this, answered or not, holds the next one back.                                                                                                                                                                         |
-| `slowRequest.pauseMs`       | `5000`           | For this long. `slowRequest: false` switches the rule off.                                                                                                                                                                                                               |
+| Option                      | Default          | Meaning                                                                                                                                                                                                                                                                                        |
+| --------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `userAgent`                 | required         | `name/version (contact)` as a string, or `{ name, version, contact }` (`UserAgentParts`). The contact is a URL or an e-mail address. `ConfigError` without a compliant one, and for a browser-like or HTTP-library string. Sent as `User-Agent` and as `Api-User-Agent`.                       |
+| `fetch`                     | platform `fetch` | Any `FetchLike`. Looked up when the factory runs; `ConfigError` when the runtime has none.                                                                                                                                                                                                     |
+| `logger`                    | silent           | A `Logger` (`{ debug, warn }`). A logger that throws or rejects never fails a request.                                                                                                                                                                                                         |
+| `timeoutMs`                 | `15000`          | Budget of one request, headers and body. A positive number.                                                                                                                                                                                                                                    |
+| `limits.actionConcurrency`  | `1`              | Requests at once on the Action API (`/w/api.php`), counted across every host, wikidata.org included.                                                                                                                                                                                           |
+| `limits.restConcurrency`    | `3`              | Requests at once on the REST lane: every URL that is neither the Action API nor a metrics endpoint.                                                                                                                                                                                            |
+| `limits.metricsConcurrency` | `1`              | Requests at once on the metrics endpoints (`wikimedia.org/api/rest_v1/metrics/…`, pageviews included). This lane runs beside the REST lane.                                                                                                                                                    |
+| `limits.minIntervalMs`      | `250`            | Minimum start-to-start spacing inside one lane. `0` switches the spacing off. It smooths a lane's burst; it does not bound the client, because the lanes run side by side.                                                                                                                     |
+| `limits.requestsPerSecond`  | `4`              | Requests started in any span of one second, counted across all lanes. A positive integer, or `false` for no per-second budget. The provider asks unauthenticated clients to stay below 5 a second.                                                                                             |
+| `limits.requestsPerMinute`  | `180`            | Requests started in any span of one minute, counted across all lanes. A positive integer, or `false` for no per-minute budget. The provider asks for at most 200 a minute; the default stays a tenth below it (see the budgets under [Behaviour](#behaviour-and-the-provider-rule-behind-it)). |
+| `limits.maxConcurrent`      | `false`          | Requests at once across all three lanes. `false`: none beyond the lane ceilings, which add up to 5 with the defaults. A positive integer puts one ceiling over the lanes; each lane keeps its own.                                                                                             |
+| `retry.baseDelayMs`         | `5000`           | The pause after a throttle answer that names no `Retry-After`; doubled per consecutive throttle. A non-negative number.                                                                                                                                                                        |
+| `retry.maxDelayMs`          | `60000`          | Ceiling of that pause. It returns to `baseDelayMs` after the first answered request. A non-negative number.                                                                                                                                                                                    |
+| `maxCooldownWaitMs`         | `10000`          | A request that would wait longer than this for a pause to end is not queued and not sent: it rejects with `RateLimitError` at once, `retryAfterMs` being what is left of the pause. A non-negative number; `0` never waits.                                                                    |
+| `maxCooldownMs`             | `300000`         | The longest pause one throttle answer can start, whatever its `Retry-After` says. A positive number.                                                                                                                                                                                           |
+| `slowRequest.thresholdMs`   | `1000`           | Action API only: a request that took longer than this, answered or not, holds the next one back.                                                                                                                                                                                               |
+| `slowRequest.pauseMs`       | `5000`           | For this long. `slowRequest: false` switches the rule off.                                                                                                                                                                                                                                     |
 
 `retry` (`WikimediaRetryConfig`) has no `attempts` field: this client sends each request once and
 never re-sends it. The pause holds back the requests that come next.
@@ -97,8 +98,8 @@ never re-sends it. The pause holds back the requests that come next.
 The factory throws `ConfigError` (with `provider: 'wikimedia'`) for a configuration that is not an
 object, for an option name it does not know (at the top level and inside `limits`, `retry` and
 `slowRequest`), for a `limits`, `retry` or `slowRequest` that is not an object (`null` included;
-`slowRequest` may be `false`), and for an invalid value: the concurrencies and the two budgets are
-positive integers, the durations non-negative finite numbers, `timeoutMs` and `maxCooldownMs`
+`slowRequest` may be `false`), and for an invalid value: the concurrencies are positive
+integers, the two budgets and `maxConcurrent` positive integers or `false`, the durations non-negative finite numbers, `timeoutMs` and `maxCooldownMs`
 positive finite numbers.
 
 The spacings and windows are kept by the [core](core.md) rate limiter, which adds a few
@@ -147,12 +148,22 @@ you can override, and every count is kept by one client instance on the device's
   requests, 1 metrics request and 1 Action request are under way at once, so up to 4 requests on
   `rest_v1`-style endpoints. Set `limits.restConcurrency: 2` if you want REST and metrics together
   to stay at 3.
+- **One ceiling across the lanes.** `limits.maxConcurrent` (default `false`: none) caps the
+  requests under way at once whatever their lane, for a caller with a budget of its own (a metered
+  connection, a device that should hold few sockets open). The lane ceilings still hold below it,
+  and a freed place goes by priority to a request that already has its lane's turn. With
+  `maxConcurrent: 2` a pageview read no longer has to be bought by lowering `restConcurrency`.
 - **A cold start is slow by design.** Many Action reads in a row run one after the other; the
   caches of the modules above hide that after the first run.
 - **Second and minute budgets.** The published limits are below 5 requests a second, and 200
   requests a minute for unauthenticated requests with a compliant User-Agent. This library counts
   both across all three lanes: `requestsPerSecond` (default 4) and `requestsPerMinute`
-  (default 180). The per-lane spacing `minIntervalMs` alone would not bound the client: three lanes
+  (default 180). The minute default is a tenth below the published 200 on purpose: the server
+  counts on its own clock and by arrival, so a full minute sent here can arrive as more than 200
+  in a minute there, and everything else behind the same address counts against the same figure.
+  Either budget takes `false` to switch it off, for a client whose pace is set elsewhere (an
+  authenticated or agreed rate, a proxy that paces); this library does not check what you send
+  then against the published limits. The per-lane spacing `minIntervalMs` alone would not bound the client: three lanes
   at 250 ms each could start twelve requests a second. The counts are taken when a request's turn
   is handed out; what the server counts also depends on the network in between.
 - **429 and 503.** Both reject with `RateLimitError` and pause every lane. A `Retry-After` is
@@ -251,7 +262,7 @@ Everything `music-api-toolkit/wikimedia` exports (the root entry re-exports the 
 ### Config and option types
 
 - `WikimediaClientConfig`: the factory's options (`userAgent`, `fetch`, `logger`, `timeoutMs`, `limits`, `retry`, `maxCooldownWaitMs`, `maxCooldownMs`, `slowRequest`).
-- `WikimediaLimits`: the `limits` object: three lane concurrencies, `minIntervalMs`, `requestsPerSecond`, `requestsPerMinute`.
+- `WikimediaLimits`: the `limits` object: three lane concurrencies, `minIntervalMs`, `requestsPerSecond`, `requestsPerMinute` (each a number or `false`), `maxConcurrent`.
 - `WikimediaRetryConfig`: the `retry` object: `baseDelayMs`, `maxDelayMs`.
 - `WikimediaReadOptions`: per-request options: `priority`, `timeoutMs`.
 - `WikimediaRequestPriority`: `'high' | 'normal' | 'low'`.

@@ -1,5 +1,11 @@
-import { ConfigError, DEFAULT_BACKOFF_MAX_MS, DEFAULT_TIMEOUT_MS, silentLogger } from '../core/index';
-import type { Cache, FetchLike, Logger } from '../core/index';
+import {
+	ConfigError,
+	DEFAULT_BACKOFF_MAX_MS,
+	DEFAULT_TIMEOUT_MS,
+	resolveStaleOnError,
+	silentLogger,
+} from '../core/index';
+import type { Cache, FetchLike, Logger, StaleOnError } from '../core/index';
 import { guardLogger } from './callback';
 import { TICKETMASTER_PROVIDER } from './errors';
 import { resolveTicketmasterGenreRules } from './genre-conflict';
@@ -78,7 +84,8 @@ export interface TicketmasterTtlConfig {
 	venuesMs: number;
 	/** How old a stored copy may be to answer a FAILED request. Default 24 h, which is also the
 	 *  most (`ConfigError` above it: the copy is Event Content); 0 = never. Never applies after
-	 *  a 401 or 403, to a read with `refresh`, or to a stored miss. */
+	 *  a 401 or 403 or to a stored miss; which reads it applies to is `staleOnError` (by
+	 *  default not to one with `refresh`). */
 	maxStaleMs: number;
 }
 
@@ -162,9 +169,24 @@ export interface TicketmasterClientConfig {
 	 *  request failed (see `ttl.maxStaleMs`), before that read resolves: the one signal that an answer is not the
 	 *  API's present state. Once per request that failed and once per later read the same copy
 	 *  answers while the failure is held; callers that joined one request share its one call.
-	 *  Never called for a fresh cache hit, for a read with `refresh`, or for a failure that
-	 *  surfaces. */
+	 *  Never called for a fresh cache hit or for a failure that surfaces (by default that is
+	 *  every failed read with `refresh`). */
 	onStale?: (event: TicketmasterStaleEvent) => unknown;
+	/** Which failed reads a stored copy may answer (the package-wide `StaleOnError` rule).
+	 *  Default `'reads'`: a read without `refresh`; a failed `refresh` surfaces.
+	 *  `'reads-and-refresh'`: a failed `refresh` is answered from the stored copy too, for a
+	 *  reload that keeps showing what it had. `'never'`: every failure surfaces. In every mode
+	 *  the copy is at most `ttl.maxStaleMs` old (24 hours at most), never answers after a 401
+	 *  or 403, is never a stored miss, and `onStale` is told. The keyword searches are never
+	 *  answered stale. Anything else is a `ConfigError`. */
+	staleOnError?: StaleOnError;
+	/** Events asked for by the ONE request of the keyword fallback of `getEventsForArtist`.
+	 *  Default 50. A whole number from 1 to 200, the API's page size range (`ConfigError`
+	 *  otherwise). The search matches titles, venues and descriptions, and only the events
+	 *  with the artist in their lineup are kept: a smaller page is a lighter answer that can
+	 *  miss dates of a common name (the result then says `truncated`), a larger one sees more
+	 *  of them for the same one call. Part of the cache key. */
+	keywordFallbackPageSize?: number;
 }
 
 export interface ResolvedTicketmasterConfig {
@@ -189,6 +211,8 @@ export interface ResolvedTicketmasterConfig {
 	onQuota?: (quota: TicketmasterQuotaSnapshot) => unknown;
 	onRateLimit?: (event: TicketmasterRateLimitEvent) => unknown;
 	onStale?: (event: TicketmasterStaleEvent) => unknown;
+	staleOnError: StaleOnError;
+	keywordFallbackPageSize: number;
 }
 
 function fail(message: string): never {
@@ -231,6 +255,8 @@ const CONFIG_FIELDS: readonly string[] = [
 	'onQuota',
 	'onRateLimit',
 	'onStale',
+	'staleOnError',
+	'keywordFallbackPageSize',
 ];
 const RATE_LIMIT_FIELDS: readonly string[] = [
 	'maxPerSecond',
@@ -324,6 +350,12 @@ function coordinateDecimals(value: number | undefined): number {
 	return resolved;
 }
 
+function keywordFallbackPageSize(value: number | undefined): number {
+	const resolved = positiveInteger('keywordFallbackPageSize', value, 50);
+	if (resolved > 200) fail('`keywordFallbackPageSize` must be a whole number from 1 to 200.');
+	return resolved;
+}
+
 /** Validates the configuration and fills in the defaults. The key is checked here, when the
  *  factory runs: a client without one would answer every call with a 401. */
 export function resolveTicketmasterConfig(config: TicketmasterClientConfig): ResolvedTicketmasterConfig {
@@ -403,5 +435,7 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 		onQuota: config.onQuota,
 		onRateLimit: config.onRateLimit,
 		onStale: config.onStale,
+		staleOnError: resolveStaleOnError(config.staleOnError, 'reads', TICKETMASTER_PROVIDER),
+		keywordFallbackPageSize: keywordFallbackPageSize(config.keywordFallbackPageSize),
 	};
 }

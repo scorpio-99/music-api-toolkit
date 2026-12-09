@@ -287,13 +287,23 @@ const TRUNCATION_MARKER = /(?:\.\.\.|\u2026)\s*$/;
  * Marks that close a quotation or a parenthetical BEHIND the sentence terminator: `."`, `?”`,
  * `.)`, `.»`. A text that ends on them is complete; judged on its very last character it
  * would be cut back by one sentence and lose a finished one ("Critics called it "a
- * triumph."").
+ * triumph.""). A starting selection for Latin-script editions, not a full list.
  */
-const CLOSING_MARKS = /["'\u201d\u2019\u00bb)\]]+$/;
+export const DEFAULT_CLOSING_MARKS: readonly string[] = ['"', "'", '\u201d', '\u2019', '\u00bb', ')', ']'];
+
+/** `text` without the run of closing marks at its end. */
+function withoutClosingMarks(text: string, marks: readonly string[]): string {
+	let body = text;
+	for (;;) {
+		const mark = marks.find((candidate) => body.endsWith(candidate));
+		if (mark === undefined) return body;
+		body = body.slice(0, body.length - mark.length);
+	}
+}
 
 export interface WikipediaCleanExtractOptions extends Pick<
 	WikipediaBiographyOptions,
-	'minLengthAfterSentenceTrim' | 'sentenceTerminators'
+	'minLengthAfterSentenceTrim' | 'sentenceTerminators' | 'closingMarks'
 > {
 	rules?: WikipediaBiographyCleanupRules;
 	/** Handed to `rules.transform`. Default: an article with empty fields. */
@@ -321,6 +331,9 @@ export function cleanWikipediaBiographyExtract(
 	const parentheticalPrefixes = lowered(rules?.parentheticalPrefixes);
 	const terminators = (options?.sentenceTerminators ?? DEFAULT_SENTENCE_TERMINATORS).filter(
 		(terminator) => typeof terminator === 'string' && terminator !== '',
+	);
+	const closingMarks = (options?.closingMarks ?? DEFAULT_CLOSING_MARKS).filter(
+		(mark) => typeof mark === 'string' && mark !== '',
 	);
 	const minAfterTrim = options?.minLengthAfterSentenceTrim ?? DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM;
 
@@ -377,7 +390,7 @@ export function cleanWikipediaBiographyExtract(
 		truncated = true;
 	}
 
-	const sentenceBody = text.replace(CLOSING_MARKS, '');
+	const sentenceBody = withoutClosingMarks(text, closingMarks);
 	if (text !== '' && !terminators.some((terminator) => sentenceBody.endsWith(terminator))) {
 		const end = lastSentenceEnd(text, terminators);
 		// A cut that leaves almost nothing is worse than a text without its last full stop.

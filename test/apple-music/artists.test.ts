@@ -158,15 +158,15 @@ describe('apple-music artists', () => {
 			{ body: page([album()]) },
 		]);
 		const client = testClient(fake.fetch, { logger });
-		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [] });
+		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [], missing: true });
 		// Remembered: a sweep over many artists must not ask again for each unknown id.
 		vi.setSystemTime(Date.now() + 10 * 60_000 - 1);
-		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [] });
+		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [], missing: true });
 		expect(fake.calls).toHaveLength(1);
 		expect(logger.warn).not.toHaveBeenCalled();
 		// For the miss lifetime only, not for the three hours of a real page.
 		vi.setSystemTime(Date.now() + 1);
-		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [] });
+		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [], missing: true });
 		expect(fake.calls).toHaveLength(2);
 		vi.setSystemTime(Date.now() + 10 * 60_000);
 		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [album()] });

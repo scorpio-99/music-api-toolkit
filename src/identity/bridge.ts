@@ -1,4 +1,4 @@
-import { ConfigError, resolveCache, safeLogger } from '../core/index';
+import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/index';
 import { isWikidataQid, wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../wikidata/index';
 import { DEFAULT_IDENTITY_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
 import { getArticleTitles } from './articles';
@@ -7,7 +7,7 @@ import { disambiguateIdentitySameNameWith } from './disambiguation';
 import { DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY } from './home-wiki';
 import { configTag, storefrontTag } from './keys';
 import { resolveArtistLinks, resolveEntityLinks } from './resolve';
-import type { IdentityBridge, IdentityBridgeConfig } from './types';
+import type { IdentityBridge, IdentityBridgeConfig, IdentityReadOptions } from './types';
 
 const DEFAULT_LANGUAGES: readonly string[] = ['en'];
 const DEFAULT_LINKS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -34,6 +34,7 @@ const CONFIG_FIELDS: readonly string[] = [
 	'homeWikiByCountry',
 	'appleStorefronts',
 	'ttl',
+	'staleOnError',
 ];
 const TTL_FIELDS: readonly string[] = ['linksMs', 'nameMatchMs', 'maxStaleMs'];
 
@@ -157,6 +158,7 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		linksTtlMs: resolveTtl('linksMs', ttl?.linksMs, DEFAULT_LINKS_TTL_MS),
 		nameMatchTtlMs: resolveTtl('nameMatchMs', ttl?.nameMatchMs, DEFAULT_NAME_MATCH_TTL_MS),
 		maxStaleMs: resolveMaxStale(ttl?.maxStaleMs),
+		staleOnError: resolveStaleOnError(config.staleOnError, 'reads', 'identity'),
 		configTag: configTag(languages, homeWikiByCountry),
 		storefrontTag: storefrontTag(appleStorefronts),
 	};
@@ -165,7 +167,10 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		resolveArtistLinks: async (appleArtistId, options) =>
 			resolveArtistLinks(context, appleArtistId, options),
 		resolveEntityLinks: async (qid, options) => resolveEntityLinks(context, qid, readOptionsOf(options)),
-		getArticleTitles: async (appleArtistId, options) => getArticleTitles(context, appleArtistId, options),
+		getArticleTitles: async (
+			appleArtistId: string | number | null,
+			options?: IdentityReadOptions & { knownQid?: string | null },
+		) => getArticleTitles(context, appleArtistId, options),
 		findEntityByAppleId: async (appleArtistId, options) =>
 			wikidata.findEntityByExternalId(
 				APPLE_ARTIST_ID_PROPERTY,

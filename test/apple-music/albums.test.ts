@@ -68,6 +68,7 @@ describe('apple-music albums', () => {
 		await expect(testClient(fake.fetch).getAlbumTracks('404404')).resolves.toEqual({
 			data: [],
 			truncated: false,
+			missing: true,
 		});
 	});
 
