@@ -1,0 +1,293 @@
+import { KeyObject, verify as nodeVerify, webcrypto } from 'node:crypto';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+	MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS,
+	decodeDeveloperToken,
+	signDeveloperToken,
+} from '../../src/apple-music/index';
+import type { AppleMusicDeveloperTokenOptions, AppleMusicSubtleCrypto } from '../../src/apple-music/index';
+import { ConfigError } from '../../src/core/index';
+
+// Every key in this file is generated when the suite runs. No key material is checked in.
+
+const subtle = webcrypto.subtle;
+const ARMOUR = 'PRIVATE KEY';
+
+function pem(der: ArrayBuffer, label = ARMOUR, lineEnd = '\n'): string {
+	const lines =
+		Buffer.from(der)
+			.toString('base64')
+			.match(/.{1,64}/g) ?? [];
+	return [`-----BEGIN ${label}-----`, ...lines, `-----END ${label}-----`, ''].join(lineEnd);
+}
+
+function fromBase64Url(text: string): Buffer {
+	return Buffer.from(text, 'base64url');
+}
+
+function parts(token: string): {
+	header: Record<string, unknown>;
+	payload: Record<string, unknown>;
+	signature: Buffer;
+	signingInput: Buffer;
+} {
+	const [header = '', payload = '', signature = ''] = token.split('.');
+	return {
+		header: JSON.parse(fromBase64Url(header).toString('utf8')) as Record<string, unknown>,
+		payload: JSON.parse(fromBase64Url(payload).toString('utf8')) as Record<string, unknown>,
+		signature: fromBase64Url(signature),
+		signingInput: Buffer.from(`${header}.${payload}`, 'utf8'),
+	};
+}
+
+let keyPair: webcrypto.CryptoKeyPair;
+let privateKeyPem: string;
+let options: AppleMusicDeveloperTokenOptions;
+
+beforeAll(async () => {
+	keyPair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+	privateKeyPem = pem(await subtle.exportKey('pkcs8', keyPair.privateKey));
+	options = {
+		teamId: 'TEAM000001',
+		keyId: 'KEY0000001',
+		privateKeyPem,
+		expiresInSeconds: 3600,
+		issuedAt: 1_800_000_000,
+	};
+});
+
+describe('signDeveloperToken', () => {
+	it('signs a token that verifies with the public key (round trip)', async () => {
+		const token = await signDeveloperToken(options);
+		const { signature, signingInput } = parts(token);
+		expect(signature.byteLength).toBe(64);
+		await expect(
+			subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, keyPair.publicKey, signature, signingInput),
+		).resolves.toBe(true);
+	});
+
+	it('emits the JOSE signature format, not DER: another implementation verifies it', async () => {
+		const token = await signDeveloperToken(options);
+		const { signature, signingInput } = parts(token);
+		const publicKey = KeyObject.from(keyPair.publicKey);
+		expect(
+			nodeVerify('sha256', signingInput, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature),
+		).toBe(true);
+		expect(nodeVerify('sha256', signingInput, { key: publicKey, dsaEncoding: 'der' }, signature)).toBe(
+			false,
+		);
+	});
+
+	it('fails verification for a tampered payload', async () => {
+		const token = await signDeveloperToken(options);
+		const [header = '', , signature = ''] = token.split('.');
+		const forged = Buffer.from(
+			JSON.stringify({ iss: 'TEAM999999', iat: 1_800_000_000, exp: 1_900_000_000 }),
+		).toString('base64url');
+		await expect(
+			subtle.verify(
+				{ name: 'ECDSA', hash: 'SHA-256' },
+				keyPair.publicKey,
+				fromBase64Url(signature),
+				Buffer.from(`${header}.${forged}`),
+			),
+		).resolves.toBe(false);
+	});
+
+	it('writes the header and the claims Apple asks for', async () => {
+		const { header, payload } = parts(await signDeveloperToken(options));
+		expect(header).toEqual({ alg: 'ES256', kid: 'KEY0000001', typ: 'JWT' });
+		expect(payload).toEqual({ iss: 'TEAM000001', iat: 1_800_000_000, exp: 1_800_003_600 });
+		expect('origin' in payload).toBe(false);
+	});
+
+	it('emits origin as an array, also for a single string', async () => {
+		const single = parts(await signDeveloperToken({ ...options, origin: 'https://app.example.test' }));
+		expect(single.payload.origin).toEqual(['https://app.example.test']);
+		const several = parts(
+			await signDeveloperToken({
+				...options,
+				origin: ['https://a.example.test', 'https://b.example.test'],
+			}),
+		);
+		expect(several.payload.origin).toEqual(['https://a.example.test', 'https://b.example.test']);
+		await expect(signDeveloperToken({ ...options, origin: [] })).rejects.toBeInstanceOf(TypeError);
+	});
+
+	it('defaults iat to now', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00.900Z'));
+		const token = signDeveloperToken({ ...options, issuedAt: undefined });
+		vi.useRealTimers();
+		const { payload } = parts(await token);
+		expect(payload.iat).toBe(Math.floor(Date.parse('2026-03-14T12:00:00Z') / 1000));
+		expect(payload.exp).toBe((payload.iat as number) + 3600);
+	});
+
+	it('encodes all three segments as base64url without padding', async () => {
+		const token = await signDeveloperToken({ ...options, origin: 'https://münchen.example.test/?a=b' });
+		const segments = token.split('.');
+		expect(segments).toHaveLength(3);
+		for (const segment of segments) expect(segment).toMatch(/^[A-Za-z0-9_-]+$/);
+		expect(parts(token).payload.origin).toEqual(['https://münchen.example.test/?a=b']);
+	});
+
+	it('accepts the maximum lifetime and nothing beyond or below', async () => {
+		expect(MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS).toBe(15_777_000);
+		const longest = parts(await signDeveloperToken({ ...options, expiresInSeconds: 15_777_000 }));
+		expect((longest.payload.exp as number) - (longest.payload.iat as number)).toBe(15_777_000);
+		for (const expiresInSeconds of [15_777_001, 0, -1, 1.5, Number.NaN, undefined as unknown as number]) {
+			await expect(signDeveloperToken({ ...options, expiresInSeconds })).rejects.toBeInstanceOf(
+				RangeError,
+			);
+		}
+		await expect(signDeveloperToken({ ...options, expiresInSeconds: 15_777_001 })).rejects.toThrow(
+			'15777000',
+		);
+	});
+
+	it('rejects a missing or malformed team id and key id', async () => {
+		await expect(signDeveloperToken({ ...options, teamId: '' })).rejects.toBeInstanceOf(TypeError);
+		await expect(signDeveloperToken({ ...options, keyId: 'KEY 000001' })).rejects.toBeInstanceOf(
+			TypeError,
+		);
+	});
+
+	it('signs with every PEM variant a key file ends up as', async () => {
+		const der = await subtle.exportKey('pkcs8', keyPair.privateKey);
+		const variants = {
+			lf: pem(der),
+			crlf: pem(der, ARMOUR, '\r\n'),
+			escapedNewlines: pem(der).replace(/\n/g, '\\n'),
+			escapedCrlf: pem(der).replace(/\n/g, '\\r\\n'),
+			surroundingWhitespace: `\n\n   ${pem(der)}  \t\n`,
+			noTrailingNewline: pem(der).trimEnd(),
+			oneLine: pem(der).replace(/\n/g, ' ').trim(),
+		};
+		for (const [name, variant] of Object.entries(variants)) {
+			const token = await signDeveloperToken({ ...options, privateKeyPem: variant });
+			const { signature, signingInput } = parts(token);
+			await expect(
+				subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, keyPair.publicKey, signature, signingInput),
+				name,
+			).resolves.toBe(true);
+		}
+	});
+
+	it('refuses anything that is not the PKCS#8 P-256 key, without quoting it', async () => {
+		const der = await subtle.exportKey('pkcs8', keyPair.privateKey);
+		const body = Buffer.from(der).toString('base64');
+		const rsa = await subtle.generateKey(
+			{
+				name: 'RSASSA-PKCS1-v1_5',
+				modulusLength: 2048,
+				publicExponent: new Uint8Array([1, 0, 1]),
+				hash: 'SHA-256',
+			},
+			true,
+			['sign', 'verify'],
+		);
+		const p384 = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, [
+			'sign',
+			'verify',
+		]);
+		const bad = {
+			sec1Armour: pem(der, `EC ${ARMOUR}`),
+			noArmour: body,
+			truncated: pem(der.slice(0, 40)),
+			notBase64: `-----BEGIN ${ARMOUR}-----\n!!!${body.slice(0, 40)}???\n-----END ${ARMOUR}-----`,
+			emptyBody: `-----BEGIN ${ARMOUR}-----\n-----END ${ARMOUR}-----`,
+			rsa: pem(await subtle.exportKey('pkcs8', rsa.privateKey)),
+			otherCurve: pem(await subtle.exportKey('pkcs8', p384.privateKey)),
+			empty: '',
+		};
+		for (const [name, variant] of Object.entries(bad)) {
+			const failure: unknown = await signDeveloperToken({ ...options, privateKeyPem: variant }).catch(
+				(error: unknown) => error,
+			);
+			expect(failure, name).toBeInstanceOf(TypeError);
+			const message = (failure as Error).message;
+			expect(message, name).not.toContain(body.slice(0, 24));
+			expect(message, name).not.toContain(
+				variant.replace(/-----[^-]+-----|\s/g, '').slice(0, 24) || 'unreachable-placeholder',
+			);
+		}
+		const sec1 = (await signDeveloperToken({ ...options, privateKeyPem: bad.sec1Armour }).catch(
+			(error: unknown) => error,
+		)) as Error;
+		expect(sec1.message).toContain('expected the PKCS#8 .p8 file as downloaded');
+		const rsaFailure = (await signDeveloperToken({ ...options, privateKeyPem: bad.rsa }).catch(
+			(error: unknown) => error,
+		)) as Error;
+		expect(rsaFailure.message).toBe('privateKeyPem is not a P-256 PKCS#8 key');
+		expect(rsaFailure.cause).toBeDefined();
+	});
+
+	it('throws ConfigError naming server or build time where WebCrypto is missing', async () => {
+		vi.stubGlobal('crypto', { subtle: undefined });
+		await expect(signDeveloperToken(options)).rejects.toBeInstanceOf(ConfigError);
+		await expect(signDeveloperToken(options)).rejects.toThrow(/Sign on a server or at build time/);
+		vi.stubGlobal('crypto', undefined);
+		await expect(signDeveloperToken(options)).rejects.toThrow(/not in React Native/);
+		// An injected implementation still works there.
+		await expect(signDeveloperToken({ ...options, subtle })).resolves.toMatch(/^[\w-]+\.[\w-]+\.[\w-]+$/);
+	});
+
+	it('uses the platform crypto.subtle by default and an injected one when given', async () => {
+		const sign = vi.fn((...args: Parameters<typeof subtle.sign>) => subtle.sign(...args));
+		const injected = {
+			importKey: subtle.importKey.bind(subtle),
+			sign,
+		} as unknown as AppleMusicSubtleCrypto;
+		await signDeveloperToken({ ...options, subtle: injected });
+		expect(sign).toHaveBeenCalledTimes(1);
+		expect(sign.mock.calls[0]?.[0]).toEqual({ name: 'ECDSA', hash: 'SHA-256' });
+	});
+});
+
+describe('decodeDeveloperToken', () => {
+	it('reads back the claims of a signed token', async () => {
+		const token = await signDeveloperToken({ ...options, origin: 'https://app.example.test' });
+		expect(decodeDeveloperToken(token)).toEqual({
+			teamId: 'TEAM000001',
+			keyId: 'KEY0000001',
+			algorithm: 'ES256',
+			issuedAt: 1_800_000_000,
+			expiresAt: 1_800_003_600,
+			origin: ['https://app.example.test'],
+		});
+		expect(decodeDeveloperToken(`  ${token}\n`)?.teamId).toBe('TEAM000001');
+	});
+
+	it('answers null for anything that is not a JWT', () => {
+		for (const value of [
+			'',
+			'opaque-token',
+			'a.b',
+			'a.b.c.d',
+			'!!!.???.sig',
+			'e30.bm90LWpzb24.sig',
+			'WzFd.e30.sig',
+			undefined as unknown as string,
+		]) {
+			expect(decodeDeveloperToken(value)).toBeNull();
+		}
+	});
+
+	it('leaves out claims the token does not carry', () => {
+		const encode = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+		expect(decodeDeveloperToken(`${encode({})}.${encode({ exp: 'soon' })}.sig`)).toEqual({});
+	});
+
+	it('works without atob and crypto, and decodes non-ASCII claims', async () => {
+		const token = await signDeveloperToken({ ...options, origin: 'https://münchen.example.test/🎵' });
+		vi.stubGlobal('atob', undefined);
+		vi.stubGlobal('crypto', undefined);
+		vi.stubGlobal('TextDecoder', undefined);
+		vi.stubGlobal('Buffer', undefined);
+		const claims = decodeDeveloperToken(token);
+		vi.unstubAllGlobals();
+		expect(claims?.expiresAt).toBe(1_800_003_600);
+		expect(claims?.origin).toEqual(['https://münchen.example.test/🎵']);
+	});
+});
