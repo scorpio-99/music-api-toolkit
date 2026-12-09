@@ -1,0 +1,65 @@
+import { TimeoutError } from './errors';
+
+/** Default per-request budget. A runtime's fetch may have no timeout of its own: a stalled
+ *  connection then holds its caller, and the limiter slot it occupies, for a minute or more. */
+export const DEFAULT_TIMEOUT_MS = 15_000;
+
+/** Resolves after `ms`. */
+export function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => {
+		setTimeout(resolve, ms);
+	});
+}
+
+/**
+ * Runs `run` with an abort signal and a deadline. At the deadline the signal aborts AND the
+ * returned promise rejects with `TimeoutError`, whether or not `run` honours the signal. The
+ * timer is cleared as soon as `run` settles, so a fast answer leaves nothing pending.
+ *
+ * `run` should cover the request and its body read: a fetch resolves on the response headers,
+ * and a slow-drip body is the stall that otherwise never ends.
+ */
+export function withTimeout<T>(
+	timeoutMs: number,
+	run: (signal: AbortSignal) => Promise<T>,
+	options?: { provider?: string },
+): Promise<T> {
+	// One mechanism on every runtime: `AbortSignal.timeout` is missing on some mobile runtimes
+	// and is not driven by fake timers.
+	const controller = new AbortController();
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(() => {
+			// Rejected before the abort: the work's own abort rejection must not be the one
+			// the caller sees.
+			const label = options?.provider === undefined ? '' : `${options.provider}: `;
+			reject(
+				new TimeoutError(`${label}no complete answer within ${timeoutMs} ms`, {
+					timeoutMs,
+					provider: options?.provider,
+				}),
+			);
+			controller.abort();
+		}, timeoutMs);
+
+		let work: Promise<T>;
+		try {
+			work = run(controller.signal);
+		} catch (error) {
+			clearTimeout(timer);
+			reject(error);
+			return;
+		}
+		// Both handlers stay attached after the deadline, so a late rejection of the abandoned
+		// work is handled and never surfaces as an unhandled rejection.
+		work.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			(error: unknown) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+		);
+	});
+}

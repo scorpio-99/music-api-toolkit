@@ -1,0 +1,21 @@
+// The platform surface library code may use, declared here because `src/` is type-checked
+// with neither the DOM lib nor Node's types (`tsconfig.src.json`). Every runtime the library
+// targets provides these. A module that needs one more global (WebCrypto, `TextEncoder`)
+// declares it in a `platform.d.ts` of its own directory; this file is never emitted.
+
+declare function setTimeout(callback: () => void, ms?: number): unknown;
+declare function clearTimeout(handle: unknown): void;
+
+interface AbortSignal {
+	readonly aborted: boolean;
+}
+
+interface AbortController {
+	readonly signal: AbortSignal;
+	abort(reason?: unknown): void;
+}
+
+declare var AbortController: {
+	prototype: AbortController;
+	new (): AbortController;
+};
