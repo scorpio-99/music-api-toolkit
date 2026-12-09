@@ -12,7 +12,7 @@
 export type AppleMusicId = string | number;
 
 export interface AppleMusicArtwork {
-	/** A template with `{w}` and `{h}` (some carry `{c}` and `{f}`): fill it with `artworkUrl`. */
+	/** A template with `{w}` and `{h}` (some carry `{c}` and `{f}`): fill it with `appleMusicArtworkUrl`. */
 	url: string;
 	width?: number;
 	height?: number;
@@ -28,7 +28,7 @@ export interface AppleMusicArtwork {
 	textColor4?: string;
 }
 
-/** Inline HTML and entities included: see `editorialText`. `short` and `standard` are
+/** Inline HTML and entities included: see `appleMusicEditorialText`. `short` and `standard` are
  *  sometimes identical. */
 export interface AppleMusicEditorialNotes {
 	short?: string;
@@ -99,7 +99,7 @@ export interface AppleMusicSongAttributes {
 	/** Absent or empty: no preview in this storefront. */
 	previews?: AppleMusicPreviewAsset[];
 	artwork?: AppleMusicArtwork;
-	/** A calendar day ('2026', '2026-03', '2026-03-14'), not an instant: see `parseReleaseDate`. */
+	/** A calendar day ('2026', '2026-03', '2026-03-14'), not an instant: see `parseAppleMusicReleaseDate`. */
 	releaseDate?: string;
 	/** Localised; carries the catch-all "Music" as well. */
 	genreNames?: string[];
@@ -236,14 +236,14 @@ export interface AppleMusicAlbumResource {
 }
 
 /** `tracks` of an album or playlist mixes songs and music videos in ONE array, told apart by
- *  `type`. A music video's preview is a video file: check `isMusicVideoTrack` before handing
+ *  `type`. A music video's preview is a video file: check `isAppleMusicMusicVideoTrack` before handing
  *  an entry to an audio player. */
 export type AppleMusicTrackResource = AppleMusicSongResource | AppleMusicMusicVideoResource;
 
 export interface AppleMusicPlaylistAttributes {
 	name: string;
 	curatorName?: string;
-	/** Inline HTML and entities included: see `editorialText`. */
+	/** Inline HTML and entities included: see `appleMusicEditorialText`. */
 	description?: { short?: string; standard?: string };
 	artwork?: AppleMusicArtwork;
 	url?: string;

@@ -4,7 +4,7 @@ import type {
 	AppleMusicArtistOptions,
 	AppleMusicArtistRelationshipOptions,
 	AppleMusicCollectOptions,
-	AppleMusicRequestOptions,
+	AppleMusicReadOptions,
 } from './options';
 import { collectPages } from './paging';
 import { idSegment, type Transport } from './transport';
@@ -52,7 +52,7 @@ export interface ArtistMethods {
 	getArtistView<V extends AppleMusicArtistViewName>(
 		id: AppleMusicId,
 		view: V,
-		options?: AppleMusicCollectOptions & AppleMusicRequestOptions,
+		options?: AppleMusicCollectOptions & AppleMusicReadOptions,
 	): Promise<AppleMusicPage<AppleMusicArtistViewItem<V>>>;
 	/** The raw `albums` relationship: EVERY edition — deluxe, regional and pre-order variants,
 	 *  the same release under several ids, roughly ten times the `full-albums` view. The source
@@ -102,7 +102,7 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 	async function getArtistView<V extends AppleMusicArtistViewName>(
 		id: AppleMusicId,
 		view: V,
-		options?: AppleMusicCollectOptions & AppleMusicRequestOptions,
+		options?: AppleMusicCollectOptions & AppleMusicReadOptions,
 	): Promise<AppleMusicPage<AppleMusicArtistViewItem<V>>> {
 		const type = VIEW_TYPES[view];
 		if (type === undefined)

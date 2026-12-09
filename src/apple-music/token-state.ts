@@ -1,7 +1,9 @@
 import { TimeoutError, withTimeout, type Logger } from '../core/index';
+import { ignoreRejection } from './callbacks';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 import type { AppleMusicTokenRequest, AppleMusicUnauthorizedEvent } from './options';
-import { decodeDeveloperToken } from './token';
+import type { SecretScrubber } from './secrets';
+import { decodeAppleMusicDeveloperToken } from './token';
 
 /** The least time between two `expiring` asks, whatever the first one brought: a failure, or a
  *  token that is still inside the margin (a device clock running fast, a supplier that vends a
@@ -9,14 +11,17 @@ import { decodeDeveloperToken } from './token';
  *  network call, on every request. A 401 is not paced: it starts a renewal at once. */
 const EXPIRING_ASK_PACING_MS = 60_000;
 
-export interface TokenStateConfig {
+interface TokenStateConfig {
 	token?: string;
 	getToken?: (request: AppleMusicTokenRequest) => string | Promise<string>;
-	onUnauthorized?: (event: AppleMusicUnauthorizedEvent) => void;
-	refreshMarginSeconds: number;
+	onUnauthorized?: (event: AppleMusicUnauthorizedEvent) => unknown;
+	refreshMarginMs: number;
 	/** The deadline of one `getToken` call. */
 	timeoutMs: number;
+	/** Guarded: it neither throws nor leaks a token. */
 	logger: Logger;
+	/** Told about every token before it is held or handed out. */
+	secrets: SecretScrubber;
 }
 
 export interface TokenState {
@@ -43,8 +48,9 @@ function assertToken(value: unknown): asserts value is string {
 
 /** The per-client token memo. All state lives in the returned object's closure. */
 export function createTokenState(config: TokenStateConfig): TokenState {
-	const { getToken, onUnauthorized, logger, timeoutMs } = config;
-	const marginMs = config.refreshMarginSeconds * 1000;
+	const { getToken, onUnauthorized, logger, timeoutMs, secrets } = config;
+	const marginMs = config.refreshMarginMs;
+	secrets.remember(config.token);
 
 	let heldToken: string | undefined = getToken ? undefined : config.token;
 	/** `exp` of `heldToken` in epoch ms; `undefined` when the payload does not decode — such a
@@ -59,7 +65,7 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 
 	function hold(token: string): void {
 		heldToken = token;
-		const expiresAt = decodeDeveloperToken(token)?.expiresAt;
+		const expiresAt = decodeAppleMusicDeveloperToken(token)?.expiresAt;
 		heldExpiresAt = expiresAt === undefined ? undefined : expiresAt * 1000;
 	}
 
@@ -85,6 +91,8 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 		}
 		if ('error' in outcome) throw outcome.error;
 		assertToken(outcome.token);
+		// Before anyone can send it: an answer that quotes it must find it known.
+		secrets.remember(outcome.token);
 		return outcome.token;
 	}
 
@@ -104,9 +112,10 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 		if (!onUnauthorized || lastReported === rejected) return;
 		lastReported = rejected;
 		try {
-			onUnauthorized({ rejectedToken: rejected, path, renewed });
+			// An observer must not be able to fail the request it observes, neither by throwing
+			// nor, when it is `async`, by a rejection nobody holds.
+			ignoreRejection(onUnauthorized({ rejectedToken: rejected, path, renewed }));
 		} catch {
-			// An observer must not be able to fail the request it observes.
 			logger.warn('apple-music: onUnauthorized threw');
 		}
 	}

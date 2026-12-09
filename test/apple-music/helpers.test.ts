@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-	albumIdFromSongUrl,
-	editorialText,
-	flattenSong,
-	isMusicVideoTrack,
-	parseReleaseDate,
-	previewOf,
+	appleMusicAlbumIdFromSongUrl,
+	appleMusicEditorialText,
+	flattenAppleMusicSong,
+	isAppleMusicMusicVideoTrack,
+	parseAppleMusicReleaseDate,
+	appleMusicPreviewOf,
 } from '../../src/apple-music/index';
 import type { AppleMusicSongResource } from '../../src/apple-music/index';
 import { ARTWORK, musicVideo, song } from './fixtures';
@@ -14,7 +14,7 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-describe('flattenSong', () => {
+describe('flattenAppleMusicSong', () => {
 	it('flattens a song with relationships: performers in order, album from the relationship', () => {
 		const full: AppleMusicSongResource = {
 			...song({ id: '1', artistName: 'Test Artist B & Test Artist A', contentRating: 'explicit' }),
@@ -29,7 +29,7 @@ describe('flattenSong', () => {
 				albums: { data: [{ id: '5999' }] },
 			},
 		};
-		expect(flattenSong(full)).toEqual({
+		expect(flattenAppleMusicSong(full)).toEqual({
 			id: '1',
 			name: 'Test Song A',
 			artistName: 'Test Artist B & Test Artist A',
@@ -50,7 +50,7 @@ describe('flattenSong', () => {
 	});
 
 	it('falls back to the URL for the album id and leaves a missing duration undefined', () => {
-		const bare = flattenSong(
+		const bare = flattenAppleMusicSong(
 			song({ id: '2', durationInMillis: undefined, previews: [], artistName: undefined }),
 		);
 		expect(bare.albumId).toBe('5001');
@@ -59,51 +59,60 @@ describe('flattenSong', () => {
 		expect(bare.isExplicit).toBe(false);
 		expect('durationMs' in bare).toBe(false);
 		expect('previewUrl' in bare).toBe(false);
-		expect(flattenSong(song({ durationInMillis: Number.NaN })).durationMs).toBeUndefined();
-		expect(flattenSong(song({ url: undefined })).albumId).toBeUndefined();
+		expect(flattenAppleMusicSong(song({ durationInMillis: Number.NaN })).durationMs).toBeUndefined();
+		expect(flattenAppleMusicSong(song({ url: undefined })).albumId).toBeUndefined();
 	});
 });
 
-describe('albumIdFromSongUrl', () => {
+describe('appleMusicAlbumIdFromSongUrl', () => {
 	it('reads the album id from a song URL and from an album URL', () => {
-		expect(albumIdFromSongUrl('https://music.example.test/us/album/test-album/5001?i=1001')).toBe('5001');
-		expect(albumIdFromSongUrl('https://music.example.test/de/album/test-album/5001')).toBe('5001');
-		expect(albumIdFromSongUrl('https://music.example.test/us/album/5001?i=1001')).toBe('5001');
+		expect(
+			appleMusicAlbumIdFromSongUrl('https://music.example.test/us/album/test-album/5001?i=1001'),
+		).toBe('5001');
+		expect(appleMusicAlbumIdFromSongUrl('https://music.example.test/de/album/test-album/5001')).toBe(
+			'5001',
+		);
+		expect(appleMusicAlbumIdFromSongUrl('https://music.example.test/us/album/5001?i=1001')).toBe('5001');
 	});
 
 	it('answers undefined for anything else', () => {
-		expect(albumIdFromSongUrl('https://music.example.test/us/artist/test-artist/9001')).toBeUndefined();
-		expect(albumIdFromSongUrl('https://music.example.test/us/album/test-album')).toBeUndefined();
-		expect(albumIdFromSongUrl('not a url')).toBeUndefined();
-		expect(albumIdFromSongUrl('')).toBeUndefined();
-		expect(albumIdFromSongUrl(undefined)).toBeUndefined();
+		expect(
+			appleMusicAlbumIdFromSongUrl('https://music.example.test/us/artist/test-artist/9001'),
+		).toBeUndefined();
+		expect(
+			appleMusicAlbumIdFromSongUrl('https://music.example.test/us/album/test-album'),
+		).toBeUndefined();
+		expect(appleMusicAlbumIdFromSongUrl('not a url')).toBeUndefined();
+		expect(appleMusicAlbumIdFromSongUrl('')).toBeUndefined();
+		expect(appleMusicAlbumIdFromSongUrl(undefined)).toBeUndefined();
 	});
 });
 
-describe('previewOf / isMusicVideoTrack', () => {
+describe('appleMusicPreviewOf / isAppleMusicMusicVideoTrack', () => {
 	it('picks the first usable preview', () => {
-		expect(previewOf(song())?.url).toBe('https://audio.example.test/1001.m4a');
-		expect(previewOf(musicVideo())?.hlsUrl).toBe('https://video.example.test/7001.m3u8');
-		expect(previewOf(song({ previews: [] }))).toBeUndefined();
-		expect(previewOf(song({ previews: undefined }))).toBeUndefined();
+		expect(appleMusicPreviewOf(song())?.url).toBe('https://audio.example.test/1001.m4a');
+		expect(appleMusicPreviewOf(musicVideo())?.hlsUrl).toBe('https://video.example.test/7001.m3u8');
+		expect(appleMusicPreviewOf(song({ previews: [] }))).toBeUndefined();
+		expect(appleMusicPreviewOf(song({ previews: undefined }))).toBeUndefined();
 		expect(
-			previewOf(song({ previews: [{ url: '' }, { url: 'https://audio.example.test/second.m4a' }] }))
-				?.url,
+			appleMusicPreviewOf(
+				song({ previews: [{ url: '' }, { url: 'https://audio.example.test/second.m4a' }] }),
+			)?.url,
 		).toBe('https://audio.example.test/second.m4a');
-		expect(previewOf(null)).toBeUndefined();
+		expect(appleMusicPreviewOf(null)).toBeUndefined();
 	});
 
 	it('tells a music video from a song in a mixed track list', () => {
-		expect([song(), musicVideo()].map(isMusicVideoTrack)).toEqual([false, true]);
+		expect([song(), musicVideo()].map(isAppleMusicMusicVideoTrack)).toEqual([false, true]);
 	});
 });
 
-describe('parseReleaseDate', () => {
+describe('parseAppleMusicReleaseDate', () => {
 	it('reads the three precisions Apple uses', () => {
-		expect(parseReleaseDate('2026')).toEqual({ year: 2026 });
-		expect(parseReleaseDate('2026-03')).toEqual({ year: 2026, month: 3 });
-		expect(parseReleaseDate('2026-03-14')).toEqual({ year: 2026, month: 3, day: 14 });
-		expect(parseReleaseDate('2024-02-29')).toEqual({ year: 2024, month: 2, day: 29 });
+		expect(parseAppleMusicReleaseDate('2026')).toEqual({ year: 2026 });
+		expect(parseAppleMusicReleaseDate('2026-03')).toEqual({ year: 2026, month: 3 });
+		expect(parseAppleMusicReleaseDate('2026-03-14')).toEqual({ year: 2026, month: 3, day: 14 });
+		expect(parseAppleMusicReleaseDate('2024-02-29')).toEqual({ year: 2024, month: 2, day: 29 });
 	});
 
 	it('answers null for anything else', () => {
@@ -119,7 +128,7 @@ describe('parseReleaseDate', () => {
 			undefined,
 			null,
 		]) {
-			expect(parseReleaseDate(value)).toBeNull();
+			expect(parseAppleMusicReleaseDate(value)).toBeNull();
 		}
 	});
 
@@ -127,31 +136,31 @@ describe('parseReleaseDate', () => {
 		vi.stubEnv('TZ', 'America/Los_Angeles');
 		// The trap this helper exists for.
 		expect(new Date('2026-01-01').getFullYear()).toBe(2025);
-		const parts = parseReleaseDate('2026-01-01');
+		const parts = parseAppleMusicReleaseDate('2026-01-01');
 		expect(parts).toEqual({ year: 2026, month: 1, day: 1 });
 		expect(new Date(parts!.year, parts!.month! - 1, parts!.day).getFullYear()).toBe(2026);
 	});
 
 	it('gives the same parts east of UTC', () => {
 		vi.stubEnv('TZ', 'Pacific/Auckland');
-		expect(parseReleaseDate('2026-12-31')).toEqual({ year: 2026, month: 12, day: 31 });
+		expect(parseAppleMusicReleaseDate('2026-12-31')).toEqual({ year: 2026, month: 12, day: 31 });
 	});
 });
 
-describe('editorialText', () => {
+describe('appleMusicEditorialText', () => {
 	it('strips tags, turns <br> and </p> into line breaks and decodes entities', () => {
 		expect(
-			editorialText(
+			appleMusicEditorialText(
 				'<p>First <b>bold</b> &amp; <i>italic</i>.</p><p>Second&nbsp;line<br/>third &#8211; done &lt;b&gt;</p>',
 			),
 		).toBe('First bold & italic.\n\nSecond line\nthird – done <b>');
-		expect(editorialText('Plain   text\twith  spaces')).toBe('Plain text with spaces');
-		expect(editorialText('one<BR>two<br >three')).toBe('one\ntwo\nthree');
+		expect(appleMusicEditorialText('Plain   text\twith  spaces')).toBe('Plain text with spaces');
+		expect(appleMusicEditorialText('one<BR>two<br >three')).toBe('one\ntwo\nthree');
 	});
 
 	it('answers null when nothing is left', () => {
-		expect(editorialText('')).toBeNull();
-		expect(editorialText('<p> </p><br>')).toBeNull();
-		expect(editorialText(undefined)).toBeNull();
+		expect(appleMusicEditorialText('')).toBeNull();
+		expect(appleMusicEditorialText('<p> </p><br>')).toBeNull();
+		expect(appleMusicEditorialText(undefined)).toBeNull();
 	});
 });

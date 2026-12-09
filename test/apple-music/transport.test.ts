@@ -77,10 +77,10 @@ describe('apple-music transport: input hygiene', () => {
 			{ token: 'a', timeoutMs: 0 },
 			{ token: 'a', timeoutMs: Number.NaN },
 			{ token: 'a', tokenTimeoutMs: 0 },
-			{ token: 'a', tokenRefreshMarginSeconds: -1 },
+			{ token: 'a', tokenRefreshMarginMs: -1 },
 			{ token: 'a', baseUrl: '' },
 			{ token: 'a', baseUrl: 5 },
-			{ token: 'a', retry: { maxAttempts: 0 } },
+			{ token: 'a', retry: { attempts: 0 } },
 			{ token: 'a', retry: { maxDelayMs: -1 } },
 			{ token: 'a', retry: { retryStatuses: 429 } },
 			{ token: 'a', ttl: { albumMs: -1 } },
@@ -221,7 +221,7 @@ describe('apple-music transport: failures', () => {
 			{ status: 503 },
 			{ status: 429, headers: { 'Retry-After': '3600' } },
 		]);
-		const client = testClient(fake.fetch, { logger, retry: { maxAttempts: 2, baseDelayMs: 1 } });
+		const client = testClient(fake.fetch, { logger, retry: { attempts: 2, baseDelayMs: 1 } });
 		const failure = (await client
 			.search('private words')
 			.catch((error: unknown) => error)) as AppleMusicError;

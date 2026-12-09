@@ -186,7 +186,7 @@ describe('apple-music retry lane', () => {
 	it('respects a custom policy: attempts, statuses and delays', async () => {
 		const fake = fakeFetch([{ status: 418, repeat: true }]);
 		const client = testClient(fake.fetch, {
-			retry: { maxAttempts: 5, retryStatuses: [418], baseDelayMs: 10, maxDelayMs: 25 },
+			retry: { attempts: 5, retryStatuses: [418], baseDelayMs: 10, maxDelayMs: 25 },
 		});
 		const result = expect(client.getArtists(['1'])).rejects.toMatchObject({ status: 418 });
 		// 10 + 20 + 25 (capped) + 25 (capped)
@@ -198,7 +198,7 @@ describe('apple-music retry lane', () => {
 
 		const once = fakeFetch([{ status: 503, repeat: true }]);
 		await expect(
-			testClient(once.fetch, { retry: { maxAttempts: 1 } }).getArtists(['1']),
+			testClient(once.fetch, { retry: { attempts: 1 } }).getArtists(['1']),
 		).rejects.toMatchObject({ status: 503 });
 		expect(once.calls).toHaveLength(1);
 	});

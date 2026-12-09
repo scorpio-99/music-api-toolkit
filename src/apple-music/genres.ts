@@ -1,14 +1,14 @@
-import type { AppleMusicRequestOptions } from './options';
+import type { AppleMusicReadOptions } from './options';
 import { stampList } from './paging';
 import type { Transport } from './transport';
 import type { AppleMusicGenreResource } from './types';
 
 /** The id of the root node, "Music", which `/genres` lists alongside the real genres. */
-export const ROOT_MUSIC_GENRE_ID = '34';
+export const APPLE_MUSIC_ROOT_GENRE_ID = '34';
 
 export interface GenreMethods {
 	/**
-	 * The storefront's genre list, root node included (`ROOT_MUSIC_GENRE_ID`). An empty list
+	 * The storefront's genre list, root node included (`APPLE_MUSIC_ROOT_GENRE_ID`). An empty list
 	 * is returned but not stored: no storefront is without genres, so it is a partial answer
 	 * that a long time to live would turn into a day of empty menus.
 	 *
@@ -20,11 +20,11 @@ export interface GenreMethods {
 	 * `getGenres()` of the chart's storefront lists as well. Never pass an id to
 	 * `getCharts` that came from another storefront's list unfiltered.
 	 */
-	getGenres(options?: AppleMusicRequestOptions): Promise<AppleMusicGenreResource[]>;
+	getGenres(options?: AppleMusicReadOptions): Promise<AppleMusicGenreResource[]>;
 }
 
 export function createGenreMethods(transport: Transport): GenreMethods {
-	async function getGenres(options?: AppleMusicRequestOptions): Promise<AppleMusicGenreResource[]> {
+	async function getGenres(options?: AppleMusicReadOptions): Promise<AppleMusicGenreResource[]> {
 		const envelope = await transport.get({
 			path: '/genres',
 			options,

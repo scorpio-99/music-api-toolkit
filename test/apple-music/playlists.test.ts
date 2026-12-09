@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { isMusicVideoTrack, previewOf } from '../../src/apple-music/index';
+import { isAppleMusicMusicVideoTrack, appleMusicPreviewOf } from '../../src/apple-music/index';
 import type {
 	AppleMusicMusicVideoResource,
 	AppleMusicNested,
@@ -61,14 +61,14 @@ describe('apple-music playlists', () => {
 			['2', undefined, undefined],
 			['3', undefined, undefined],
 		]);
-		expect(tracks.map((track) => isMusicVideoTrack(track))).toEqual([true, false, false]);
-		expect(tracks.map((track) => previewOf(track)?.url)).toEqual([
+		expect(tracks.map((track) => isAppleMusicMusicVideoTrack(track))).toEqual([true, false, false]);
+		expect(tracks.map((track) => appleMusicPreviewOf(track)?.url)).toEqual([
 			'https://video.example.test/7001.m4v',
 			undefined,
 			undefined,
 		]);
 		const first = tracks[0];
-		if (first !== undefined && isMusicVideoTrack(first)) {
+		if (first !== undefined && isAppleMusicMusicVideoTrack(first)) {
 			expectTypeOf(first).toEqualTypeOf<AppleMusicNested<AppleMusicMusicVideoResource>>();
 		}
 	});
@@ -105,7 +105,8 @@ describe('apple-music playlists', () => {
 			['7001', 'music-videos', 'Test Video'],
 		]);
 		const video = tracks[1] as AppleMusicTrackResource;
-		if (isMusicVideoTrack(video)) expectTypeOf(video).toEqualTypeOf<AppleMusicMusicVideoResource>();
+		if (isAppleMusicMusicVideoTrack(video))
+			expectTypeOf(video).toEqualTypeOf<AppleMusicMusicVideoResource>();
 		else expectTypeOf(video).toEqualTypeOf<AppleMusicSongResource>();
 		// The entry of getPlaylist(id, { include: ['tracks'] }) is shared.
 		await client.getPlaylist('pl.test0001', { include: ['tracks'] });

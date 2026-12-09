@@ -15,7 +15,7 @@ export interface AlbumMethods {
 	/** The album's `tracks` relationship, whole: songs AND music videos, told apart by `type`,
 	 *  each entry checked (a name, a `type`). The first page shares the cache entry of
 	 *  `getAlbum(id, { include: ['tracks'] })`; a `next` of the relationship is followed for up
-	 *  to `maxPages` pages (default `APPLE_MUSIC_TRACK_PAGE_CAP`), each a cache entry of its own.
+	 *  to `maxPages` pages (default `APPLE_MUSIC_DEFAULT_TRACK_PAGES`), each a cache entry of its own.
 	 *  `truncated: true` (with the unread `next`) when the cap cut the list; `{ data: [],
 	 *  truncated: false }` for an unknown album. The `next` of an included relationship is per
 	 *  Apple documentation, unverified against the live API. */
@@ -52,13 +52,17 @@ export function createAlbumMethods(transport: Transport): AlbumMethods {
 		id: AppleMusicId,
 		options?: AppleMusicTracksOptions,
 	): Promise<AppleMusicTrackList> {
-		const album = await fetchById<AppleMusicAlbumResource>(transport, id, {
-			resource: 'albums',
-			query: { include: ['tracks'] },
-			options,
-			ttlMs: transport.ttl.albumMs,
-		});
-		return collectTracks(transport, album, { options, ttlMs: transport.ttl.albumMs });
+		return collectTracks(
+			transport,
+			() =>
+				fetchById<AppleMusicAlbumResource>(transport, id, {
+					resource: 'albums',
+					query: { include: ['tracks'] },
+					options,
+					ttlMs: transport.ttl.albumMs,
+				}),
+			{ options, ttlMs: transport.ttl.albumMs },
+		);
 	}
 
 	return { getAlbum, getAlbums, getAlbumTracks };

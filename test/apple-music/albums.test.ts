@@ -117,8 +117,8 @@ describe('apple-music albums', () => {
 	});
 
 	it('stops at the page cap and says so: truncated, with the next that was not followed', async () => {
-		const { APPLE_MUSIC_TRACK_PAGE_CAP } = await import('../../src/apple-music/index');
-		expect(APPLE_MUSIC_TRACK_PAGE_CAP).toBe(10);
+		const { APPLE_MUSIC_DEFAULT_TRACK_PAGES } = await import('../../src/apple-music/index');
+		expect(APPLE_MUSIC_DEFAULT_TRACK_PAGES).toBe(10);
 		let offset = 0;
 		const endless = (): { data: unknown[]; next: string } => {
 			offset += 1;
@@ -135,8 +135,8 @@ describe('apple-music albums', () => {
 		});
 		const client = testClient(fetch);
 		const capped = await client.getAlbumTracks('5001');
-		expect(fetch).toHaveBeenCalledTimes(APPLE_MUSIC_TRACK_PAGE_CAP);
-		expect(capped.data).toHaveLength(APPLE_MUSIC_TRACK_PAGE_CAP);
+		expect(fetch).toHaveBeenCalledTimes(APPLE_MUSIC_DEFAULT_TRACK_PAGES);
+		expect(capped.data).toHaveLength(APPLE_MUSIC_DEFAULT_TRACK_PAGES);
 		expect(capped.truncated).toBe(true);
 		expect(capped.next).toBe('/v1/catalog/us/albums/5001/tracks?offset=10');
 

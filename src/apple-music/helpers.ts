@@ -33,7 +33,7 @@ export interface AppleMusicSongSummary {
 /** The first usable preview of a song or a music video; `undefined` when the storefront has
  *  none (also the case before release). On a music video it is a VIDEO file. Takes a nested
  *  entry as well. */
-export function previewOf(
+export function appleMusicPreviewOf(
 	resource: AppleMusicTrackResource | AppleMusicNested<AppleMusicTrackResource> | null | undefined,
 ): AppleMusicPreviewAsset | undefined {
 	return resource?.attributes?.previews?.find(
@@ -43,7 +43,7 @@ export function previewOf(
 
 /** Whether an entry of a mixed `tracks` array is a music video. Its preview is a video file:
  *  it must not reach an audio player. Takes a nested entry as well. */
-export function isMusicVideoTrack<T extends { type?: string }>(
+export function isAppleMusicMusicVideoTrack<T extends { type?: string }>(
 	track: T,
 ): track is Extract<T, { type?: 'music-videos' }> {
 	return track?.type === 'music-videos';
@@ -54,7 +54,7 @@ export function isMusicVideoTrack<T extends { type?: string }>(
  * artist views and charts carry no `albums` relationship: the URL is the only place the album
  * id is. `undefined` for anything that is not an album or song page URL.
  */
-export function albumIdFromSongUrl(url: string | undefined | null): string | undefined {
+export function appleMusicAlbumIdFromSongUrl(url: string | undefined | null): string | undefined {
 	if (typeof url !== 'string') return undefined;
 	const match = /\/album\/(?:[^/?#]+\/)?([A-Za-z0-9.]+)(?:[?#]|$)/.exec(url);
 	if (!match) return undefined;
@@ -68,7 +68,7 @@ export function albumIdFromSongUrl(url: string | undefined | null): string | und
  * stays `undefined`, the album id falls back to the page URL, and the performers come from the
  * `artists` relationship instead of a split of the credit string.
  */
-export function flattenSong(song: AppleMusicSongResource): AppleMusicSongSummary {
+export function flattenAppleMusicSong(song: AppleMusicSongResource): AppleMusicSongSummary {
 	const { attributes, relationships } = song;
 	const summary: AppleMusicSongSummary = {
 		id: song.id,
@@ -82,13 +82,13 @@ export function flattenSong(song: AppleMusicSongResource): AppleMusicSongSummary
 		}),
 		isExplicit: attributes.contentRating === 'explicit',
 	};
-	const albumId = relationships?.albums?.data?.[0]?.id ?? albumIdFromSongUrl(attributes.url);
+	const albumId = relationships?.albums?.data?.[0]?.id ?? appleMusicAlbumIdFromSongUrl(attributes.url);
 	if (albumId !== undefined) summary.albumId = albumId;
 	if (attributes.albumName !== undefined) summary.albumName = attributes.albumName;
 	const duration = attributes.durationInMillis;
 	if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0)
 		summary.durationMs = duration;
-	const preview = previewOf(song);
+	const preview = appleMusicPreviewOf(song);
 	if (preview) summary.previewUrl = preview.url;
 	if (attributes.artwork !== undefined) summary.artwork = attributes.artwork;
 	if (attributes.releaseDate !== undefined) summary.releaseDate = attributes.releaseDate;
@@ -102,7 +102,7 @@ export function flattenSong(song: AppleMusicSongResource): AppleMusicSongSummary
  * UTC midnight, which west of UTC is still the previous year and east of UTC makes a release
  * dated today read as "not yet" for hours. Compare the parts, or build a local date from them.
  */
-export function parseReleaseDate(
+export function parseAppleMusicReleaseDate(
 	value: string | undefined | null,
 ): { year: number; month?: number; day?: number } | null {
 	if (typeof value !== 'string') return null;
@@ -129,7 +129,7 @@ export function parseReleaseDate(
  * entities: `<br>` and the end of a paragraph become line breaks, every other tag is dropped,
  * entities are decoded. `null` when nothing is left.
  */
-export function editorialText(html: string | undefined | null): string | null {
+export function appleMusicEditorialText(html: string | undefined | null): string | null {
 	if (typeof html !== 'string') return null;
 	const text = decodeHtmlEntities(
 		html

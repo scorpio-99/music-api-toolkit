@@ -1,6 +1,6 @@
-import { previewOf } from './helpers';
+import { appleMusicPreviewOf } from './helpers';
 import { fetchById } from './ids';
-import type { AppleMusicRequestOptions } from './options';
+import type { AppleMusicReadOptions } from './options';
 import type { Transport } from './transport';
 import type {
 	AppleMusicId,
@@ -12,7 +12,7 @@ import type {
 function toPreview(
 	resource: AppleMusicSongResource | AppleMusicMusicVideoResource | null,
 ): AppleMusicPreview | null {
-	const asset = previewOf(resource);
+	const asset = appleMusicPreviewOf(resource);
 	if (!resource || !asset) return null;
 	const { attributes } = resource;
 	const preview: AppleMusicPreview = {
@@ -32,12 +32,12 @@ export interface PreviewMethods {
 	/** The 30 s audio preview of a song, with the link back to Apple Music that Apple's terms
 	 *  ask for. `null` when the song is unknown or has no preview in this storefront. Shares
 	 *  the cache entry of `getSong(id)`. */
-	getSongPreview(id: AppleMusicId, options?: AppleMusicRequestOptions): Promise<AppleMusicPreview | null>;
+	getSongPreview(id: AppleMusicId, options?: AppleMusicReadOptions): Promise<AppleMusicPreview | null>;
 	/** The video preview of a music video (`hlsUrl` when Apple supplies a stream). Shares the
 	 *  cache entry of `getMusicVideo(id)`. */
 	getMusicVideoPreview(
 		id: AppleMusicId,
-		options?: AppleMusicRequestOptions,
+		options?: AppleMusicReadOptions,
 	): Promise<AppleMusicPreview | null>;
 }
 
@@ -46,7 +46,7 @@ export interface PreviewMethods {
 export function createPreviewMethods(transport: Transport): PreviewMethods {
 	async function getSongPreview(
 		id: AppleMusicId,
-		options?: AppleMusicRequestOptions,
+		options?: AppleMusicReadOptions,
 	): Promise<AppleMusicPreview | null> {
 		const song = await fetchById<AppleMusicSongResource>(transport, id, {
 			resource: 'songs',
@@ -58,7 +58,7 @@ export function createPreviewMethods(transport: Transport): PreviewMethods {
 
 	async function getMusicVideoPreview(
 		id: AppleMusicId,
-		options?: AppleMusicRequestOptions,
+		options?: AppleMusicReadOptions,
 	): Promise<AppleMusicPreview | null> {
 		const video = await fetchById<AppleMusicMusicVideoResource>(transport, id, {
 			resource: 'music-videos',

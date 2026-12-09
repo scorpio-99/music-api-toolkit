@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ROOT_MUSIC_GENRE_ID } from '../../src/apple-music/index';
+import { APPLE_MUSIC_ROOT_GENRE_ID } from '../../src/apple-music/index';
 import { fakeFetch, page, testClient } from './fixtures';
 
 const GENRES = [
@@ -14,7 +14,7 @@ describe('apple-music genres', () => {
 		const fake = fakeFetch([{ body: page(GENRES) }]);
 		const genres = await testClient(fake.fetch, { storefront: 'de', language: 'de-DE' }).getGenres();
 		expect(fake.paths()).toEqual(['/de/genres?l=de-DE']);
-		expect(genres.map((genre) => genre.id)).toEqual([ROOT_MUSIC_GENRE_ID, '14', '21']);
+		expect(genres.map((genre) => genre.id)).toEqual([APPLE_MUSIC_ROOT_GENRE_ID, '14', '21']);
 		expect(genres[1]).toEqual({
 			id: '14',
 			type: 'genres',

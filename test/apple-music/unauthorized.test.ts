@@ -75,7 +75,7 @@ describe('apple-music 401 lane', () => {
 		const fake = fakeFetch([{ status: 401 }, { status: 503 }, { status: 503 }, OK]);
 		const getToken = (request: AppleMusicTokenRequest): string =>
 			request.reason === 'unauthorized' ? 'token-new' : 'token-old';
-		const result = testClient(fake.fetch, { getToken, retry: { maxAttempts: 3 } }).getAlbum('5001');
+		const result = testClient(fake.fetch, { getToken, retry: { attempts: 3 } }).getAlbum('5001');
 		await vi.advanceTimersByTimeAsync(5000);
 		await expect(result).resolves.toMatchObject({ id: '5001' });
 		expect(fake.calls).toHaveLength(4);
@@ -137,7 +137,7 @@ describe('apple-music 401 lane', () => {
 		const getToken = vi.fn((request: AppleMusicTokenRequest) =>
 			request.reason === 'initial' ? first : second,
 		);
-		const client = testClient(fake.fetch, { getToken, tokenRefreshMarginSeconds: 300 });
+		const client = testClient(fake.fetch, { getToken, tokenRefreshMarginMs: 300_000 });
 		await client.getAlbum('1');
 		vi.setSystemTime(Date.now() + 699_000);
 		await client.getAlbum('2');
