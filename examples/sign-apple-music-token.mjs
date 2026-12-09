@@ -5,9 +5,9 @@
 //   node examples/sign-apple-music-token.mjs <team-id> <key-id> <path-to-AuthKey.p8> [days]
 import { readFile } from 'node:fs/promises';
 import {
-	MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS,
-	decodeDeveloperToken,
-	signDeveloperToken,
+	APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS,
+	decodeAppleMusicDeveloperToken,
+	signAppleMusicDeveloperToken,
 } from 'music-api-toolkit/apple-music';
 
 const [teamId, keyId, keyPath, days = '30'] = process.argv.slice(2);
@@ -31,13 +31,13 @@ try {
 	if (!Number.isFinite(expiresInSeconds) || expiresInSeconds < 1) {
 		throw new RangeError('`days` must be a positive number.');
 	}
-	if (expiresInSeconds > MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS) {
+	if (expiresInSeconds > APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS) {
 		throw new RangeError(
-			`Apple accepts at most ${MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS} seconds (about 182 days).`,
+			`Apple accepts at most ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS} seconds (about 182 days).`,
 		);
 	}
 
-	const token = await signDeveloperToken({
+	const token = await signAppleMusicDeveloperToken({
 		teamId,
 		keyId,
 		privateKeyPem: await readFile(keyPath, 'utf8'),
@@ -46,7 +46,7 @@ try {
 		issuedAt: Math.floor(Date.now() / 1000) - 60,
 	});
 
-	const expiresAt = decodeDeveloperToken(token)?.expiresAt;
+	const expiresAt = decodeAppleMusicDeveloperToken(token)?.expiresAt;
 	if (expiresAt !== undefined) {
 		// stderr, so that stdout carries the token alone and can be piped.
 		console.error(`Expires: ${new Date(expiresAt * 1000).toISOString()}`);

@@ -2,7 +2,7 @@
 // Sign a token with examples/sign-apple-music-token.mjs.
 //
 //   node examples/apple-music-search.mjs <developer-token> <term> [storefront]
-import { AppleMusicError, artworkUrl, createAppleMusicClient } from 'music-api-toolkit/apple-music';
+import { AppleMusicError, appleMusicArtworkUrl, createAppleMusicClient } from 'music-api-toolkit/apple-music';
 
 const [token, term, storefront = 'us'] = process.argv.slice(2);
 
@@ -26,7 +26,7 @@ try {
 	console.log('Artists');
 	for (const artist of results.artists.data) {
 		console.log(`  ${artist.id}  ${artist.attributes.name}`);
-		const image = artworkUrl(artist.attributes.artwork, 300);
+		const image = appleMusicArtworkUrl(artist.attributes.artwork, 300);
 		if (image) console.log(`      ${image}`);
 	}
 	console.log('Albums');
@@ -38,7 +38,7 @@ try {
 	for (const song of results.songs.data) {
 		const { name, artistName, url } = song.attributes;
 		console.log(`  ${song.id}  ${name} / ${artistName ?? '?'}`);
-		// Apple's terms want a link to the item on Apple Music wherever its content is shown.
+		// The link to the item on Apple Music: Apple's App Review Guidelines ask for it beside a preview.
 		if (url) console.log(`      ${url}`);
 	}
 } catch (error) {

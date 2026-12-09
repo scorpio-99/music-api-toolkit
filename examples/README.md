@@ -6,7 +6,7 @@ Runnable Node.js scripts (ESM, Node 20 or later). They import the package by its
 
 Every script takes what it needs as arguments and prints its usage when one is missing. None
 contains a key, a token or a contact address, and none reads an environment file. All of them
-call the real APIs with your own credentials, within the limits the library enforces.
+call the real APIs with your own credentials, paced by the library's defaults.
 
 | Script                       | What it shows                                                                            | Arguments                                                                                      |
 | ---------------------------- | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -23,11 +23,10 @@ node examples/artist-links.mjs 1000000001 https://example.org/contact en,fr
 Notes:
 
 - **The contact** is required by Wikimedia and MusicBrainz: a URL or an e-mail address where the
-  operators can reach you. It is sent in the `User-Agent` header and nowhere else.
+  operators can reach you. It is sent in the `User-Agent` header (to Wikimedia also in
+  `Api-User-Agent`) and nowhere else.
 - **The Apple Music artist id** is the number at the end of an artist's Apple Music URL.
 - **Keys and tokens on a command line** end up in your shell history. That is acceptable for
   trying something out; in an application, pass them from your secret store.
 - `sign-apple-music-token.mjs` prints the token to stdout and its expiry to stderr. Keep the
   `.p8` file and the token out of version control.
-- `eslint.config.mjs` in this directory only tells the repository's linter that these files are
-  plain JavaScript scripts; it is not part of the examples.

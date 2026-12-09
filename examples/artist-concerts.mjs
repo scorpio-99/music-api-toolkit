@@ -64,7 +64,7 @@ try {
 		console.log(`${day}  ${event.name}  |  ${place}`);
 		if (event.url) console.log(`            ${event.url}`);
 	}
-	if (result.truncated) console.log('The read stopped at the paging cap; there are more events.');
+	if (result.truncated) console.log('The read stopped before the end of the list; there are more events.');
 
 	const quota = ticketmaster.getQuota();
 	if (quota) console.log(`Ticketmaster quota: ${quota.available} of ${quota.limit} calls left today.`);

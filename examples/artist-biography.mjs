@@ -5,7 +5,7 @@
 import { createIdentityBridge } from 'music-api-toolkit/identity';
 import { createWikidataClient } from 'music-api-toolkit/wikidata';
 import { createWikimediaClient } from 'music-api-toolkit/wikimedia';
-import { createWikipediaClient, enBiographyCleanup } from 'music-api-toolkit/wikipedia';
+import { createWikipediaClient, wikipediaEnBiographyCleanup } from 'music-api-toolkit/wikipedia';
 
 const [appleArtistId, contact, languageList = 'en'] = process.argv.slice(2);
 
@@ -31,7 +31,7 @@ try {
 	const wikipedia = createWikipediaClient({
 		wikimedia,
 		languages,
-		biography: { cleanup: { en: enBiographyCleanup } },
+		biography: { cleanup: { en: wikipediaEnBiographyCleanup } },
 	});
 
 	const found = await identity.getArticleTitles(appleArtistId, { priority: 'high' });
