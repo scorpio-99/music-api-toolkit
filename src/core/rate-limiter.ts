@@ -2,18 +2,37 @@ import { createClock, elapsedMs, remainingMs, type Countdown, type Instant } fro
 import { ConfigError } from './errors';
 import { MAX_TIMER_MS } from './timeout';
 
+/** The default `marginMs`: above the one-millisecond resolution of a coarse clock at both ends
+ *  of a measurement, with room for the moment between a turn being handed out and the request
+ *  leaving. */
+export const DEFAULT_RATE_MARGIN_MS = 5;
+
 export interface RateLimiterOptions {
-	/** At most this many dispatches inside any `windowMs`. Omit for spacing only. */
+	/** At most this many dispatches inside ANY span of `windowMs`, both ends included. Omit for
+	 *  spacing only. A positive integer. */
 	maxPerWindow?: number;
-	/** Default 1000. */
+	/** Default 1000. A positive number. */
 	windowMs?: number;
-	/** Minimum gap between two dispatches, start to start. Default 0. */
+	/** Minimum gap between two dispatches, start to start. Default 0 (no spacing). */
 	minSpacingMs?: number;
+	/**
+	 * Added to `windowMs` and to a positive `minSpacingMs` before either is measured. Default
+	 * `DEFAULT_RATE_MARGIN_MS` (5); a non-negative number.
+	 *
+	 * Without it the budget holds on paper only: a clock that counts whole milliseconds reads a
+	 * span up to a millisecond long or short, a timer may fire a millisecond early, and the
+	 * request leaves a moment after its turn was handed out. With the margin, the turn that
+	 * follows a full window is handed out at least `windowMs + marginMs` after the oldest one in
+	 * it, measured again after every wake. `0` gives the bare arithmetic (a turn exactly
+	 * `windowMs` after the oldest), which is right only on a clock a test drives itself.
+	 */
+	marginMs?: number;
 }
 
 export interface RateLimiter {
 	/** Resolves when the caller may send ONE request. Call it for real network requests only;
-	 *  a cache hit must never wait here. Waiters are served by ascending `priority` (default 0),
+	 *  a cache hit must never wait here. Send at once: the limits are kept between the moments
+	 *  the turns are handed out, and a caller that sits on its turn sends outside them. Waiters are served by ascending `priority` (default 0),
 	 *  first come first served within one. Rejects while the limiter is blocked. */
 	acquire(priority?: number): Promise<void>;
 	/** No dispatch for `ms` from now (the longer of this and a pause already in force). */
@@ -35,7 +54,12 @@ interface Waiter {
 
 /** Requires `maxPerWindow` or `minSpacingMs` (else `ConfigError`). Spacing is start to start:
  *  the limiter does not wait for a request to finish, so a stalled one does not hold the turn
- *  behind it. Combine with `createSemaphore(1)` where strictly serial execution is wanted. */
+ *  behind it. Combine with `createSemaphore(1)` where strictly serial execution is wanted.
+ *
+ *  The window is a sliding one: no span of `windowMs` holds more than `maxPerWindow` turns,
+ *  wherever it starts, on real timers as on driven ones (see `marginMs` for what that takes
+ *  and `elapsedMs` for the two cases a clock can still break: a wall clock set forward, and a
+ *  monotonic clock coarser than the margin). */
 export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	const { maxPerWindow } = options;
 	const windowMs = options.windowMs ?? 1000;
@@ -49,6 +73,10 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	if (!(minSpacingMs >= 0) || !Number.isFinite(minSpacingMs)) {
 		throw new ConfigError(`\`minSpacingMs\` must be a non-negative number, got ${String(minSpacingMs)}.`);
 	}
+	const marginMs = options.marginMs ?? DEFAULT_RATE_MARGIN_MS;
+	if (!(marginMs >= 0) || !Number.isFinite(marginMs)) {
+		throw new ConfigError(`\`marginMs\` must be a non-negative number, got ${String(marginMs)}.`);
+	}
 	if (maxPerWindow === undefined && minSpacingMs === 0) {
 		throw new ConfigError('A rate limiter needs `maxPerWindow` or a positive `minSpacingMs`.');
 	}
@@ -57,6 +85,9 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	// clock (see `elapsedMs`), never as a comparison with a stored wall-clock time: a system
 	// clock set back would otherwise stretch each of them by the size of the jump.
 	const clock = createClock();
+	/** What a dispatch must be older than to leave the window, and what two must be apart. */
+	const guardedWindowMs = windowMs + marginMs;
+	const guardedSpacingMs = minSpacingMs > 0 ? minSpacingMs + marginMs : 0;
 	/** Sorted by priority, arrival order within one. */
 	const queue: Waiter[] = [];
 	/** Dispatch times still inside the window, oldest first. Only kept with `maxPerWindow`. */
@@ -70,13 +101,15 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	 *  clears last. The window counts only while it is full. */
 	function waitAt(now: Instant): number {
 		let wait = remainingMs(paused, now);
-		if (lastDispatch !== undefined) wait = Math.max(wait, minSpacingMs - elapsedMs(lastDispatch, now));
+		if (lastDispatch !== undefined) {
+			wait = Math.max(wait, guardedSpacingMs - elapsedMs(lastDispatch, now));
+		}
 		if (maxPerWindow !== undefined) {
-			while (dispatched.length > 0 && elapsedMs(dispatched[0] as Instant, now) >= windowMs) {
+			while (dispatched.length > 0 && elapsedMs(dispatched[0] as Instant, now) >= guardedWindowMs) {
 				dispatched.shift();
 			}
 			if (dispatched.length >= maxPerWindow) {
-				wait = Math.max(wait, windowMs - elapsedMs(dispatched[0] as Instant, now));
+				wait = Math.max(wait, guardedWindowMs - elapsedMs(dispatched[0] as Instant, now));
 			}
 		}
 		return wait;
@@ -92,7 +125,8 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 			const wait = waitAt(now);
 			if (wait > 0) {
 				// The wait is computed afresh on every wake, so a timer cut to the platform's
-				// longest, or one that fires a moment early, only leads to another one.
+				// longest, or one that fires a moment early, only leads to another one: a turn
+				// is handed out on a reading of the clock, never on the word of a timer.
 				timer = setTimeout(
 					() => {
 						timer = undefined;

@@ -58,6 +58,17 @@ export interface NetworkErrorOptions extends MusicApiErrorOptions {
 	/** The URL of the request that failed, as sent. Never stored: it only tells the constructor
 	 *  which query values and credentials to take out of the message and the cause. */
 	url?: string;
+	/** Values that must not appear anywhere in the error: the token or key the request carried
+	 *  in a HEADER, which `url` cannot name. Never stored. Each is taken out of the message and
+	 *  of every level of the cause, as given, percent-encoded and in base64; `redactText` states
+	 *  what that does not catch. Default: none. */
+	secrets?: readonly string[];
+}
+
+/** What tells `redactText` which values to take out: never stored on an error. */
+interface Redaction {
+	url: string | undefined;
+	secrets: readonly string[] | undefined;
 }
 
 /** How far down a chain of causes the summary goes. */
@@ -71,26 +82,35 @@ function readField(source: object, field: string): unknown {
 	}
 }
 
-/** What a `NetworkError` keeps of a foreign error: its `name`, its `message` and a string or
- *  numeric `code`, each through `redactText`, and the same for its own `cause`. A NEW object:
- *  no other field of the original (`input`, `url`, `request`, `stack`) is carried over. */
-function summarizeCause(cause: unknown, url: string | undefined, depth: number): unknown {
+/** What an error of the library keeps of a foreign one: its `name`, its `message` and a string
+ *  or numeric `code`, each through `redactText`, and the same for its own `cause`. A NEW
+ *  object: no other field of the original (`input`, `url`, `request`, `stack`) is carried over.
+ *  A string is kept as a redacted string; a function is dropped. */
+function summarizeCause(cause: unknown, redaction: Redaction, depth: number): unknown {
+	function clean(text: string): string {
+		return redactText(text, redaction.url, redaction.secrets);
+	}
 	if (cause === undefined || cause === null) return undefined;
-	if (typeof cause === 'string') return redactText(cause, url);
+	if (typeof cause === 'string') return clean(cause);
 	if (typeof cause !== 'object') return typeof cause === 'function' ? undefined : cause;
 	const name = readField(cause, 'name');
 	const message = readField(cause, 'message');
 	const code = readField(cause, 'code');
-	const summary = new Error(typeof message === 'string' ? redactText(message, url) : '');
-	if (typeof name === 'string' && name !== '') summary.name = redactText(name, url);
-	if (typeof code === 'string')
-		Object.defineProperty(summary, 'code', { value: redactText(code, url), enumerable: true });
-	else if (typeof code === 'number')
+	const summary = new Error(typeof message === 'string' ? clean(message) : '');
+	if (typeof name === 'string' && name !== '') summary.name = clean(name);
+	if (typeof code === 'string') {
+		Object.defineProperty(summary, 'code', { value: clean(code), enumerable: true });
+	} else if (typeof code === 'number') {
 		Object.defineProperty(summary, 'code', { value: code, enumerable: true });
-	const inner = depth < CAUSE_DEPTH ? summarizeCause(readField(cause, 'cause'), url, depth + 1) : undefined;
+	}
+	const inner =
+		depth < CAUSE_DEPTH ? summarizeCause(readField(cause, 'cause'), redaction, depth + 1) : undefined;
 	if (inner !== undefined) {
 		Object.defineProperty(summary, 'cause', { value: inner, configurable: true, writable: true });
 	}
+	// The summary is created here, so its stack names this file and not the caller's request;
+	// its first line repeats name and message, which are clean. Nothing of the original's
+	// stack is copied.
 	return summary;
 }
 
@@ -100,16 +120,24 @@ function summarizeCause(cause: unknown, url: string | undefined, depth: number):
  * Safe to log and to hand to a crash reporter whatever the fetch implementation threw: some put
  * the full request URL, query string included, into their message or into fields of the error.
  * `cause` is therefore never the original object but a summary of it (an `Error` with the
- * original's `name`, redacted `message`, `code` and summarised `cause` chain), and `message`
- * goes through `redactText` as well. Pass the request's `url` so its query values are
- * recognised outside a URL too. To test what failed, read `cause.name` and `cause.code`;
- * `instanceof` on the cause does not see the original class.
+ * original's `name`, redacted `message`, `code` and summarised `cause` chain, four levels
+ * deep), and `message` goes through `redactText` as well. Pass the request's `url` so its query
+ * values are recognised outside a URL too, and in `secrets` every token or key the request
+ * carried in a header: some HTTP libraries quote the request's headers in their error. To test
+ * what failed, read `cause.name` and `cause.code`; `instanceof` on the cause does not see the
+ * original class.
+ *
+ * What this cannot promise is in the comment of `redactText`: a secret is found by its value
+ * (as given, percent-encoded, base64) or by the position it stands in (`Authorization: …`,
+ * `Bearer …`, `apikey=…`), not in a spelling nobody named. A secret that is neither passed
+ * here nor in the URL, and stands under no such name, stays in the text.
  */
 export class NetworkError extends MusicApiError {
 	constructor(message: string, options?: NetworkErrorOptions) {
-		super(redactText(message, options?.url), {
+		const redaction: Redaction = { url: options?.url, secrets: options?.secrets };
+		super(redactText(message, redaction.url, redaction.secrets), {
 			provider: options?.provider,
-			cause: summarizeCause(options?.cause, options?.url, 0),
+			cause: summarizeCause(options?.cause, redaction, 0),
 		});
 		this.name = 'NetworkError';
 	}
@@ -156,15 +184,24 @@ export class RateLimitError extends HttpError {
 export interface ParseErrorOptions extends MusicApiErrorOptions {
 	/** Stored redacted, whatever is passed. */
 	url: string;
+	/** As `NetworkErrorOptions.secrets`: taken out of the cause. Never stored. */
+	secrets?: readonly string[];
 }
 
 /** An ok response whose body is not valid JSON. Says nothing about the resource, so it is
- *  an error (never cached), not a miss. */
+ *  an error (never cached), not a miss.
+ *
+ *  `cause` is a summary of what is passed (name, message, code, as for `NetworkError`), never
+ *  that object, with the query values of `url` and the `secrets` taken out. `requestJson`
+ *  additionally removes the piece of the body a JSON parser quotes in its message. */
 export class ParseError extends MusicApiError {
 	readonly url: string;
 
 	constructor(message: string, options: ParseErrorOptions) {
-		super(message, options);
+		super(message, {
+			provider: options.provider,
+			cause: summarizeCause(options.cause, { url: options.url, secrets: options.secrets }, 0),
+		});
 		this.name = 'ParseError';
 		this.url = redactUrl(options.url);
 	}

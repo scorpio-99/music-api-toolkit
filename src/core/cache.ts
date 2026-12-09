@@ -1,7 +1,7 @@
 export interface CacheWrapOptions<T> {
 	/** The caller wants the network: a fresh entry is skipped and the fetcher runs. Stored
 	 *  copies are NOT cleared first — a failed fetch may still be answered by one (failure rule
-	 *  below). A request already in flight for the key is joined. */
+	 *  below). A request already in flight for the key is joined. Default `false`. */
 	refresh?: boolean;
 	/** `false`: keep this key out of durable storage and give it no stale fallback. For
 	 *  high-cardinality keys (typed search terms, ad-hoc id sets) that would only churn a
@@ -31,7 +31,7 @@ export interface CacheWrapOptions<T> {
 	staleIfError?: (error: unknown, ageMs: number, value: T) => boolean;
 	/** The fetch spends a scarce shared budget (a daily quota). An implementation that
 	 *  revalidates stored copies in the background must pace that for this key instead of
-	 *  doing it on every cold read. */
+	 *  doing it on every cold read. Default `false`. */
 	quotaBound?: boolean;
 }
 

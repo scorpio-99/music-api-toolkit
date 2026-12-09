@@ -12,7 +12,9 @@ export interface UserAgentParts {
 const NAME_TOKEN = /^[A-Za-z0-9._-]+$/;
 const VERSION_TOKEN = /^[A-Za-z0-9._+-]+$/;
 const BROWSER_TOKEN = /(?:^|[\s(;])(?:Mozilla|AppleWebKit|Gecko|Chrome|Safari|Firefox)\//i;
-/** Default strings of HTTP stacks: they identify the library, not the application. */
+/** Default strings of HTTP stacks: they identify the library, not the application. A
+ *  selection of the common ones, not a complete list: a product token that is not here is
+ *  not thereby an application's own. */
 const LIBRARY_PRODUCTS: ReadonlySet<string> = new Set([
 	'okhttp',
 	'node',
