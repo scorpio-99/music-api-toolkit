@@ -41,44 +41,68 @@ const info = await wikimedia.action<{ query?: { pages?: unknown[] } }>('en.wikip
 // Any https URL on wikidata.org, wikipedia.org or wikimedia.org. HTTP 404 resolves `null`.
 const summary = await wikimedia.getJson<{ extract?: string }>(
   'https://en.wikipedia.org/api/rest_v1/page/summary/Example',
-  { priority: 'high' },
+  { priority: 'high', timeoutMs: 8_000 },
 );
+```
+
+The limits and pauses are configuration:
+
+```ts
+const tuned = createWikimediaClient({
+  userAgent: 'my-app/1.0.0 (https://example.org/contact)',
+  timeoutMs: 10_000,
+  limits: { requestsPerSecond: 4, requestsPerMinute: 180, minIntervalMs: 250 },
+  backoff: { baseMs: 5_000, maxMs: 60_000 },
+  maxCooldownWaitMs: 10_000,
+  maxCooldownMs: 300_000,
+  slowRequest: { thresholdMs: 1_000, pauseMs: 5_000 },
+});
 ```
 
 ## Configuration
 
 `createWikimediaClient(config)`:
 
-| Option                      | Default          | Meaning                                                                                                                                                  |
-| --------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `userAgent`                 | required         | `name/version (contact)` as a string, or `{ name, version, contact }`. The contact is a URL or an e-mail address. `ConfigError` without a compliant one. |
-| `fetch`                     | platform `fetch` | Any `FetchLike`.                                                                                                                                         |
-| `logger`                    | silent           | `{ debug, warn }`.                                                                                                                                       |
-| `timeoutMs`                 | `15000`          | Budget of one request, headers and body.                                                                                                                 |
-| `limits.actionConcurrency`  | `1`              | Requests at once on the Action API (`/w/api.php`), counted across every host, wikidata.org included.                                                     |
-| `limits.restConcurrency`    | `3`              | Requests at once on everything else (REST endpoints).                                                                                                    |
-| `limits.metricsConcurrency` | `1`              | Requests at once on the metrics endpoints (`wikimedia.org/api/rest_v1/metrics/…`, pageviews included).                                                   |
-| `limits.minIntervalMs`      | `250`            | Minimum start-to-start spacing inside a lane. `0` switches the spacing off.                                                                              |
-| `limits.requestsPerMinute`  | `180`            | Rolling budget across all lanes.                                                                                                                         |
-| `backoff.baseMs`            | `5000`           | Pause after a 429/503 that names no `Retry-After`; doubled per consecutive throttle.                                                                     |
-| `backoff.maxMs`             | `60000`          | Ceiling of that pause. It returns to `baseMs` after the first answered request.                                                                          |
-| `maxCooldownWaitMs`         | `10000`          | A request that would wait longer than this for a pause to end is not queued and not sent: it rejects with `RateLimitError` at once.                      |
-| `slowRequest.thresholdMs`   | `1000`           | Action API only: a request answered slower than this holds the next one back.                                                                            |
-| `slowRequest.pauseMs`       | `5000`           | For this long. `slowRequest: false` switches the rule off.                                                                                               |
+| Option                      | Default          | Meaning                                                                                                                                                                                                |
+| --------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `userAgent`                 | required         | `name/version (contact)` as a string, or `{ name, version, contact }`. The contact is a URL or an e-mail address. `ConfigError` without a compliant one. Sent as `User-Agent` and as `Api-User-Agent`. |
+| `fetch`                     | platform `fetch` | Any `FetchLike`.                                                                                                                                                                                       |
+| `logger`                    | silent           | `{ debug, warn }`.                                                                                                                                                                                     |
+| `timeoutMs`                 | `15000`          | Budget of one request, headers and body.                                                                                                                                                               |
+| `limits.actionConcurrency`  | `1`              | Requests at once on the Action API (`/w/api.php`), counted across every host, wikidata.org included.                                                                                                   |
+| `limits.restConcurrency`    | `3`              | Requests at once on everything else (REST endpoints).                                                                                                                                                  |
+| `limits.metricsConcurrency` | `1`              | Requests at once on the metrics endpoints (`wikimedia.org/api/rest_v1/metrics/…`, pageviews included).                                                                                                 |
+| `limits.minIntervalMs`      | `250`            | Minimum start-to-start spacing inside one lane. `0` switches the spacing off. It smooths a lane's burst; it does not bound the client, because the lanes run side by side.                             |
+| `limits.requestsPerSecond`  | `4`              | Requests started in any one second, counted across all lanes. A positive integer; it cannot be switched off.                                                                                           |
+| `limits.requestsPerMinute`  | `180`            | Requests started in any one minute, counted across all lanes.                                                                                                                                          |
+| `backoff.baseMs`            | `5000`           | Pause after a 429/503 that names no `Retry-After`; doubled per consecutive throttle.                                                                                                                   |
+| `backoff.maxMs`             | `60000`          | Ceiling of that pause. It returns to `baseMs` after the first answered request.                                                                                                                        |
+| `maxCooldownWaitMs`         | `10000`          | A request that would wait longer than this for a pause to end is not queued and not sent: it rejects with `RateLimitError` at once, `retryAfterMs` being what is left of the pause.                    |
+| `maxCooldownMs`             | `300000`         | The longest pause one throttle answer can start, whatever its `Retry-After` says.                                                                                                                      |
+| `slowRequest.thresholdMs`   | `1000`           | Action API only: a request that took longer than this, answered or not, holds the next one back.                                                                                                       |
+| `slowRequest.pauseMs`       | `5000`           | For this long. `slowRequest: false` switches the rule off.                                                                                                                                             |
+
+An invalid `limits`, `backoff`, `timeoutMs`, `slowRequest` or cooldown value throws `ConfigError`
+when the client is created: the concurrencies and the two budgets are positive integers, the
+durations non-negative finite numbers, `timeoutMs` a positive finite number.
 
 Per-request options (`WikimediaRequestOptions`):
 
-| Option      | Default      | Meaning                                                                                          |
-| ----------- | ------------ | ------------------------------------------------------------------------------------------------ |
-| `priority`  | `'normal'`   | `'high'` for a read a person is waiting on. A freed slot goes to the oldest `high` waiter first. |
-| `timeoutMs` | the client's | Overrides the client's `timeoutMs` for this request.                                             |
+| Option      | Default      | Meaning                                                                                                                                                   |
+| ----------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `priority`  | `'normal'`   | `'high'` for a read a person is waiting on, `'normal'` for bulk and fan-out reads, `'low'` for background work. Any other value rejects with `TypeError`. |
+| `timeoutMs` | the client's | Overrides the client's `timeoutMs` for this request. A value that is not a positive finite number rejects with `RangeError`.                              |
+
+A freed lane slot and every turn of the shared budgets go to the oldest waiter of the highest
+priority, first come first served within one. A running request is never pre-empted, and a `'low'`
+request can wait for as long as higher ones keep arriving.
 
 ## Methods
 
-| Method                              | Resolves                    | Notes                                                                                                                                            |
-| ----------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `getJson<T>(url, options?)`         | `T`, or `null` for HTTP 404 | The lane follows from the URL: `/w/api.php` is the Action lane, a metrics path on wikimedia.org the metrics lane, everything else the REST lane. |
-| `action<T>(host, params, options?)` | `T`                         | An Action API read on `host`. HTTP 404 rejects here: the endpoint itself is missing, which says nothing about a page.                            |
+| Method                              | Resolves                    | Notes                                                                                                                                                                                                                       |
+| ----------------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `getJson<T>(url, options?)`         | `T`, or `null` for HTTP 404 | The lane follows from the URL: `/w/api.php` is the Action lane (also with a doubled leading slash or a trailing path), a metrics path on wikimedia.org the metrics lane, everything else the REST lane.                     |
+| `action<T>(host, params, options?)` | `T`                         | An Action API read on `host` (a host name without scheme or path); `format=json` and `origin=*` are added and cannot be overridden. HTTP 404 rejects here: the endpoint itself is missing, which says nothing about a page. |
 
 Both make one attempt; nothing is retried in this module. Neither sends a conditional header.
 
@@ -99,22 +123,37 @@ Both make one attempt; nothing is retried in this module. Neither sends a condit
 - **REST three at a time.** The published limit for unauthenticated clients.
 - **Metrics one at a time.** Per the Analytics API documentation a client waits for each answer
   before it sends the next request.
-- **Spacing and minute budget.** The policy asks for fewer than 5 requests a second and allows 200
-  a minute with a compliant User-Agent. The defaults (4 a second per lane, 180 a minute) stay under
-  both.
-- **429 and 503.** `Retry-After` is honoured; without one the client waits at least 5 seconds and
-  doubles the wait per consecutive throttle. The pause applies to every lane. An Action API body
-  with the code `ratelimited` or `maxlag` is treated the same way.
+- **Second and minute budgets.** The policy asks for fewer than 5 requests a second for the client
+  as a whole and allows 200 a minute with a compliant User-Agent. Both are counted across all three
+  lanes: `requestsPerSecond` (default 4) and `requestsPerMinute` (default 180) stay under them. The
+  per-lane spacing `minIntervalMs` alone would not: three lanes at 250 ms each could start twelve
+  requests a second.
+- **429 and 503.** Both reject with `RateLimitError` and pause every lane. `Retry-After` is
+  honoured; without one the client waits at least 5 seconds (`backoff.baseMs`) and doubles the wait
+  per consecutive throttle up to `backoff.maxMs`, starting at the base again after the first
+  answered request. Throttle answers to requests that were already under way when the pause began
+  count as the same burst and do not double it again. An Action API body with the code
+  `ratelimited` or `maxlag` is treated the same way.
+- **A bounded pause.** No single throttle answer pauses the client for longer than `maxCooldownMs`
+  (5 minutes by default), whatever its `Retry-After` says: a mistaken header naming a date years
+  ahead would otherwise close the client for the life of the process. After the bounded pause the
+  next request is sent, and a server that still declines starts the next pause. The error of the
+  rejected request carries the server's own, unbounded `retryAfterMs`.
 - **Fail fast on a long pause.** A request is not parked for longer than `maxCooldownWaitMs`; it
-  rejects with `RateLimitError`, so a screen can show its failure state instead of hanging.
+  rejects with `RateLimitError`, unsent, so a screen can show its failure state instead of hanging.
+  That holds for requests already queued when the pause starts. A shorter pause is waited out.
 - **Slow requests.** The robot policy asks a client to wait 5 seconds after a request that took
-  more than 1 second to serve. The client can only measure the time to the complete answer, so a
-  slow connection triggers the rule too; switch it off with `slowRequest: false` if that hurts.
+  more than 1 second to serve. On the Action lane, a request that took longer than
+  `slowRequest.thresholdMs` holds the next one back for `slowRequest.pauseMs`; one that timed out
+  or lost its connection after the threshold counts too. The client can only measure the time to
+  the complete answer, so a slow connection triggers the rule as well; switch it off with
+  `slowRequest: false` if that hurts.
 - **Errors under HTTP 200.** The Action API reports a failed or refused read as an `error` body
   with status 200. The client turns every such body into a rejection, on `action` and on `getJson`
   for `/w/api.php` URLs. It is never read as "has none".
 - **403 starts no pause.** It means the client is refused (usually the User-Agent), which waiting
-  does not fix.
+  does not fix. The error message says so.
+- **Timeouts name the host.** A `TimeoutError` from this client names the host that did not answer.
 
 The limits are enforced per client instance. Several processes or devices behind one IP address
 share the provider's budget, and the library cannot see that.
@@ -123,14 +162,15 @@ Raise a limit only when you have an agreement with the Wikimedia Foundation that
 
 ## Errors
 
-| Error                                        | When                                                                                                      |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `ConfigError`                                | Creating a client with a missing or non-compliant User-Agent, no `fetch`, or an invalid limit.            |
-| `TypeError`                                  | A URL that is not https on wikidata.org, wikipedia.org, wikimedia.org or a subdomain; before any request. |
-| `RateLimitError`                             | HTTP 429, an Action body `ratelimited` / `maxlag`, or a pause longer than `maxCooldownWaitMs`.            |
-| `HttpError`                                  | 403, 408, 5xx (503 also starts the pause) and every other 4xx; 404 on `action`.                           |
-| `WikimediaApiError`                          | Any other Action API `error` body. Carries the API's `code` (`no-such-entity`, …) and the `host`.         |
-| `TimeoutError`, `NetworkError`, `ParseError` | No complete answer in time, a failed connection, an ok answer that is not JSON.                           |
+| Error                                        | When                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ConfigError`                                | Creating a client with a missing or non-compliant User-Agent, no `fetch`, or an invalid limit, timeout, back-off or pause value. Those raised for this module's own options carry `provider: 'wikimedia'`.                                                                                         |
+| `TypeError`                                  | A URL that is not https on wikidata.org, wikipedia.org, wikimedia.org or a subdomain; a `host` that is not one of them; an unknown `priority`. Before any request.                                                                                                                                 |
+| `RangeError`                                 | A per-request `timeoutMs` that is not a positive finite number. Before any request.                                                                                                                                                                                                                |
+| `RateLimitError`                             | HTTP 429, HTTP 503, an Action body `ratelimited` / `maxlag` (its `status` stays 200), or a request not sent because a pause lasts longer than `maxCooldownWaitMs` (its `status` is 429 although no response exists). `retryAfterMs` carries the server's own figure, or what is left of the pause. |
+| `HttpError`                                  | 403, 408, every other 5xx and every other 4xx; 404 on `action`.                                                                                                                                                                                                                                    |
+| `WikimediaApiError`                          | Any other Action API `error` body. Carries the API's `code` (`no-such-entity`, …) and the `host`.                                                                                                                                                                                                  |
+| `TimeoutError`, `NetworkError`, `ParseError` | No complete answer in time, a failed connection, an ok answer that is not JSON.                                                                                                                                                                                                                    |
 
 `getJson` resolves `null` only for HTTP 404, the definitive "no such page / no data".
 
@@ -149,6 +189,7 @@ and subject to experimentation and change. Check the linked pages before you rel
   requests a minute for unauthenticated requests with a compliant User-Agent, 10 without.
 - [Robot policy](https://wikitech.wikimedia.org/wiki/Robot_policy): Action API concurrency 1 and
   REST concurrency 3 for unauthenticated clients, fewer than 5 requests a second, honour
-  `Retry-After`, wait after slow requests.
+  `Retry-After` on a 429 (otherwise wait at least 5 seconds or back off exponentially), wait 5
+  seconds after a request that took more than 1 second to serve.
 - High-volume and commercial users are referred to Wikimedia Enterprise.
 - This library is not affiliated with or endorsed by the Wikimedia Foundation.

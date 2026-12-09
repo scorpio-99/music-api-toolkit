@@ -16,6 +16,7 @@ import { createMusicBrainzClient, wikidataIdFromRelations } from 'music-api-tool
 
 const musicbrainz = createMusicBrainzClient({
   userAgent: { name: 'my-app', version: '1.0.0', contact: 'https://example.org/contact' },
+  maxCooldownWaitMs: 5_000, // optional: how long a call waits for a pause the service asked for
 });
 
 // Which MusicBrainz artist has this Apple Music URL among its relations?
@@ -36,24 +37,25 @@ you (`appleStorefronts`).
 
 ## Configuration
 
-`createMusicBrainzClient(config)`:
+`createMusicBrainzClient(config)` takes a `MusicBrainzClientConfig`:
 
-| Option          | Default          | Meaning                                                                                                       |
-| --------------- | ---------------- | ------------------------------------------------------------------------------------------------------------- |
-| `userAgent`     | required         | `name/version (contact)` as a string, or `{ name, version, contact }`. `ConfigError` without a compliant one. |
-| `fetch`         | platform `fetch` | Any `FetchLike`.                                                                                              |
-| `logger`        | silent           | `{ debug, warn }`.                                                                                            |
-| `minIntervalMs` | `1100`           | Start-to-start spacing of all requests of this client. A value under `1000` is refused with `ConfigError`.    |
-| `timeoutMs`     | `6000`           | Per request. The service answers fast or, in a bad hour, not at all.                                          |
+| Option              | Default          | Meaning                                                                                                                                       |
+| ------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `userAgent`         | required         | `name/version (contact)` as a string, or `{ name, version, contact }`. `ConfigError` without a compliant one.                                 |
+| `fetch`             | platform `fetch` | Any `FetchLike`.                                                                                                                              |
+| `logger`            | silent           | `{ debug, warn }`.                                                                                                                            |
+| `minIntervalMs`     | `1100`           | Start-to-start spacing of all requests of this client. A value under `1000` is refused with `ConfigError`.                                    |
+| `timeoutMs`         | `6000`           | Per request. The service answers fast or, in a bad hour, not at all.                                                                          |
+| `maxCooldownWaitMs` | `10000`          | How long a call waits for a pause the service asked for with `Retry-After`. A longer pause rejects calls unsent (see below). `0` never waits. |
 
 The client has no cache of its own. The identity bridge caches what it reads through it.
 
 ## Methods
 
-| Method                        | Returns                                  | Notes                                                                                                                                                                   |
-| ----------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `findArtistIdsByUrls(urls)`   | `string[]`                               | Artist ids related to any of the URLs, in one batched lookup, de-duplicated, in the order of `urls`. `[]` = none stored (HTTP 404 included). At most 100 URLs per call. |
-| `getArtistUrlRelations(mbid)` | `MusicBrainzArtistUrlRelation[] \| null` | `{ type, url, ended }` per relation. `null` = no such artist.                                                                                                           |
+| Method                        | Returns                                  | Notes                                                                                                                                                                                                    |
+| ----------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `findArtistIdsByUrls(urls)`   | `string[]`                               | Artist ids related to any of the URLs, in one batched lookup, de-duplicated, in the order of `urls`. `[]` = none stored (HTTP 404 included), or an empty `urls` (no request). At most 100 URLs per call. |
+| `getArtistUrlRelations(mbid)` | `MusicBrainzArtistUrlRelation[] \| null` | `{ type, url, ended }` per relation. `null` = no such artist.                                                                                                                                            |
 
 Helpers:
 
@@ -70,8 +72,14 @@ Helpers:
   to be configured faster.
 - **No retry.** A failed turn is not repeated: every caller behind it would wait on a host that
   just failed to answer.
-- **503 and 429 pause the queue.** Both are reported as `RateLimitError`. When the answer names a
-  `Retry-After`, the queue pauses for it, capped at 60 seconds.
+- **503 and 429 pause the queue.** Both are reported as `RateLimitError`, with `retryAfterMs`
+  when the answer named a `Retry-After`. That figure starts a pause, and no request is sent
+  before it is over. A pause of up to `maxCooldownWaitMs` (10 seconds by default) is waited out
+  by the next call. While a longer one is in force nothing is queued and nothing is sent: every
+  call rejects at once with `RateLimitError`, `retryAfterMs` being what is left of the pause and
+  `status` the one that started it. One answer starts a pause of at most 5 minutes, so a mistaken
+  header cannot close the client for good. An answer without a usable `Retry-After` starts no
+  pause.
 - **User-Agent.** MusicBrainz asks for `Application name/version ( contact )`. The factory refuses
   to create a client without one. The string is sent as `User-Agent`, which a browser does not let
   a page set: there the service sees the browser's own string and may throttle the client as
@@ -84,14 +92,14 @@ exposes it only through opt-in modes for that reason.
 
 ## Errors
 
-| Error                                        | When                                                                              |
-| -------------------------------------------- | --------------------------------------------------------------------------------- |
-| `ConfigError`                                | No compliant User-Agent, `minIntervalMs` under 1 000, a non-positive `timeoutMs`. |
-| `TypeError`                                  | `urls` is not an array of non-empty strings; `mbid` is not a UUID.                |
-| `RangeError`                                 | More than 100 URLs in one lookup.                                                 |
-| `RateLimitError`                             | HTTP 503 or 429.                                                                  |
-| `HttpError`                                  | Any other non-ok status except 404.                                               |
-| `TimeoutError`, `NetworkError`, `ParseError` | No answer in time, a failed connection, an ok answer that is not JSON.            |
+| Error                                        | When                                                                                                                                         |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ConfigError`                                | No compliant User-Agent, no `fetch` in the runtime, `minIntervalMs` under 1 000, a non-positive `timeoutMs`, a negative `maxCooldownWaitMs`. |
+| `TypeError`                                  | `urls` is not an array of non-empty strings; `mbid` is not a UUID.                                                                           |
+| `RangeError`                                 | More than 100 URLs in one lookup.                                                                                                            |
+| `RateLimitError`                             | HTTP 503 or 429; and, without a request, any call while a pause longer than `maxCooldownWaitMs` is in force.                                 |
+| `HttpError`                                  | Any other non-ok status except 404.                                                                                                          |
+| `TimeoutError`, `NetworkError`, `ParseError` | No answer in time, a failed connection, an ok answer that is not JSON.                                                                       |
 
 ## Unverified against the live API
 

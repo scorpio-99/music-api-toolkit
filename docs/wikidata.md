@@ -18,7 +18,7 @@ import { bestClaim, createWikidataClient, yearOf } from 'music-api-toolkit/wikid
 import { createWikimediaClient } from 'music-api-toolkit/wikimedia';
 
 const wikimedia = createWikimediaClient({ userAgent: 'my-app/1.0.0 (https://example.org/contact)' });
-const wikidata = createWikidataClient({ wikimedia });
+const wikidata = createWikidataClient({ wikimedia, ttl: { readsMs: 24 * 60 * 60 * 1000 } });
 
 // The item whose "Apple Music artist ID" (P2850) is 1000000001
 const match = await wikidata.findEntityByExternalId('P2850', '1000000001');
@@ -32,33 +32,42 @@ if (match !== null) {
   // Inception (P571) as a year, preferred rank first
   const founded = bestClaim(await wikidata.getClaims(match.qid, 'P571'), yearOf);
   console.log(founded);
+
+  // Skip the stored answer and ask again; a failure rejects.
+  await wikidata.getClaims(match.qid, 'P571', { refresh: true, priority: 'high' });
 }
 ```
 
 ## Configuration
 
-`createWikidataClient(config)`:
+`createWikidataClient(config)` takes a `WikidataClientConfig`:
 
-| Option      | Default             | Meaning                                                                                        |
-| ----------- | ------------------- | ---------------------------------------------------------------------------------------------- |
-| `wikimedia` | required            | The shared Wikimedia client. Pass the same instance to every module that reads from Wikimedia. |
-| `cache`     | own in-memory cache | A `Cache`, or `false` to store nothing (concurrent identical reads are still joined).          |
-| `logger`    | silent              | `{ debug, warn }`.                                                                             |
-| `ttlMs`     | 7 days              | Lifetime of every cached read here, hits and definitive misses alike.                          |
+| Option        | Default             | Meaning                                                                                                        |
+| ------------- | ------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `wikimedia`   | required            | The shared Wikimedia client. Pass the same instance to every module that reads from Wikimedia.                 |
+| `cache`       | own in-memory cache | A `Cache`, or `false` to store nothing (concurrent identical reads are still joined).                          |
+| `logger`      | silent              | `{ debug, warn }`.                                                                                             |
+| `ttl.readsMs` | 7 days              | Lifetime of every cached read here, hits and definitive misses alike. `ttl` is a `Partial<WikidataTtlConfig>`. |
 
-Every method takes `priority?: 'high' | 'normal'` (default `'normal'`), passed to the Wikimedia
-gate.
+A missing `wikimedia` client or a `ttl.readsMs` that is not a positive number throws `ConfigError`.
+
+Every method takes the `WikidataReadOptions`:
+
+| Option     | Default    | Meaning                                                                                                                                                                          |
+| ---------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `priority` | `'normal'` | `'high' \| 'normal' \| 'low'`, passed to the Wikimedia gate.                                                                                                                     |
+| `refresh`  | `false`    | `true`: skip the stored answer and ask the network; the answer replaces the stored one. A failure rejects, as on every read. No effect on `searchEntities`, which is not cached. |
 
 ## Methods
 
-| Method                                              | Returns                                | Cached                     | Notes                                                                                                                            |
-| --------------------------------------------------- | -------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `findEntityByExternalId(property, value, options?)` | `{ qid, sitelinkCount } \| null`       | yes                        | A `haswbstatement` search. `null` is a finished search without a hit. One request.                                               |
-| `getSitelinks(qids, { languages })`                 | `Record<qid, { qid, titles } \| null>` | per item                   | Wikipedia titles keyed by edition subdomain. `languages` is a list of editions or `'all'`. Batches of 50. `null` = no such item. |
-| `getLabels(qids, { languages })`                    | `Record<qid, string \| null>`          | per item and language list | The first of `languages` that has a label, then the multilingual label (`mul`). Batches of 50.                                   |
-| `getClaims(qid, property, options?)`                | `WikidataClaim[]`                      | yes                        | The statements of one property, preferred rank first. `[]` = none, or no such item. One request per property.                    |
-| `getGenres(qid, { languages, limit? })`             | `{ qid, label }[]`                     | yes                        | Genres (P136) with labels; `limit` defaults to 8. Two requests cold.                                                             |
-| `searchEntities(text, { language, limit? })`        | `WikidataEntitySearchCandidate[]`      | no                         | `wbsearchentities` by label or alias; `limit` defaults to 7, at most 50. The caller caches its own verdict.                      |
+| Method                                              | Returns                                | Cached                     | Notes                                                                                                                                                                                                |
+| --------------------------------------------------- | -------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `findEntityByExternalId(property, value, options?)` | `{ qid, sitelinkCount } \| null`       | yes                        | A `haswbstatement` search. `null` is a finished search without a hit. One request.                                                                                                                   |
+| `getSitelinks(qids, { languages })`                 | `Record<qid, { qid, titles } \| null>` | per item                   | Wikipedia titles keyed by edition subdomain. `languages` is a list of editions or `'all'`. Batches of 50. `null` = no such item.                                                                     |
+| `getLabels(qids, { languages })`                    | `Record<qid, string \| null>`          | per item and language list | The first of `languages` that has a label, then the multilingual label (`mul`). Batches of 50.                                                                                                       |
+| `getClaims(qid, property, options?)`                | `WikidataClaim[]`                      | yes                        | The statements of one property, preferred rank first. `[]` = none, or no such item. One request per property.                                                                                        |
+| `getGenres(qid, { languages, limit? })`             | `{ qid, label }[]`                     | yes                        | Genres (P136) with labels, preferred rank first; `limit` defaults to 8. A genre without a label in `languages` or `mul` is left out. Two requests cold. `refresh` renews the claims, not the labels. |
+| `searchEntities(text, { language, limit? })`        | `WikidataEntitySearchCandidate[]`      | no                         | `wbsearchentities` by label or alias; `limit` defaults to 7, at most 50. An empty `text` answers `[]` without a request. The caller caches its own verdict.                                          |
 
 Helpers for claim values:
 
@@ -85,8 +94,14 @@ Helpers for claim values:
 - **Deprecated statements are never returned**, and neither are statements without a value
   ("unknown value", "no value").
 - **A miss is cached, a failure is not.** `null` and `[]` are definitive answers and are stored
-  for `ttlMs`. A search that was cut short, an entity read that does not mention the asked id and
-  every transport failure reject and store nothing.
+  for `ttl.readsMs`, as long as a hit: an item that gains a statement is seen once the entry has
+  expired, or at once with `refresh`. A search that was cut short, an entity read that does not
+  mention the asked id and every transport failure reject and store nothing.
+- **A failed read always rejects.** A read that reaches the network and fails is never answered
+  from a stored copy, whatever the copy's age and with or without `refresh`: an expired `[]` or
+  title list is no evidence once the source cannot be asked. Within its lifetime a stored answer
+  is returned without a request. In a batched read (`getSitelinks`, `getLabels`) one failed batch
+  rejects the whole call.
 - **A busy search backend is asked again.** The search backend sometimes answers
   `cirrussearch-too-busy-error` in bursts; that code alone is retried, at most twice, after a
   random pause of 300 to 900 ms.
@@ -98,15 +113,14 @@ Helpers for claim values:
 
 ## Errors
 
-| Error                                                                       | When                                                                                                                                                 |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TypeError`                                                                 | An argument that is not an item id, property id, language code or safe external-id value.                                                            |
-| `WikidataResponseError`                                                     | An answer that is no statement about what was asked: a search cut short, a missing result list, an entity read that does not mention the asked item. |
-| `WikimediaApiError`                                                         | An Action API `error` body (carries `code`).                                                                                                         |
-| `RateLimitError`, `HttpError`, `TimeoutError`, `NetworkError`, `ParseError` | From the Wikimedia client, unchanged.                                                                                                                |
-
-One caveat follows from the cache contract: a read that fails after its entry has expired can be
-answered from the older stored copy instead of rejecting (see [core](core.md#the-cache-contract)).
+| Error                                                                       | When                                                                                                                                                                                                                                      |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ConfigError`                                                               | From the factory: no `wikimedia` client, an invalid `ttl.readsMs`.                                                                                                                                                                        |
+| `TypeError`                                                                 | An argument that is not an item id, property id, language code, safe external-id value or (for `searchEntities`) a string.                                                                                                                |
+| `RangeError`                                                                | A `limit` that is not a positive integer (`getGenres`), or not an integer from 1 to 50 (`searchEntities`).                                                                                                                                |
+| `WikidataResponseError`                                                     | An answer that is no statement about what was asked: a search cut short, a missing result list, an entity read that does not mention the asked item, a claims answer without claims. Extends `MusicApiError`, `provider` is `'wikidata'`. |
+| `WikimediaApiError`                                                         | An Action API `error` body (carries `code`).                                                                                                                                                                                              |
+| `RateLimitError`, `HttpError`, `TimeoutError`, `NetworkError`, `ParseError` | From the Wikimedia client, unchanged.                                                                                                                                                                                                     |
 
 ## Unverified against the live API
 
@@ -116,7 +130,9 @@ These are taken from the provider's documentation and were not checked against a
   "no statements");
 - the shape in which `wbgetentities` reports a redirect (`redirects.from`);
 - the site id `be_x_oldwiki` for the edition at `be-tarask.wikipedia.org`. A request for
-  `be-x-old` in `languages` comes back keyed as `be-tarask`.
+  `be-x-old` in `languages` comes back keyed as `be-tarask`;
+- the cap of 50 ids per `wbgetentities` call and of 50 results per `wbsearchentities` call for an
+  anonymous client.
 
 ## Terms
 

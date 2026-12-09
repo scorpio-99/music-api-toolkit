@@ -46,8 +46,13 @@ switch (result.status) {
     break;
 }
 
+if (result.stale) console.warn('Answered from an older stored copy.', result.error);
+
 // The cheap path for a list or grid: titles only, never MusicBrainz.
 const titles = await identity.getArticleTitles('1000000001');
+
+// A pull-to-refresh: skip every stored answer; a failure surfaces.
+const fresh = await identity.resolveArtistLinks('1000000001', { refresh: true, priority: 'high' });
 ```
 
 ## How the routes work
@@ -67,13 +72,13 @@ const titles = await identity.getArticleTitles('1000000001');
 
 ## Choosing a method
 
-| Method                                      | What you get                                               | Requests when nothing is cached                                                                  | MusicBrainz           |
-| ------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------- |
-| `resolveArtistLinks(appleArtistId, opts?)`  | `ArtistLinksResult`: everything above                      | 6 to 8 Wikidata reads; plus 1 or 2 MusicBrainz turns when the mode opens                         | by `musicBrainz` mode |
-| `resolveEntityLinks(qid, opts?)`            | The same shape for an item id you already hold (no search) | 5 to 7 Wikidata reads                                                                            | never                 |
-| `getArticleTitles(appleArtistId, opts?)`    | `{ qid, titles, homeLanguage } \| null`                    | 2 for most artists (search, sitelinks); up to 4 when the item has an article outside `languages` | never                 |
-| `findEntityByAppleId(appleArtistId, opts?)` | `{ qid, sitelinkCount } \| null`                           | 1                                                                                                | never                 |
-| `disambiguateSameName(artists, opts?)`      | The list, same-name entries cleaned up                     | 1 per entry that shares its name with another                                                    | never                 |
+| Method                                      | What you get                                               | Requests when nothing is cached                                                                                           | MusicBrainz           |
+| ------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `resolveArtistLinks(appleArtistId, opts?)`  | `ArtistLinksResult`: everything above                      | 6 to 8 Wikidata reads; plus 1 or 2 MusicBrainz turns when the mode opens                                                  | by `musicBrainz` mode |
+| `resolveEntityLinks(qid, opts?)`            | The same shape for an item id you already hold (no search) | 5 to 7 Wikidata reads                                                                                                     | never                 |
+| `getArticleTitles(appleArtistId, opts?)`    | `{ qid, titles, homeLanguage } \| null`                    | 2 for most artists (search, sitelinks); up to 4 when the item has an article outside `languages`; 1 fewer with `knownQid` | never                 |
+| `findEntityByAppleId(appleArtistId, opts?)` | `{ qid, sitelinkCount } \| null`                           | 1                                                                                                                         | never                 |
+| `disambiguateSameName(artists, opts?)`      | The list, same-name entries cleaned up                     | 1 per entry that shares its name with another                                                                             | never                 |
 
 All Wikidata reads run in the Wikimedia client's Action lane, one at a time by default. A cold
 full resolve therefore takes a couple of seconds and a cold list of thirty artists considerably
@@ -82,12 +87,14 @@ longer; every read is cached for 7 days afterwards. Use `getArticleTitles` for l
 
 `resolveArtistLinks` rejects only for misuse: `TypeError` for an id that is not all digits, an
 unknown `musicBrainz` mode, or a mode other than `'off'` on a bridge created without a MusicBrainz
-client. A provider failure is reported in the result. `getArticleTitles` and `findEntityByAppleId`
-reject on a failure.
+client. A provider failure is reported in the result (`failed`, `partial` or `stale`).
+`getArticleTitles` and `findEntityByAppleId` reject on a failure. `getArticleTitles` answers
+`null` for no item, an item without any sitelink, or an item without an article in the configured
+editions.
 
 ## Configuration
 
-`createIdentityBridge(config)`:
+`createIdentityBridge(config)` takes an `IdentityBridgeConfig`:
 
 | Option              | Default                        | Meaning                                                                                                                                                                                        |
 | ------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -98,20 +105,34 @@ reject on a failure.
 | `languages`         | `['en']`                       | Wikipedia editions (subdomains: `en`, `pt`, `zh-min-nan`) whose titles a result carries, in preference order. Also the label language order and, first entry, the language of the name search. |
 | `homeWikiByCountry` | `DEFAULT_HOME_WIKI_BY_COUNTRY` | Country item → the Wikipedia edition of that country. `false` for none.                                                                                                                        |
 | `appleStorefronts`  | `DEFAULT_APPLE_STOREFRONTS`    | Storefronts whose artist-URL form is asked of MusicBrainz.                                                                                                                                     |
-| `ttl.linksMs`       | 7 days                         | Identifier results, hits and definitive misses alike.                                                                                                                                          |
-| `ttl.nameMatchMs`   | 24 hours                       | Name-match verdicts: a guess the identifier routes must get the chance to replace.                                                                                                             |
+| `ttl.linksMs`       | 7 days                         | Identifier results, hits and definitive misses alike, and the MusicBrainz lookups behind them. `ttl` is a `Partial<IdentityTtlConfig>`.                                                        |
+| `ttl.nameMatchMs`   | 24 hours                       | Name-match verdicts (a match, or "no acceptable item"), each stored for the name it was reached with: a guess the identifier routes must get the chance to replace.                            |
 
-An invalid option throws `ConfigError` when the bridge is created.
+An invalid option throws `ConfigError` when the bridge is created: a missing `wikidata` client, a
+`languages` or `appleStorefronts` list that is empty or holds anything but edition codes or
+two-letter storefront codes, a `homeWikiByCountry` entry that is not item id → edition code, a
+`ttl` field that is not a positive number.
 
-Options of `resolveArtistLinks` (`IdentityResolveOptions`):
+`ttl.linksMs` governs the bridge's entries only. The Apple id search underneath is cached by the
+wikidata client for its own `ttl.readsMs` (7 days by default), a "no item" answer included. To let
+a newly bridged artist be found sooner, lower both, or call with `refresh`.
 
-| Option           | Default    | Meaning                                                                                                                                   |
-| ---------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `priority`       | `'normal'` | `'high'` for a read a person is waiting on.                                                                                               |
-| `musicBrainz`    | `'off'`    | See [MusicBrainz modes](#musicbrainz-modes).                                                                                              |
-| `knownQid`       | none       | An item id you stored earlier for this artist. It is used without any search while it still yields an article in the configured editions. |
-| `allowNameMatch` | `false`    | Opens the guess by name. Needs `artistName`.                                                                                              |
-| `artistName`     | none       | The name exactly as Apple Music spells it, or a function that resolves it; the function is called only if the name route opens.           |
+Every read method takes the `IdentityReadOptions`:
+
+| Option     | Default    | Meaning                                                                                                  |
+| ---------- | ---------- | -------------------------------------------------------------------------------------------------------- |
+| `priority` | `'normal'` | `'high' \| 'normal' \| 'low'`, passed to the Wikimedia gate. `'high'` for a read a person is waiting on. |
+| `refresh`  | `false`    | `true`: go to the network; a failure surfaces. See [`refresh`](#refresh).                                |
+
+`getArticleTitles` also takes `knownQid` (an item id you hold: the search is skipped).
+`resolveArtistLinks` takes the `IdentityResolveOptions`, which add:
+
+| Option           | Default | Meaning                                                                                                                                                                                            |
+| ---------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `musicBrainz`    | `'off'` | See [MusicBrainz modes](#musicbrainz-modes).                                                                                                                                                       |
+| `knownQid`       | none    | An item id you stored earlier for this artist. It is used without any search while it still yields an article in the configured editions. A value that is not an item id is ignored.               |
+| `allowNameMatch` | `false` | Opens the guess by name. Needs `artistName`.                                                                                                                                                       |
+| `artistName`     | none    | The name exactly as Apple Music spells it, or a function that resolves it. The function is called at most once per call, and only when the name is needed (see [The name match](#the-name-match)). |
 
 ## Reading a result
 
@@ -122,7 +143,11 @@ function summarise(result: ArtistLinksResult): string {
   if (result.status === 'failed') return 'unknown: no route answered';
   if (result.status === 'none') return 'no Wikidata item';
   const { wikidataQid, mbid, titles, matchedBy } = result.links;
-  const complete = result.partial ? 'some optional fields did not load' : 'complete';
+  const complete = result.partial
+    ? 'some optional fields did not load'
+    : result.stale
+      ? 'an older stored copy'
+      : 'complete';
   return `${wikidataQid} via ${matchedBy}, MBID ${mbid ?? 'none'}, ${Object.keys(titles).length} titles, ${complete}`;
 }
 ```
@@ -145,6 +170,36 @@ MBID, active-since, origin) failed. Only those nulls are no statement. A partial
 cached: the next call repeats the failed reads only, because the others are cached one level
 down. `error` carries the first failure.
 
+### `stale`
+
+`stale: true` comes only with `status: 'found'` and `partial: false`. The lookup failed, or an
+optional read did, and `links` is the last complete result the bridge stored for this artist,
+possibly past its lifetime, in place of a `failed` or partial one. `error` carries the failure.
+The field is absent otherwise. This is the one place in the library where a read may be answered
+from an older copy after a failure. The conditions:
+
+- the call did not ask for `refresh`;
+- the copy is the bridge's own entry for exactly this call (the Wikidata-only resolve, the
+  MusicBrainz-enabled resolve and `resolveEntityLinks` each have their own) and the cache still
+  holds it: the bridge sets no age bound of its own, the in-memory cache keeps a copy for 30 days
+  from the moment it was stored (`maxStaleMs`), a cache of your own for as long as its `peek`
+  answers;
+- the copy has an item behind it. A stored "none" never answers a failure: past its lifetime a
+  remembered miss is no evidence;
+- for a partial result, the copy is about the same item.
+
+Any failure qualifies, whatever its class. A name match never answers this way, and neither do
+`getArticleTitles` and `findEntityByAppleId`, which reject. Treat a stale result as displayable,
+not as a fresh confirmation: do not overwrite stored ids from it.
+
+### `refresh`
+
+`refresh: true` on any read skips every stored answer on the way (the bridge's own entries, and
+the Wikidata and MusicBrainz reads below them) and replaces them with what comes back. A failure
+surfaces: `resolveArtistLinks` and `resolveEntityLinks` answer `failed` or `partial`, never
+`stale`; `getArticleTitles` and `findEntityByAppleId` reject. A stored name match does not stand
+in for MusicBrainz on a refresh, and the name-match verdict itself is asked again.
+
 ### `links`
 
 | Field          | Meaning                                                                                                                      |
@@ -154,7 +209,7 @@ down. `error` carries the first failure.
 | `activeSince`  | Year of P571 (a group's inception), else of P2031 (a person's work period start).                                            |
 | `origin`       | `{ qid, label }` of P495 (country of origin), else P27 (citizenship); the label in the first of `languages` that has one.    |
 | `titles`       | Wikipedia article titles keyed by edition: the configured `languages` that exist, plus the home edition when there is one.   |
-| `homeLanguage` | The key in `titles` that is the artist's home-country edition, or `null`.                                                    |
+| `homeLanguage` | The key in `titles` that is the artist's home-country edition (it may also be one of `languages`), or `null`.                |
 | `matchedBy`    | How the item was reached; `null` exactly when `wikidataQid` is `null`.                                                       |
 
 ### `matchedBy`
@@ -174,8 +229,9 @@ without `allowNameMatch` can read.
 ### `correctedQid`
 
 Set when a stored id has to be replaced: the `knownQid` you passed no longer leads to an article
-and an identifier route found another item, or the asked item was merged and redirects to it.
-Replace your stored id with this value. A name match never produces a correction.
+and an identifier route found another item, or the asked item was merged and redirects to it
+(`resolveEntityLinks` reports that too). Replace your stored id with this value. A name match
+never produces a correction.
 
 ## Languages, titles and the home edition
 
@@ -247,13 +303,21 @@ Details worth knowing:
 - When the Apple id search fails (not "answers none"), a MusicBrainz-enabled mode still asks
   MusicBrainz, so a busy search backend does not block the other identifier route. If MusicBrainz
   then finds nothing, the result is `failed`, not `none`: one route never answered.
+- In `'when-unbridged'` an item the search named is never taken to MusicBrainz, whether its
+  details answered or not. A named item that no longer exists counts as no item.
+- In `'when-unbridged-or-no-mbid'` a failed MusicBrainz lookup for an item that is known costs the
+  MBID alone: the result is `partial`, with the titles.
 - When the Apple URL forms lead to more than one MusicBrainz artist, the first in the order of
   the URLs wins.
 - A resolve with MusicBrainz and one without have separate cache entries: a Wikidata-only "none"
   does not pin "none" for a caller willing to pay for the MusicBrainz route.
 - In a browser MusicBrainz cannot be given a User-Agent (see [musicbrainz](musicbrainz.md)).
-- `getArticleTitles` never asks MusicBrainz itself, but it uses the item a MusicBrainz-enabled
-  resolve stored earlier for the same artist, so a list shows the same data as the detail page.
+- `getArticleTitles` never asks MusicBrainz itself, but when the Apple id search answers "no
+  item" it uses the item a MusicBrainz-enabled resolve stored earlier for the same artist in the
+  bridge's cache, at any age the cache still holds, so a list shows the same data as the detail
+  page. `refresh` renews its Wikidata reads; that stored item id is used as it is. Apart from it,
+  `getArticleTitles` reads only the wikidata client's entries (search, sitelinks, origin claims),
+  each within its lifetime, and stores nothing of its own.
 - The sitelinks are the one read a result cannot do without: a failed sitelinks read is repeated
   once after 400 ms before the resolve gives up.
 
@@ -298,10 +362,22 @@ And what is done with a match:
 - `matchedBy` is `'name'` and `mbid` is `null`: a guess never feeds an identity match elsewhere.
 - It is cached for 24 hours (`ttl.nameMatchMs`) under a key of its own, so the identifier routes
   get the chance to replace it. The verdict "no acceptable item" is cached for the same time.
-- It never produces a `correctedQid`.
-- While a name match is fresh, a resolve that allows the name match does not ask MusicBrainz
-  again (during an outage that would cost its timeout on every call); once the match expires,
-  MusicBrainz is asked first and an identifier replaces the guess.
+- The key carries the name as the guard compares it (folded: case, diacritics, outer whitespace).
+  A verdict answers for the name it was reached with; a corrected or localised name gets its own.
+- It never produces a `correctedQid`, and it is never `stale`: an expired guess answers nothing,
+  not even a failure. A guard that did not answer (the search or a claims read failed) gives
+  `failed`; a match whose optional reads failed is `partial` and is not stored.
+- While a name match for this name is fresh, a resolve that allows the name match does not ask
+  MusicBrainz again (during an outage that would cost its timeout on every call); once the match
+  expires, MusicBrainz is asked first and an identifier replaces the guess. A `refresh` always
+  asks MusicBrainz.
+
+When `artistName` is a function, it is called at most once per call, and only when the name is
+needed: when the name route opens, and, in a MusicBrainz mode, before MusicBrainz is asked, to
+look for that stored match. The second case is skipped when the Apple id search of this call
+named an item or failed, and on a `refresh`. In `'when-unbridged-or-no-mbid'` no search has run at
+that point, so the function is called on every such call that allows the name match and is not answered by `knownQid`. A function
+that throws, or a name that is empty, closes the name route silently.
 
 ## Same-name search results
 
@@ -340,31 +416,36 @@ is the same rule over a lookup function of your own.
 
 ## Caching
 
-| What                                                         | Lifetime                | Notes                                                       |
-| ------------------------------------------------------------ | ----------------------- | ----------------------------------------------------------- |
-| A complete result (`found`, or `none`)                       | `ttl.linksMs`, 7 d      | Separate entries with and without MusicBrainz.              |
-| A `partial` or `failed` result                               | never                   | The entry's lifetime would serve it as the complete answer. |
-| The MusicBrainz artist of an Apple id, its Wikidata relation | `ttl.linksMs`           | Hits and "none" alike.                                      |
-| A name match, or "no acceptable item"                        | `ttl.nameMatchMs`, 24 h | Its own key; never answers a failure once expired.          |
+| What                                                         | Lifetime                | Notes                                                                                    |
+| ------------------------------------------------------------ | ----------------------- | ---------------------------------------------------------------------------------------- |
+| A complete result (`found`, or `none`)                       | `ttl.linksMs`, 7 d      | Separate entries with and without MusicBrainz, and per item id for `resolveEntityLinks`. |
+| A `partial`, `stale` or `failed` result                      | never                   | The entry's lifetime would serve it as the complete answer.                              |
+| The MusicBrainz artist of an Apple id, its Wikidata relation | `ttl.linksMs`           | Hits and "none" alike.                                                                   |
+| A name match, or "no acceptable item"                        | `ttl.nameMatchMs`, 24 h | Its own key per artist and folded name; never answers a failure.                         |
 
 One lifetime for hits and misses lets a newly bridged artist heal within it; a longer one would
 pin a real miss.
 
-When a resolve fails or comes back partial and a complete `found` copy is still stored, even past
-its lifetime, the bridge answers with that copy. A stored "none" never answers a failure.
+The failure rule in one place: `refresh` goes to the network and a failure surfaces. Without it,
+a stored answer within its lifetime is returned without a request, and after a failure the only
+older copy that ever answers is a complete `found` result of `resolveArtistLinks` or
+`resolveEntityLinks`, flagged [`stale`](#stale). The cache's own stale fallback is switched off
+for every entry of the bridge and of the wikidata client (`neverStale`), because it cannot tell a
+stored item from a stored miss. With `cache: false` nothing is stored, so nothing is ever stale.
 
 The underlying Wikidata reads have their own cache in the wikidata client (7 days). Pass a `Cache`
-of your own to both to persist across launches ([core](core.md#the-cache-contract)).
+of your own to both to persist across launches ([core](core.md#the-cache-contract)). The stale
+answer needs that cache's `peek` to return a copy past its lifetime.
 
 ## Errors
 
-| Call                                      | Rejects with                                                                                            |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `createIdentityBridge`                    | `ConfigError` for a missing `wikidata` client or an invalid option.                                     |
-| `resolveArtistLinks`                      | `TypeError` for misuse only. Provider failures are `status: 'failed'` or `partial: true`, with `error`. |
-| `resolveEntityLinks`                      | `TypeError` for anything that is not an item id. Provider failures as above.                            |
-| `getArticleTitles`, `findEntityByAppleId` | `TypeError` for an id that is not all digits; any error of the wikidata and wikimedia modules.          |
-| `disambiguateSameName`                    | Never for a provider failure.                                                                           |
+| Call                                      | Rejects with                                                                                                           |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `createIdentityBridge`                    | `ConfigError` for a missing `wikidata` client or an invalid option.                                                    |
+| `resolveArtistLinks`                      | `TypeError` for misuse only. Provider failures are `status: 'failed'`, `partial: true` or `stale: true`, with `error`. |
+| `resolveEntityLinks`                      | `TypeError` for anything that is not an item id. Provider failures as above.                                           |
+| `getArticleTitles`, `findEntityByAppleId` | `TypeError` for an id that is not all digits; any error of the wikidata and wikimedia modules.                         |
+| `disambiguateSameName`                    | Never for a provider failure.                                                                                          |
 
 The `error` on a result is whatever the failing read threw: `RateLimitError`, `HttpError`,
 `TimeoutError`, `NetworkError`, `WikimediaApiError`, `WikidataResponseError`. The bridge also logs
@@ -372,15 +453,14 @@ it through `logger.warn` with the host that did not answer.
 
 ## Known limitations
 
-- A stored complete copy that answers a failed resolve is returned as a plain `found` result;
-  nothing marks it as stale.
-- The wikidata client's own cached reads use the default stale fallback: a claims or sitelinks
-  read that fails past its lifetime can be answered from the older stored copy, an empty list
-  included.
-- The in-memory cache drops a kept copy after 7 days (`maxStaleMs`), which equals the default
-  lifetime: with the defaults, the stale fallback above has almost no window. A persistent cache
-  with a longer retention widens it.
-- `be-x-old` in `languages` comes back keyed as `be-tarask`.
+- The bridge puts no age bound of its own on a `stale` answer. The in-memory cache drops a copy
+  30 days after it was stored (`maxStaleMs`); with the default 7-day lifetime that leaves about
+  23 days in which a failure is answered from it. A cache of your own decides for itself.
+- A `stale` result does not say how old the copy is.
+- Write `be-tarask`, not `be-x-old`, in `languages` and in the home-edition table: the wikidata
+  client keys that edition's title as `be-tarask`, and the bridge selects titles by the code as
+  configured, so `be-x-old` yields no title.
+- The name search is not cached and takes no `refresh`; only its verdict is stored.
 - Cold throughput is serial (one Action API request at a time). There is no hidden batching of
   several artists into one request.
 
@@ -400,9 +480,10 @@ Taken from provider documentation and not checked against a live response:
 
 - **User-Agent.** Wikimedia and MusicBrainz both require a client that identifies itself with a
   name, a version and a contact. Both clients refuse to start without one.
-- **Wikimedia limits.** Unauthenticated: Action API one request at a time, 200 requests a minute
-  with a compliant User-Agent. Enforced per client instance by the wikimedia module; several
-  processes behind one IP address share the budget, and the library cannot see that.
+- **Wikimedia limits.** Unauthenticated: Action API one request at a time, below 5 requests a
+  second, 200 requests a minute with a compliant User-Agent. Enforced per client instance by the
+  wikimedia module; several processes behind one IP address share the budget, and the library
+  cannot see that.
   ([User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy),
   [rate limits](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits))
 - **MusicBrainz limit.** One call a second per client application; non-commercial use is free,

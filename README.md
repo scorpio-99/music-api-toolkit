@@ -80,18 +80,18 @@ all, only the User-Agent.
 
 Every module is a subpath export; the root entry re-exports all of them.
 
-| Import                           | What it does                                                                                                      | Needs                       | Docs                                    |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------- | --------------------------------------- |
-| `music-api-toolkit/apple-music`  | Apple Music catalog: search, charts, artists, albums, songs, playlists, music videos, previews; token signing     | Apple Music developer token | [apple-music.md](docs/apple-music.md)   |
-| `music-api-toolkit/identity`     | Apple Music artist id → Wikidata item, MusicBrainz id, Wikipedia titles; same-name clean-up for search results    | User-Agent                  | [identity.md](docs/identity.md)         |
-| `music-api-toolkit/wikipedia`    | Biography extract with attribution data, pageviews per article and summed across language editions, spike measure | User-Agent                  | [wikipedia.md](docs/wikipedia.md)       |
-| `music-api-toolkit/ticketmaster` | Discovery API: events, attractions, venues; attraction resolve by MusicBrainz id; upsell collapse                 | Ticketmaster API key        | [ticketmaster.md](docs/ticketmaster.md) |
-| `music-api-toolkit/wikidata`     | Item lookup by external id, sitelinks, labels, claims, genres                                                     | User-Agent                  | [wikidata.md](docs/wikidata.md)         |
-| `music-api-toolkit/musicbrainz`  | The two lookups the bridge needs: artist ids by URL, URL relations of an artist                                   | User-Agent                  | [musicbrainz.md](docs/musicbrainz.md)   |
-| `music-api-toolkit/wikimedia`    | The one request gate for every Wikimedia host: User-Agent, concurrency lanes, back-off                            | User-Agent                  | [wikimedia.md](docs/wikimedia.md)       |
-| `music-api-toolkit/core`         | Transport, typed errors, limiters, the `Cache` contract and the in-memory default                                 | nothing                     | [core.md](docs/core.md)                 |
+| Import                           | What it does                                                                                                      | Needs                       | Docs                                                                                              |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------- |
+| `music-api-toolkit/apple-music`  | Apple Music catalog: search, charts, artists, albums, songs, playlists, music videos, previews; token signing     | Apple Music developer token | [apple-music.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/apple-music.md)   |
+| `music-api-toolkit/identity`     | Apple Music artist id → Wikidata item, MusicBrainz id, Wikipedia titles; same-name clean-up for search results    | User-Agent                  | [identity.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/identity.md)         |
+| `music-api-toolkit/wikipedia`    | Biography extract with attribution data, pageviews per article and summed across language editions, spike measure | User-Agent                  | [wikipedia.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikipedia.md)       |
+| `music-api-toolkit/ticketmaster` | Discovery API: events, attractions, venues; attraction resolve by MusicBrainz id; upsell collapse                 | Ticketmaster API key        | [ticketmaster.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/ticketmaster.md) |
+| `music-api-toolkit/wikidata`     | Item lookup by external id, sitelinks, labels, claims, genres                                                     | User-Agent                  | [wikidata.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikidata.md)         |
+| `music-api-toolkit/musicbrainz`  | The two lookups the bridge needs: artist ids by URL, URL relations of an artist                                   | User-Agent                  | [musicbrainz.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/musicbrainz.md)   |
+| `music-api-toolkit/wikimedia`    | The one request gate for every Wikimedia host: User-Agent, concurrency lanes, back-off                            | User-Agent                  | [wikimedia.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikimedia.md)       |
+| `music-api-toolkit/core`         | Transport, typed errors, limiters, the `Cache` contract and the in-memory default                                 | nothing                     | [core.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/core.md)                 |
 
-Runnable scripts are in [examples/](examples/README.md).
+Runnable scripts are in [examples/](https://github.com/scorpio-99/music-api-toolkit/blob/main/examples/README.md).
 
 ## Apple Music API without a user token
 
@@ -116,7 +116,7 @@ for (const artist of results.artists.data) {
 
 The developer token is a JWT you sign with the private key of your own Apple Developer Program
 membership. `signDeveloperToken` does that with WebCrypto;
-[docs/apple-music.md](docs/apple-music.md#getting-a-developer-token) explains where the key comes
+[docs/apple-music.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/apple-music.md#getting-a-developer-token) explains where the key comes
 from and where to sign.
 
 ## Apple Music artist id to MusicBrainz id (MBID)
@@ -142,7 +142,7 @@ console.log(result.status, result.links.mbid, result.links.wikidataQid, result.l
 The bridge searches Wikidata for the item whose "Apple Music artist ID" statement (P2850) equals
 the id and reads the MusicBrainz artist id (P434) and the Wikipedia sitelinks from that item. When
 no item carries the Apple id, it can ask MusicBrainz for the artist behind the Apple Music URL. See
-[docs/identity.md](docs/identity.md).
+[docs/identity.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/identity.md).
 
 ## Why id-first
 
@@ -158,8 +158,9 @@ used, the match is opt-in or guarded, and the result says how it was reached (`m
 
 - Node.js 20 or later, React Native / Expo, and browsers. The library uses the platform `fetch`;
   every client also accepts a `fetch` of your own.
-- No Node-only and no DOM-only API is used at run time. The type declarations name one platform
-  type, `AbortSignal`, which the DOM lib and `@types/node` both provide.
+- No Node-only and no DOM-only API is used at run time, and the type declarations need no
+  platform types: they compile with `lib: ["ES2022"]` alone, with the DOM lib and with
+  `@types/node`, without `skipLibCheck`.
 - `signDeveloperToken` needs WebCrypto (`crypto.subtle`): Node 20+, Deno, Bun, edge runtimes and
   browsers in a secure context. React Native has none, and a private key must not ship inside an
   app anyway: sign on a server or at build time.
@@ -172,12 +173,12 @@ used, the match is opt-in or guarded, and the result says how it was reached (`m
 Each client enforces its provider's limits itself, per client instance. Create one client per
 provider and process and share it.
 
-| Provider     | What the library enforces by default                                                                                                                                                                                                      |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wikimedia    | A compliant User-Agent (required, validated). Action API: 1 request at a time across all hosts. REST: 3. Pageviews: 1. At least 250 ms between two requests of a lane, 180 requests a minute. 429/503: `Retry-After`, else 5 s, doubling. |
-| MusicBrainz  | A compliant User-Agent (required, validated). One request at a time, 1 100 ms apart; an interval under 1 000 ms is refused.                                                                                                               |
-| Apple Music  | 6 concurrent requests. Up to 3 attempts on 429 and 5xx with back-off, `Retry-After` honoured. A 401 asks `getToken` for a new token once. Apple documents no rate limit.                                                                  |
-| Ticketmaster | 2 requests a second, 500 ms apart. A per-second 429 pauses and re-sends; a spent day quota refuses every call until the reset without sending. Deep paging stops at item 1 000.                                                           |
+| Provider     | What the library enforces by default                                                                                                                                                                                                                                                                                                                 |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wikimedia    | A compliant User-Agent (required, validated). Action API: 1 request at a time across all hosts. REST: 3. Pageviews: 1. At most 4 requests a second and 180 a minute across all of them, 250 ms apart within a lane. 429/503 (`RateLimitError`): every lane pauses for `Retry-After`, else 5 s, doubling; never longer than 5 minutes for one answer. |
+| MusicBrainz  | A compliant User-Agent (required, validated). One request at a time, 1 100 ms apart; an interval under 1 000 ms is refused. After a declined request every call waits out `Retry-After`; a pause longer than `maxCooldownWaitMs` (10 s) rejects calls unsent.                                                                                        |
+| Apple Music  | 6 concurrent requests. Up to 3 attempts on 429 and 5xx with back-off; a `Retry-After` above the 10 s cap is not retried, the `RateLimitError` surfaces. A 401 asks `getToken` for a new token once. Apple documents no rate limit.                                                                                                                   |
+| Ticketmaster | 2 requests a second, 500 ms apart. A per-second 429 pauses and re-sends; a spent day quota refuses every call until the reset without sending (`TicketmasterQuotaError`). Deep paging stops at item 1 000.                                                                                                                                           |
 
 Caching follows one rule in every module that caches:
 
@@ -185,12 +186,20 @@ Caching follows one rule in every module that caches:
   500 entries, the least recently used goes first);
 - `cache: false`: nothing is stored; concurrent identical calls still share one request;
 - `cache: yourCache`: any object that implements the three-method `Cache` interface, for example
-  an adapter over your app's persistent store. [docs/core.md](docs/core.md#the-cache-contract) has
+  an adapter over your app's persistent store. [docs/core.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/core.md#the-cache-contract) has
   the contract and a complete adapter.
 
-A thrown error is never cached. A definitive miss (`null`) is cached. Default lifetimes are
-conservative: nothing from Apple Music and no Ticketmaster event data is kept longer than 24 hours
-unless you configure it.
+A thrown error is never cached. A definitive miss (`null`) is cached, and a stored miss never
+answers a failure. TTL overrides are one `ttl` object per client whose fields end in `Ms`.
+
+`refresh: true` on a read means the same in every module: go to the network, and if that fails,
+the failure surfaces. Without `refresh`, a failed read rejects in the Apple Music, Wikidata and
+Wikipedia modules. Two modules may answer it from an older copy instead: the identity bridge
+returns the last complete result it stored and flags it `stale`, and the Ticketmaster client
+answers from a copy no older than `staleIfErrorMs` (24 hours by default and at most).
+
+Default lifetimes are conservative: no Apple Music default is longer than 24 hours, and the
+Ticketmaster client refuses a lifetime above 24 hours for event data (`ConfigError`).
 
 ## Terms you accept
 
@@ -222,7 +231,7 @@ yourself; the bullets below are a summary, not legal advice.
   referred to Wikimedia Enterprise.
 - Wikidata and pageview data are CC0. Wikipedia text is CC BY-SA 4.0: whoever shows it links the
   article, names the licence and says that the text was changed
-  ([docs/wikipedia.md](docs/wikipedia.md#your-attribution-duty)).
+  ([docs/wikipedia.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikipedia.md#your-attribution-duty)).
 
 **MusicBrainz** ([API](https://musicbrainz.org/doc/MusicBrainz_API),
 [rate limiting](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting),
@@ -252,8 +261,8 @@ npm install
 npm run check   # lint, type check, tests, build
 ```
 
-Tests never touch the network. See [CONTRIBUTING.md](CONTRIBUTING.md) and
-[SECURITY.md](SECURITY.md).
+Tests never touch the network. See [CONTRIBUTING.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/CONTRIBUTING.md) and
+[SECURITY.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/SECURITY.md).
 
 ## Licence and trademarks
 
