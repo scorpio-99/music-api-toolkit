@@ -340,8 +340,10 @@ Behaviour and the rule behind it:
 ## Spike measure
 
 `getPageviewSpike(articles, options?)` reads a daily window of `recentDays + baselineDays` for the
-articles, with the client's `access`, `agent` and `dayPublishLagDays`, and compares the two
-periods. `measurePageviewSpike(series, options?)` is the same measure as a pure function over
+articles and compares the two periods. `access` and `agent` in its options
+(`WikipediaPageviewSpikeReadOptions`) pick the traffic counted for this call, like on the other
+pageview reads, and are part of each series' cache key; without them the client's defaults apply.
+The publishing lag is the client's `dayPublishLagDays`. `measurePageviewSpike(series, options?)` is the same measure as a pure function over
 daily series of one window that you already hold.
 
 | Option                  | Default | Meaning                                                                                  |
@@ -402,7 +404,7 @@ The defaults are a starting point, not a calibrated threshold.
 
 | Error                                                                       | When                                                                                                                                                                                                      |
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConfigError`                                                               | Creating a client without `wikimedia` or with an invalid option (language, biography option, pageview default, `ttl` field, `now`).                                                                       |
+| `ConfigError`                                                               | Creating a client without `wikimedia` or with an invalid option (language, biography option, pageview default, `ttl` field, `now`). `provider` is `'wikipedia'`.                                          |
 | `TypeError`                                                                 | A call with an invalid language code, title, access or agent, or with `articles` that is not an array; a spike series that is not daily or whose window differs from the first one's. Before any request. |
 | `RangeError`                                                                | A window with a count below 1, a malformed date or granularity, or a start after the end; an invalid publish lag; a spike option out of range.                                                            |
 | `WikipediaResponseError`                                                    | An answer without the expected page entry or item list: a failure, never a miss.                                                                                                                          |
