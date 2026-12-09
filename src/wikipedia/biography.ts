@@ -1,0 +1,217 @@
+import { articleUrl, assertLang, normalizeTitle } from './article';
+import { mergeCleanupRules } from './cleanup-presets';
+import type { WikipediaContext } from './context';
+import { WikipediaResponseError } from './errors';
+import { cleanBiographyExtract } from './extract-cleanup';
+import { extractKey } from './keys';
+import { WIKIPEDIA_TEXT_LICENSE } from './licenses';
+import type {
+	WikipediaArticle,
+	WikipediaBiography,
+	WikipediaBiographyCleanupRules,
+	WikipediaBiographyRequest,
+	WikipediaRequestOptions,
+} from './types';
+
+/**
+ * What the cache holds per article: the RAW extract under the page's canonical title, or
+ * `null` for "no article to read here" (missing, invalid title, disambiguation page).
+ *
+ * Raw, not cleaned: the cleaned text depends on rules that include functions, which cannot be
+ * part of a key, and a stored cleaned text would keep being served after the rules changed.
+ * `null` for the miss, not a marker object: a cache may answer a failed request from an old
+ * stored value, and a remembered miss is no evidence a failure should be answered with.
+ */
+export type ExtractRecord = { title: string; html: string } | null;
+
+interface ExtractPage {
+	title?: unknown;
+	extract?: unknown;
+	missing?: unknown;
+	invalid?: unknown;
+	pageprops?: unknown;
+}
+
+interface ExtractResponse {
+	query?: { pages?: unknown };
+}
+
+function has(object: object, key: string): boolean {
+	return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+function flagged(page: ExtractPage, flag: 'missing' | 'invalid'): boolean {
+	// `formatversion=2` sends `true`; the older format marks the same with an empty string.
+	return has(page, flag) && page[flag] !== false;
+}
+
+async function fetchExtract(
+	context: WikipediaContext,
+	article: WikipediaArticle,
+	options: WikipediaRequestOptions | undefined,
+): Promise<ExtractRecord> {
+	const { maxChars, introOnly } = context.biography;
+	// HTML, never `explaintext` (see the clean-up). One title per request: a whole-article
+	// extract is limited to one page anyway. `ppprop=disambiguation` rides along and makes
+	// the page kind a structural fact instead of a guess from the text. The response shape of
+	// `formatversion=2` and the `disambiguation` page property are per MediaWiki
+	// documentation.
+	const params: Record<string, string> = {
+		action: 'query',
+		prop: 'extracts|pageprops',
+		ppprop: 'disambiguation',
+		exchars: String(maxChars),
+		redirects: '1',
+		titles: article.title,
+		formatversion: '2',
+	};
+	if (introOnly) params.exintro = '1';
+
+	const host = `${article.lang}.wikipedia.org`;
+	const data = await context.wikimedia.action<ExtractResponse | null>(host, params, {
+		priority: options?.priority,
+	});
+
+	// An answer without a page entry says nothing about the article. Read as "no biography"
+	// it would be cached and blank the text for the whole TTL.
+	const pages: unknown = data?.query?.pages;
+	const list: unknown[] = Array.isArray(pages)
+		? pages
+		: typeof pages === 'object' && pages !== null
+			? Object.values(pages)
+			: [];
+	const page = list[0] as ExtractPage | undefined;
+	if (typeof page !== 'object' || page === null) {
+		throw new WikipediaResponseError(`wikipedia: ${host} answered without a page entry`);
+	}
+
+	if (flagged(page, 'invalid')) {
+		context.logger.warn('wikipedia: the edition calls the title invalid', { ...article });
+		return null;
+	}
+	if (flagged(page, 'missing')) {
+		context.logger.debug('wikipedia: no article under this title', { ...article });
+		return null;
+	}
+	// Read after redirects, so a redirect that lands on a disambiguation page is caught too.
+	if (
+		typeof page.pageprops === 'object' &&
+		page.pageprops !== null &&
+		has(page.pageprops, 'disambiguation')
+	) {
+		context.logger.debug('wikipedia: the title is a disambiguation page', { ...article });
+		return null;
+	}
+	return {
+		title: typeof page.title === 'string' && page.title !== '' ? page.title : article.title,
+		html: typeof page.extract === 'string' ? page.extract : '',
+	};
+}
+
+function readExtract(
+	context: WikipediaContext,
+	article: WikipediaArticle,
+	options: WikipediaRequestOptions | undefined,
+): Promise<ExtractRecord> {
+	const { ttl, biography } = context;
+	return context.cache.wrap<ExtractRecord>(
+		extractKey(article.lang, article.title, biography.maxChars, biography.introOnly),
+		ttl.biography,
+		() => fetchExtract(context, article, options),
+		{
+			refresh: options?.refresh === true,
+			ttlFor: (record) => (record === null || record.html === '' ? ttl.biographyMiss : ttl.biography),
+		},
+	);
+}
+
+interface Candidate {
+	article: WikipediaArticle;
+	requestedTitle: string;
+}
+
+/** The articles to try, in order. Everything is validated here, before the first request. */
+function candidatesOf(context: WikipediaContext, request: WikipediaBiographyRequest): Candidate[] {
+	if (typeof request !== 'object' || request === null) {
+		throw new TypeError('A biography request is an article or an object of `titles`.');
+	}
+	if (!('titles' in request)) {
+		return [
+			{
+				article: { lang: assertLang(request.lang), title: normalizeTitle(request.title) },
+				requestedTitle: request.title,
+			},
+		];
+	}
+	const { titles } = request;
+	if (typeof titles !== 'object' || titles === null) {
+		throw new TypeError('`titles` is an object of titles by language code.');
+	}
+	const candidates: Candidate[] = [];
+	const seen = new Set<string>();
+	for (const lang of request.languages ?? context.languages) {
+		assertLang(lang);
+		if (seen.has(lang)) continue;
+		seen.add(lang);
+		// Own entries only: "constructor" is a well-formed language code.
+		const title = has(titles, lang) ? titles[lang] : undefined;
+		if (title === undefined || title === null) continue;
+		candidates.push({ article: { lang, title: normalizeTitle(title) }, requestedTitle: title });
+	}
+	return candidates;
+}
+
+function rulesFor(context: WikipediaContext, lang: string): WikipediaBiographyCleanupRules {
+	const { cleanup } = context.biography;
+	return mergeCleanupRules(
+		has(cleanup, '*') ? cleanup['*'] : undefined,
+		has(cleanup, lang) ? cleanup[lang] : undefined,
+	);
+}
+
+export async function getBiography(
+	context: WikipediaContext,
+	request: WikipediaBiographyRequest,
+	options?: WikipediaRequestOptions,
+): Promise<WikipediaBiography | null> {
+	const { minLength, preferredLength, minLengthAfterSentenceTrim, sentenceTerminators } = context.biography;
+	let best: WikipediaBiography | null = null;
+
+	for (const { article, requestedTitle } of candidatesOf(context, request)) {
+		// A failure here rejects the whole call. Going on to the next language instead would
+		// make the answer depend on which request happened to fail.
+		const record = await readExtract(context, article, options);
+		if (record === null) continue;
+
+		const canonical: WikipediaArticle = { lang: article.lang, title: record.title };
+		const { text, truncated } = cleanBiographyExtract(record.html, {
+			rules: rulesFor(context, article.lang),
+			article: canonical,
+			minLengthAfterSentenceTrim,
+			sentenceTerminators,
+		});
+		// Second line behind the page property: stubs, shell pages and set-index pages on
+		// editions that do not mark them.
+		if (text.length < minLength) continue;
+
+		const biography: WikipediaBiography = {
+			text,
+			lang: article.lang,
+			title: record.title,
+			requestedTitle,
+			attribution: {
+				source: 'Wikipedia',
+				// From the canonical title: a sitelink can lag behind a page move, and the
+				// link must point at the article the text came from.
+				articleUrl: articleUrl(article.lang, record.title),
+				license: WIKIPEDIA_TEXT_LICENSE,
+				modified: true,
+				truncated,
+			},
+		};
+		if (text.length >= preferredLength) return biography;
+		// Strictly longer: on equal length the earlier language keeps its place.
+		if (best === null || text.length > best.text.length) best = biography;
+	}
+	return best;
+}
