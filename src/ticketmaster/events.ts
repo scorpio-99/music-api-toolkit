@@ -178,6 +178,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		// An empty list past its TTL is no answer to a failed request: "no events" would be a
 		// guess. The same holds for every empty answer below.
 		return store.cached(key, config.ttl.eventsMs, fetcher, {
+			kind: 'events:list',
 			refresh: options?.refresh,
 			isMiss: (list) => list.events.length === 0,
 		});
@@ -223,6 +224,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 			built.params.keyword !== undefined
 				? await store.memoized(key, config.ttl.searchMs, fetcher, options?.refresh)
 				: await store.cached(key, config.ttl.eventsMs, fetcher, {
+						kind: 'events:page',
 						refresh: options?.refresh,
 						isMiss: (page) => page.items.length === 0,
 					});
@@ -372,7 +374,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 					indexEvent(fetched, Date.now());
 					return fetched;
 				},
-				{ refresh },
+				{ kind: 'event', refresh },
 			);
 			event = result.value;
 			if (event === null && result.fromNetwork) eventIndex.delete(id);
@@ -380,11 +382,9 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 			// The stored copy had its turn inside the store; the list-fed index is what is left,
 			// under the store's own rules for answering a failure (age bound, no auth failure,
 			// no refresh).
-			if (
-				!refresh &&
-				indexed !== undefined &&
-				store.mayAnswerFailure(error, Date.now() - indexed.fetchedAt)
-			) {
+			const ageMs = indexed === undefined ? 0 : Date.now() - indexed.fetchedAt;
+			if (!refresh && indexed !== undefined && store.mayAnswerFailure(error, ageMs)) {
+				store.reportStale({ kind: 'event', error, ageMs });
 				return withPackages(indexed.event);
 			}
 			throw error;
@@ -432,6 +432,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 				return counts;
 			},
 			{
+				kind: 'venue-counts',
 				refresh: options?.refresh,
 				isMiss: (counts) => Object.values(counts).every((count) => count === 0),
 			},

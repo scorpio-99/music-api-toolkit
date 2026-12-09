@@ -2,6 +2,8 @@
 // identity-first artist matching and a neutral event model. Depends on `core` only.
 export { createTicketmasterClient, type TicketmasterClient } from './client';
 export {
+	TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS,
+	TICKETMASTER_MAX_COORDINATE_DECIMALS,
 	TICKETMASTER_MUSIC_SEGMENT_ID,
 	type TicketmasterClientConfig,
 	type TicketmasterRateLimitConfig,
@@ -49,6 +51,8 @@ export type {
 	TicketmasterQuotaSnapshot,
 	TicketmasterRateLimitEvent,
 	TicketmasterRequestPriority,
+	TicketmasterStaleEvent,
+	TicketmasterStaleKind,
 	TicketmasterVenue,
 	TicketmasterVenueEventsOptions,
 	TicketmasterVenueSearchOptions,

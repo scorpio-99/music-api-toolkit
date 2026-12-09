@@ -210,6 +210,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 					}));
 			},
 			{
+				kind: 'attraction-candidates',
 				refresh: options?.refresh,
 				// An artist gains an attraction when a tour is announced: a miss is kept shorter.
 				ttlFor: (candidates) =>
@@ -278,6 +279,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 				};
 			},
 			{
+				kind: 'artist-keyword-events',
 				refresh: options?.refresh,
 				// An artist who is not touring rarely changes within hours.
 				ttlFor: (found) =>

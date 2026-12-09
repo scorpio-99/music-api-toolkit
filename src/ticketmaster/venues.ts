@@ -102,7 +102,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 			config.ttl.venuesMs,
 			() => fetchVenues(params, size, number, options),
 			// An empty page past its TTL does not answer a failed request with "no venues".
-			{ refresh: options?.refresh, isMiss: (page) => page.items.length === 0 },
+			{ kind: 'venues:near', refresh: options?.refresh, isMiss: (page) => page.items.length === 0 },
 		);
 		return value;
 	}
@@ -124,7 +124,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 				if (data === null || typeof data !== 'object') return null;
 				return toTicketmasterVenue(data, { images: config.images });
 			},
-			{ refresh: options?.refresh },
+			{ kind: 'venue', refresh: options?.refresh },
 		);
 		return value;
 	}

@@ -159,4 +159,12 @@ describe('the Ticketmaster limiter', () => {
 		expect(error.message).not.toContain('secret');
 		expect(error.status).toBe(429);
 	});
+
+	it('rejects an unknown priority with TypeError instead of serving it as normal', async () => {
+		const limiter = limiterWith();
+		for (const priority of ['urgent', 'HIGH', 'toString', '']) {
+			await expect(limiter.acquire(priority as never)).rejects.toBeInstanceOf(TypeError);
+		}
+		await expect(limiter.acquire('low')).resolves.toBeUndefined();
+	});
 });
