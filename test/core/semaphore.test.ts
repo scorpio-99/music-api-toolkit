@@ -224,4 +224,52 @@ describe('semaphore', () => {
 		await expect(two.run(async () => 'free')).resolves.toBe('free');
 		blocked.gate.resolve('');
 	});
+	it('a system clock set back does not extend a pause', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(10_000_000);
+		const semaphore = createSemaphore(1);
+		semaphore.pause(1000);
+		let started = false;
+		const task = semaphore.run(async () => {
+			started = true;
+		});
+		await vi.advanceTimersByTimeAsync(500);
+		vi.setSystemTime(Date.now() - 3_600_000);
+		await vi.advanceTimersByTimeAsync(499);
+		expect(started).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(started).toBe(true);
+		await task;
+
+		// Set back BEFORE the task takes its slot: the wait is what is left of the pause.
+		semaphore.pause(1000);
+		vi.setSystemTime(Date.now() - 3_600_000);
+		let second = false;
+		const next = semaphore.run(async () => {
+			second = true;
+		});
+		await vi.advanceTimersByTimeAsync(999);
+		expect(second).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(second).toBe(true);
+		await next;
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('a pause longer than the longest platform timer is waited out in full', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const semaphore = createSemaphore(1);
+		const thirtyDays = 30 * 24 * 3_600_000;
+		semaphore.pause(thirtyDays);
+		let started = false;
+		const task = semaphore.run(async () => {
+			started = true;
+		});
+		await vi.advanceTimersByTimeAsync(thirtyDays - 1);
+		expect(started).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(started).toBe(true);
+		await task;
+	});
 });

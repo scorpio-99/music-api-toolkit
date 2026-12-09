@@ -4,10 +4,18 @@ import { TimeoutError } from './errors';
  *  connection then holds its caller, and the limiter slot it occupies, for a minute or more. */
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
-/** Resolves after `ms`. */
+/** The longest delay a platform timer takes: a larger one overflows the 32-bit field and
+ *  fires at once. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Resolves after `ms`, however long: a delay above `MAX_TIMER_MS` is waited out in parts. */
 export function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => {
-		setTimeout(resolve, ms);
+		function arm(left: number): void {
+			if (left > MAX_TIMER_MS) setTimeout(() => arm(left - MAX_TIMER_MS), MAX_TIMER_MS);
+			else setTimeout(resolve, left);
+		}
+		arm(ms);
 	});
 }
 
@@ -17,7 +25,10 @@ export function sleep(ms: number): Promise<void> {
  * timer is cleared as soon as `run` settles, so a fast answer leaves nothing pending.
  *
  * `run` should cover the request and its body read: a fetch resolves on the response headers,
- * and a slow-drip body is the stall that otherwise never ends.
+ * and a slow-drip body is the stall that otherwise never ends. It also fits around any other
+ * call that may never settle (a token supplier): a `run` that throws synchronously rejects.
+ *
+ * A budget above `MAX_TIMER_MS` is cut to it, which is no deadline in practice.
  */
 export function withTimeout<T>(
 	timeoutMs: number,
@@ -28,18 +39,21 @@ export function withTimeout<T>(
 	// and is not driven by fake timers.
 	const controller = new AbortController();
 	return new Promise<T>((resolve, reject) => {
-		const timer = setTimeout(() => {
-			// Rejected before the abort: the work's own abort rejection must not be the one
-			// the caller sees.
-			const label = options?.provider === undefined ? '' : `${options.provider}: `;
-			reject(
-				new TimeoutError(`${label}no complete answer within ${timeoutMs} ms`, {
-					timeoutMs,
-					provider: options?.provider,
-				}),
-			);
-			controller.abort();
-		}, timeoutMs);
+		const timer = setTimeout(
+			() => {
+				// Rejected before the abort: the work's own abort rejection must not be the one
+				// the caller sees.
+				const label = options?.provider === undefined ? '' : `${options.provider}: `;
+				reject(
+					new TimeoutError(`${label}no complete answer within ${timeoutMs} ms`, {
+						timeoutMs,
+						provider: options?.provider,
+					}),
+				);
+				controller.abort();
+			},
+			Math.min(timeoutMs, MAX_TIMER_MS),
+		);
 
 		let work: Promise<T>;
 		try {

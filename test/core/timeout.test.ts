@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_TIMEOUT_MS, TimeoutError, sleep, withTimeout } from '../../src/core/index';
+import { DEFAULT_TIMEOUT_MS, MAX_TIMER_MS, TimeoutError, sleep, withTimeout } from '../../src/core/index';
 import { deferred } from './helpers';
 
 describe('timeout', () => {
@@ -105,5 +105,37 @@ describe('timeout', () => {
 
 	it('the default budget is fifteen seconds', () => {
 		expect(DEFAULT_TIMEOUT_MS).toBe(15_000);
+	});
+	it('sleep waits out a delay longer than the longest platform timer', async () => {
+		const done = vi.fn();
+		void sleep(MAX_TIMER_MS + 5000).then(done);
+		await vi.advanceTimersByTimeAsync(MAX_TIMER_MS + 4999);
+		expect(done).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(done).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('a budget above the longest platform timer does not fire at once', async () => {
+		const gate = deferred<string>();
+		const result = withTimeout(Number.POSITIVE_INFINITY, () => gate.promise);
+		await vi.advanceTimersByTimeAsync(60_000);
+		gate.resolve('late');
+		await expect(result).resolves.toBe('late');
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('bounds a supplier that never settles, and one that throws synchronously rejects', async () => {
+		const hung = withTimeout(1000, () => new Promise<string>(() => {}), { provider: 'demo' });
+		const outcome = hung.catch((e: unknown) => e);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(await outcome).toBeInstanceOf(TimeoutError);
+		const failure = new Error('no token');
+		await expect(
+			withTimeout(1000, () => {
+				throw failure;
+			}),
+		).rejects.toBe(failure);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

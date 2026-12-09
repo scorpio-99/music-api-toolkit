@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, RateLimitError, createRateLimiter, type RateLimiter } from '../../src/core/index';
+import {
+	ConfigError,
+	MAX_TIMER_MS,
+	RateLimitError,
+	createRateLimiter,
+	type RateLimiter,
+} from '../../src/core/index';
 
 /** Queues `count` acquires in one tick and records when each is granted. */
 function acquireAll(limiter: RateLimiter, count: number, priority?: number): number[] {
@@ -195,5 +201,109 @@ describe('rate limiter', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(granted).toEqual([1_000_000]);
 		expect(two.blockedUntil()).toBe(0);
+	});
+	it('a system clock set back does not stall spacing', async () => {
+		const limiter = createRateLimiter({ minSpacingMs: 100 });
+		await limiter.acquire();
+		vi.setSystemTime(Date.now() - 3_600_000);
+		let granted = false;
+		void limiter.acquire().then(() => (granted = true));
+		await vi.advanceTimersByTimeAsync(99);
+		expect(granted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(granted).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('a system clock set back does not stall the window', async () => {
+		const limiter = createRateLimiter({ maxPerWindow: 2, windowMs: 1000 });
+		await limiter.acquire();
+		await limiter.acquire();
+		vi.setSystemTime(Date.now() - 3_600_000);
+		let granted = false;
+		void limiter.acquire().then(() => (granted = true));
+		await vi.advanceTimersByTimeAsync(999);
+		expect(granted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(granted).toBe(true);
+	});
+
+	it('a system clock set back does not extend a pause or a block', async () => {
+		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		limiter.pause(1000);
+		limiter.block(
+			Date.now() + 5000,
+			new RateLimitError('quota', { status: 429, url: 'https://x.example' }),
+		);
+		vi.setSystemTime(Date.now() - 3_600_000);
+		await expect(limiter.acquire()).rejects.toBeInstanceOf(RateLimitError);
+		// The block reports its end on the clock as it now reads.
+		expect(limiter.blockedUntil()).toBe(Date.now() + 5000);
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(limiter.blockedUntil()).toBe(0);
+		await expect(limiter.acquire()).resolves.toBeUndefined();
+
+		limiter.pause(1000);
+		vi.setSystemTime(Date.now() - 3_600_000);
+		let granted = false;
+		void limiter.acquire().then(() => (granted = true));
+		await vi.advanceTimersByTimeAsync(999);
+		expect(granted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(granted).toBe(true);
+	});
+
+	it('a system clock set forward ends a block: time spent asleep counts', async () => {
+		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		limiter.block(Date.now() + 3_600_000, new Error('quota'));
+		vi.setSystemTime(Date.now() + 3_600_000);
+		expect(limiter.blockedUntil()).toBe(0);
+		await expect(limiter.acquire()).resolves.toBeUndefined();
+	});
+
+	it('without performance.now a clock set back costs at most the wait already asked for', async () => {
+		// Put back before the fake timers are uninstalled, which restore the real object.
+		vi.stubGlobal('performance', undefined);
+		try {
+			const limiter = createRateLimiter({ minSpacingMs: 100 });
+			await limiter.acquire();
+			vi.setSystemTime(Date.now() - 3_600_000);
+			let granted = false;
+			void limiter.acquire().then(() => (granted = true));
+			await vi.advanceTimersByTimeAsync(200);
+			expect(granted).toBe(true);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('a later, shorter block does not cut a longer one short', async () => {
+		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		const day = new Error('day quota');
+		const fallback = new Error('fallback');
+		limiter.block(Date.now() + 3_600_000, day);
+		limiter.block(Date.now() + 60_000, fallback);
+		expect(limiter.blockedUntil()).toBe(Date.now() + 3_600_000);
+		await expect(limiter.acquire()).rejects.toBe(day);
+		// A longer one does replace it, error included.
+		limiter.block(Date.now() + 7_200_000, fallback);
+		expect(limiter.blockedUntil()).toBe(Date.now() + 7_200_000);
+		await expect(limiter.acquire()).rejects.toBe(fallback);
+	});
+
+	it('a pause longer than the longest platform timer sleeps on one timer instead of spinning', async () => {
+		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		const thirtyDays = 30 * 24 * 3_600_000;
+		limiter.pause(thirtyDays);
+		const armed = vi.spyOn(globalThis, 'setTimeout');
+		let granted = false;
+		void limiter.acquire().then(() => (granted = true));
+		await vi.advanceTimersByTimeAsync(300);
+		expect(armed).toHaveBeenCalledTimes(1);
+		expect(armed.mock.calls[0]?.[1]).toBe(MAX_TIMER_MS);
+		await vi.advanceTimersByTimeAsync(thirtyDays - 301);
+		expect(granted).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(granted).toBe(true);
 	});
 });

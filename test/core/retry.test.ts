@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	ConfigError,
 	HttpError,
+	DEFAULT_BACKOFF_MAX_MS,
 	NetworkError,
+	RateLimitError,
 	TimeoutError,
 	backoffDelay,
 	createSemaphore,
 	httpRetryDelay,
 	parseRetryAfter,
 	retry,
+	retryAfterExceeds,
 } from '../../src/core/index';
 
 function httpError(status: number, retryAfterMs?: number): HttpError {
@@ -155,8 +158,61 @@ describe('retry', () => {
 	it("httpRetryDelay honours the error's retryAfterMs", () => {
 		vi.spyOn(Math, 'random').mockReturnValue(0);
 		expect(httpRetryDelay()(httpError(429, 3000), 0)).toBe(3000);
-		expect(httpRetryDelay()(httpError(429, 90_000), 0)).toBe(10_000);
-		expect(httpRetryDelay({ maxMs: 2000, jitterMs: 0 })(httpError(503, 3000), 0)).toBe(2000);
+		expect(httpRetryDelay()(httpError(429, 10_000), 0)).toBe(10_000);
+		expect(httpRetryDelay({ maxMs: 2000, jitterMs: 0 })(httpError(503, 2000), 0)).toBe(2000);
+	});
+
+	it('httpRetryDelay gives up when the server asked for longer than the cap', () => {
+		vi.spyOn(Math, 'random').mockReturnValue(0);
+		expect(httpRetryDelay()(httpError(429, 10_001), 0)).toBeNull();
+		expect(httpRetryDelay()(httpError(429, 3_600_000), 0)).toBeNull();
+		expect(httpRetryDelay({ maxMs: 2000, jitterMs: 0 })(httpError(503, 3000), 0)).toBeNull();
+		expect(httpRetryDelay({ maxMs: 3_600_000 })(httpError(429, 3_600_000), 0)).toBe(3_600_000);
+		// Without a figure from the server the capped back-off still applies.
+		expect(httpRetryDelay()(httpError(503), 20)).toBe(10_000);
+	});
+
+	it('a Retry-After beyond the cap is not followed by an early request: the error surfaces', async () => {
+		const refused = new RateLimitError('HTTP 429', {
+			status: 429,
+			url: 'https://api.example.org/x',
+			retryAfterMs: 3_600_000,
+		});
+		const run = vi.fn(async (): Promise<string> => Promise.reject(refused));
+		const outcome = retry(run, { attempts: 3, delay: httpRetryDelay() }).catch((e: unknown) => e);
+		await vi.advanceTimersByTimeAsync(60_000);
+		const error = await outcome;
+		expect(error).toBe(refused);
+		expect(error).toBeInstanceOf(RateLimitError);
+		expect((error as RateLimitError).retryAfterMs).toBe(3_600_000);
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('retryAfterExceeds compares with the cap, the default one included', () => {
+		expect(retryAfterExceeds(undefined)).toBe(false);
+		expect(retryAfterExceeds(DEFAULT_BACKOFF_MAX_MS)).toBe(false);
+		expect(retryAfterExceeds(DEFAULT_BACKOFF_MAX_MS + 1)).toBe(true);
+		expect(retryAfterExceeds(5000, 4999)).toBe(true);
+		expect(retryAfterExceeds(1e23, 3_600_000)).toBe(true);
+	});
+
+	it('backoffDelay takes its jitter from the injected random', () => {
+		const spy = vi.spyOn(Math, 'random');
+		expect(backoffDelay(0, { random: () => 0.5 })).toBe(750);
+		expect(backoffDelay(1, { random: () => 0, jitterMs: 100 })).toBe(1000);
+		expect(backoffDelay(0, { retryAfterMs: 1200, random: () => 0.25, jitterMs: 400 })).toBe(1300);
+		expect(httpRetryDelay({ random: () => 0.5 })(httpError(500), 0)).toBe(750);
+		expect(spy).not.toHaveBeenCalled();
+	});
+
+	it('parseRetryAfter reads the first value of a header sent twice', () => {
+		expect(parseRetryAfter('120, 120')).toBe(120_000);
+		expect(parseRetryAfter('3,60')).toBe(3000);
+		expect(parseRetryAfter('-1, 60')).toBeUndefined();
+		const now = Date.parse('2030-01-01T00:00:00Z');
+		const date = 'Tue, 01 Jan 2030 00:00:30 GMT';
+		expect(parseRetryAfter(`${date}, ${date}`, now)).toBe(30_000);
 	});
 
 	it('a semaphore slot is free during the pause', async () => {
