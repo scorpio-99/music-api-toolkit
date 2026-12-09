@@ -1,0 +1,103 @@
+import { WikimediaApiError } from '../wikimedia/index';
+import { WIKIDATA_HOST, type WikidataContext } from './context';
+import { WikidataResponseError } from './errors';
+import { assertProperty, assertQid, isQid } from './ids';
+import { claimsKey } from './keys';
+import type { WikidataClaim, WikidataReadOptions } from './types';
+
+/** Per Wikibase documentation: what `wbgetclaims` answers for an item that does not exist. */
+const NO_SUCH_ENTITY = 'no-such-entity';
+
+interface RawStatement {
+	rank?: unknown;
+	mainsnak?: { datavalue?: { value?: unknown } | null } | null;
+}
+
+/** The usable statements of a raw list: deprecated ones and ones without a value dropped,
+ *  preferred rank first, the order inside a rank kept. */
+export function rankedClaims(statements: unknown): WikidataClaim[] {
+	if (!Array.isArray(statements)) return [];
+	const preferred: WikidataClaim[] = [];
+	const normal: WikidataClaim[] = [];
+	for (const statement of statements as (RawStatement | null)[]) {
+		if (typeof statement !== 'object' || statement === null) continue;
+		if (statement.rank === 'deprecated') continue;
+		const value = statement.mainsnak?.datavalue?.value;
+		if (value === undefined || value === null) continue;
+		if (statement.rank === 'preferred') preferred.push({ rank: 'preferred', value });
+		else normal.push({ rank: 'normal', value });
+	}
+	return [...preferred, ...normal];
+}
+
+/**
+ * The value of the best-ranked statement that `read` accepts. `preferred` is Wikidata's own
+ * "current / main value" mark, so it wins over `normal` wherever it stands in the list — a
+ * group's item can carry a member's id as a second, normal statement. Within a rank the
+ * first usable value wins; a value `read` rejects is skipped, a preferred one included.
+ * `null` when none is usable.
+ */
+export function bestClaim<T>(claims: readonly WikidataClaim[], read: (value: unknown) => T | null): T | null {
+	let fallback: T | null = null;
+	for (const claim of claims) {
+		// `getClaims` never returns one, but a caller may hand over its own list.
+		if ((claim.rank as string) === 'deprecated') continue;
+		const value = read(claim.value);
+		if (value === null || value === undefined) continue;
+		if (claim.rank === 'preferred') return value;
+		fallback ??= value;
+	}
+	return fallback;
+}
+
+/** `{ id: 'Q42' }` → `'Q42'`; `null` for anything else. */
+export function itemIdOf(value: unknown): string | null {
+	const id = (value as { id?: unknown } | null | undefined)?.id;
+	return isQid(id) ? id : null;
+}
+
+/** `{ time: '+1998-04-04T00:00:00Z' }` → `1998`: the digits between the sign and the first
+ *  `-`, negative for a year before the common era. `null` for anything else. */
+export function yearOf(value: unknown): number | null {
+	const time = (value as { time?: unknown } | null | undefined)?.time;
+	if (typeof time !== 'string') return null;
+	const match = /^([+-]?)(\d{4,})-/.exec(time);
+	if (match === null) return null;
+	const year = Number(match[2]);
+	return match[1] === '-' ? -year : year;
+}
+
+/** A non-empty string value (external ids), else `null`. */
+export function stringOf(value: unknown): string | null {
+	return typeof value === 'string' && value !== '' ? value : null;
+}
+
+export async function getClaims(
+	context: WikidataContext,
+	qid: string,
+	property: string,
+	options?: WikidataReadOptions,
+): Promise<WikidataClaim[]> {
+	assertQid(qid);
+	assertProperty(property);
+	return context.cache.wrap(claimsKey(qid, property), context.ttlMs, async () => {
+		let data: unknown;
+		try {
+			// `props=` (empty) leaves the references out: only the main values are read.
+			data = await context.wikimedia.action<unknown>(
+				WIKIDATA_HOST,
+				{ action: 'wbgetclaims', entity: qid, property, props: '' },
+				{ priority: options?.priority },
+			);
+		} catch (error) {
+			// The one error body that IS a statement about the item: it does not exist.
+			if (error instanceof WikimediaApiError && error.code === NO_SUCH_ENTITY) return [];
+			throw error;
+		}
+		const claims = (data as { claims?: unknown } | null)?.claims;
+		if (typeof claims !== 'object' || claims === null) {
+			throw new WikidataResponseError(`wikidata: the claims answer for ${qid} carries no claims`);
+		}
+		return rankedClaims((claims as Record<string, unknown>)[property]);
+	});
+}
