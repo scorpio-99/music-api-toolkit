@@ -52,8 +52,8 @@ in the developer account under "Certificates, Identifiers & Profiles":
 2. create a key with the Media Services (MusicKit) capability and assign the Media ID (Keys);
 3. download the key file `AuthKey_<KeyID>.p8`.
 
-You then hold three values: the **Team ID**, the **Key ID** (10 characters each per Apple's
-documentation) and the **`.p8` file**.
+You then hold three values: the **Team ID**, the **Key ID** (10 characters each; the signer rejects
+any other length) and the **`.p8` file**.
 
 ### Signing
 
@@ -62,8 +62,8 @@ import { readFile } from 'node:fs/promises';
 import { decodeAppleMusicDeveloperToken, signAppleMusicDeveloperToken } from 'music-api-toolkit/apple-music';
 
 const token = await signAppleMusicDeveloperToken({
-  teamId: 'YOUR_TEAM_ID',
-  keyId: 'YOUR_KEY_ID',
+  teamId: 'TEAM123456', // yours: 10 characters
+  keyId: 'KEY1234567', // yours: 10 characters
   privateKeyPem: await readFile('/path/outside/the/repo/AuthKey_YOURKEYID.p8', 'utf8'),
   expiresInSeconds: 60 * 60 * 24 * 30, // 30 days
 });
@@ -76,8 +76,8 @@ console.log(decodeAppleMusicDeveloperToken(token)?.expiresAt);
 
 | Option             | Default                    | Meaning                                                                                               |
 | ------------------ | -------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `teamId`           | required                   | The Team ID; becomes `iss`. A non-empty string without whitespace.                                    |
-| `keyId`            | required                   | The Key ID; becomes the header's `kid`. A non-empty string without whitespace.                        |
+| `teamId`           | required                   | The Team ID; becomes `iss`. 10 characters, no whitespace.                                             |
+| `keyId`            | required                   | The Key ID; becomes the header's `kid`. 10 characters, no whitespace.                                 |
 | `privateKeyPem`    | required                   | The contents of the `.p8` file (PKCS#8 PEM).                                                          |
 | `expiresInSeconds` | required                   | Lifetime from `issuedAt`: an integer from 1 to `APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS` (15 777 000). |
 | `origin`           | none                       | Restricts the token to web origins: the `origin` claim, always emitted as an array.                   |
@@ -85,8 +85,9 @@ console.log(decodeAppleMusicDeveloperToken(token)?.expiresAt);
 | `subtle`           | `globalThis.crypto.subtle` | A WebCrypto implementation (`AppleMusicSubtleCrypto`: `importKey` and `sign`).                        |
 
 It rejects with `RangeError` for a lifetime or `issuedAt` out of range, with `TypeError` for a
-malformed `teamId`, `keyId`, `origin` or key, and with `ConfigError` (from
-`music-api-toolkit/core`) where WebCrypto is missing. `examples/sign-apple-music-token.mjs` is the
+malformed `teamId`, `keyId` (empty, with whitespace, or not 10 characters long), `origin` or key,
+and with `ConfigError` (from `music-api-toolkit/core`) where WebCrypto is missing. Every message
+starts with `apple-music: `; none quotes the key or an id. `examples/sign-apple-music-token.mjs` is the
 same thing as a command.
 
 ### Lifetime
@@ -208,9 +209,10 @@ and `Logger` are types of `music-api-toolkit/core` (see [core](core.md)).
 An invalid configuration throws `ConfigError` (from `music-api-toolkit/core`) synchronously: no
 configuration object, both or neither of `token` and `getToken`, an empty `token`, a `getToken` or
 `onUnauthorized` that is not a function, a malformed storefront or language tag, a `concurrency`
-below 1, a `timeoutMs` or `tokenTimeoutMs` of 0, a negative `tokenRefreshMarginMs`, a negative or
-unknown `ttl` field (a misspelt name would otherwise leave its default in force silently), a
-`retry` value out of range, an empty `baseUrl`. An invalid argument of a method call is a
+below 1, a `timeoutMs` or `tokenTimeoutMs` of 0, a negative `tokenRefreshMarginMs`, a negative
+`ttl` field, a `retry` value out of range, an empty `baseUrl`, and an unknown option at the top
+level or inside `ttl` or `retry` (a misspelt name would otherwise leave its default in force
+silently). An invalid argument of a method call is a
 `TypeError` or `RangeError` instead. Two clients share nothing; create one per token.
 
 Options every method accepts (`AppleMusicReadOptions`; the two storefront routes take them without
@@ -690,8 +692,8 @@ well, and `storefront` is empty for the storefront-less routes.
 - `getAlbumTracks` and `getPlaylistTracks` read 10 pages at most by default; a longer list comes
   back with `truncated: true`. Raise `maxPages` (up to `APPLE_MUSIC_MAX_PAGES`, 100), or go on
   from `next` with `request()`.
-- `signAppleMusicDeveloperToken` checks `teamId` and `keyId` only for being non-empty and free of
-  whitespace, not for their length.
+- `signAppleMusicDeveloperToken` checks `teamId` and `keyId` for their length (10 characters) and
+  for whitespace, not for their alphabet and not against your account.
 - The limit of 25 on `/search` is not enforced client-side.
 
 ## Unverified against the live API

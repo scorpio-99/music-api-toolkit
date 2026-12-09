@@ -258,7 +258,7 @@ a particular use is permitted.
   Enterprise.
 - Wikidata and pageview data are CC0. Wikipedia text is CC BY-SA 4.0: a re-user shows a link to
   the article and a licence notice and indicates modification, and a shortened extract is a
-  modification ([docs/wikipedia.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikipedia.md#your-attribution-duty)).
+  modification ([docs/wikipedia.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikipedia.md#attribution)).
 
 **MusicBrainz** ([API](https://musicbrainz.org/doc/MusicBrainz_API),
 [rate limiting](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting),

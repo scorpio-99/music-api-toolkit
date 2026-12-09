@@ -152,7 +152,8 @@ rejects for a provider failure. Every message the bridge throws starts with `ide
 | `ttl.nameMatchMs`   | 24 hours                                | Name-match verdicts (a match, or "no acceptable item"), each stored for the name it was reached with. Short, because a match is a guess.                                                                                                                                                                |
 | `ttl.maxStaleMs`    | 30 days                                 | How old a stored complete result may be to answer a failed lookup as [`stale`](#stale), measured from when it was stored. 30 days is also the oldest copy the default in-memory cache keeps; the bound matters for a persistent cache that keeps entries for good. `0`: never.                          |
 
-An invalid option throws `ConfigError` (`provider: 'identity'`) when the bridge is created: a missing `wikidata` client, a
+An invalid option throws `ConfigError` (`provider: 'identity'`) when the bridge is created: an
+unknown option (at the top level or inside `ttl`), a missing `wikidata` client, a
 `languages` or `appleStorefronts` list that is empty or holds anything but edition codes or
 two-letter storefront codes, a `homeWikiByCountry` entry that is not item id → edition code, a
 `ttl.linksMs` or `ttl.nameMatchMs` that is not a positive number, a `ttl.maxStaleMs` that is

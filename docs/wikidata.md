@@ -54,8 +54,8 @@ if (match !== null) {
 | `logger`      | silent              | A `Logger` (`{ debug, warn }`). A logger that throws or rejects never fails a read.                                               |
 | `ttl.readsMs` | 7 days              | Lifetime of every cached read here, hits and definitive misses alike. A positive number. `ttl` is a `Partial<WikidataTtlConfig>`. |
 
-A missing `wikimedia` client or a `ttl.readsMs` that is not a positive number throws `ConfigError`
-(`provider: 'wikidata'`).
+A missing `wikimedia` client, a `ttl.readsMs` that is not a positive number, or an unknown option
+(at the top level or inside `ttl`) throws `ConfigError` (`provider: 'wikidata'`).
 
 Every method takes the `WikidataReadOptions`; where a method needs more (`languages`, `language`,
 `limit`), those fields sit in the same options object:
@@ -146,7 +146,7 @@ they differ. This module holds the one table; `wikipedia` and `identity` read it
 
 | Error                                                                       | When                                                                                                                                                                                                                                                               |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ConfigError`                                                               | From the factory: no `wikimedia` client, an invalid `ttl.readsMs`.                                                                                                                                                                                                 |
+| `ConfigError`                                                               | From the factory: no `wikimedia` client, an invalid `ttl.readsMs`, an unknown option.                                                                                                                                                                              |
 | `TypeError`                                                                 | An argument that is not an item id, property id, language code, safe external-id value or (for `searchEntities`) a string; `qids` that is not an array; `languages` that is not a non-empty array (or, for `getSitelinks`, `'all'`).                               |
 | `RangeError`                                                                | A `limit` that is not a positive integer (`getGenres`), or not an integer from 1 to 50 (`searchEntities`).                                                                                                                                                         |
 | `WikidataResponseError`                                                     | An answer that is no statement about what was asked: a search cut short, a missing result list, an entity read that does not mention the asked item, a claims answer without claims. Extends `MusicApiError`, `provider` is `'wikidata'`. Exported by this module. |

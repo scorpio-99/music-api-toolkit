@@ -248,6 +248,9 @@ An invalid configuration throws `ConfigError` (from `music-api-toolkit/core`) wh
 runs:
 
 - no `apiKey`;
+- an option the client does not read, at the top level or inside `rateLimit`, `retry`, `ttl`,
+  `genreRules` or a `collapseUpsells` object (a misspelt name would otherwise leave its default in
+  force silently);
 - a `fetch` that is not a function, or no `fetch` option on a runtime without a global `fetch`;
 - a `now` that is not a function;
 - a `timeoutMs` that is not a positive number;
@@ -256,7 +259,7 @@ runs:
 - a `retry.attempts` or `retry.throttleAttempts` that is not a whole number of at least 1; a
   negative or non-finite `retry` delay;
 - a negative or non-finite `ttl` field; `ttl.eventsMs`, `ttl.eventMs`, `ttl.searchMs`,
-  `ttl.emptyArtistEventsMs` or `ttl.maxStaleMs` above 24 hours;
+  `ttl.emptyArtistEventsMs`, `ttl.venuesMs` or `ttl.maxStaleMs` above 24 hours;
 - a `coordinateDecimals` that is not a whole number from 0 to 6;
 - a `genreRules` that is not an object, or a list in it that is not an array of strings.
 
@@ -296,13 +299,13 @@ what `refresh` covers: `getEventsForArtist` re-reads the events, not the attract
 | `getEventsByAttraction(ids, options?)`   | `TicketmasterEventList`                    | Events of one or many attractions (upcoming by default); ids are folded into requests of 50. Sorted by start.                |
 | `getEventsNear(center, options?)`        | `TicketmasterEventList`                    | Default: one request of 100 (`maxItems: 100`), `sort: 'relevance,desc'`, `upcomingOnly: false`.                              |
 | `getEventsByVenue(venueId, options?)`    | `TicketmasterEventList`                    | Default `sort: 'date,asc'`, `upcomingOnly: false`.                                                                           |
-| `getEvent(id, options?)`                 | `TicketmasterEvent \| null`                | `null` means gone (404 / 410). See [The event index](#the-event-index).                                                      |
+| `getEvent(id, options?)`                 | `TicketmasterEvent \| null`                | `null` means gone (404 / 410) and nothing else. See [The event index](#the-event-index).                                     |
 | `countEventsByVenue(venueIds, options?)` | `TicketmasterVenueEventCounts`             | `{ counts, truncated }`: upcoming events per venue, counted from `/events` with the client's upsell collapse. See below.     |
 | `searchAttractions(keyword, options?)`   | `TicketmasterPage<TicketmasterAttraction>` | `TicketmasterAttractionSearchOptions`: `size` (1 to 200, default 20), `page`, `segmentId`.                                   |
-| `getAttraction(id, options?)`            | `TicketmasterAttraction \| null`           | `null` for 404 / 410.                                                                                                        |
+| `getAttraction(id, options?)`            | `TicketmasterAttraction \| null`           | `null` for 404 / 410 only; a malformed body is a `ParseError`.                                                               |
 | `searchVenues(keyword, options?)`        | `TicketmasterPage<TicketmasterVenue>`      | `TicketmasterVenueSearchOptions`: `size` (default 20), `page`, `sort`, `countryCode` (biases the ranking toward one market). |
 | `getVenuesNear(center, options?)`        | `TicketmasterPage<TicketmasterVenue>`      | The same options; default `sort: 'relevance,desc'`.                                                                          |
-| `getVenue(id, options?)`                 | `TicketmasterVenue \| null`                | `null` for 404 / 410.                                                                                                        |
+| `getVenue(id, options?)`                 | `TicketmasterVenue \| null`                | `null` for 404 / 410 only; a malformed body is a `ParseError`.                                                               |
 | `resolveAttraction(artist, options?)`    | `TicketmasterAttractionMatch \| null`      | See [Artist matching](#artist-matching).                                                                                     |
 | `getEventsForArtist(artist, options?)`   | `TicketmasterArtistEvents`                 | Resolve, then events; else the keyword fallback. `refresh` re-reads the events, not the attraction candidates.               |
 | `getQuota()`                             | `TicketmasterQuotaSnapshot \| null`        | The last reading of the rate-limit headers in this instance.                                                                 |
@@ -321,11 +324,11 @@ cap or `maxItems` stopped the read before the last page.
 List options (`TicketmasterListOptions`, on every method that returns a `TicketmasterEventList`,
 and on `getEventsForArtist`):
 
-| Option            | Default                      | Meaning                                                                                                                                                           |
-| ----------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxItems`        | drain to the deep-paging cap | Stop after this many items. Whole pages are read: of `min(maxItems, 100)` items when the query names no `size`, so up to 100 the answer holds at most `maxItems`. |
-| `collapseUpsells` | the client's                 | Per-call override: `true`, `false` or `TicketmasterCollapseUpsellOptions`.                                                                                        |
-| `includeUndated`  | `true`                       | Keep events that have no date yet (they come last).                                                                                                               |
+| Option            | Default                      | Meaning                                                                                                                                                                                                                  |
+| ----------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `maxItems`        | drain to the deep-paging cap | Stop after this many items: a whole number of at least 1 (`RangeError` otherwise). Whole pages are read: of `min(maxItems, 100)` items when the query names no `size`, so up to 100 the answer holds at most `maxItems`. |
+| `collapseUpsells` | the client's                 | Per-call override: `true`, `false` or `TicketmasterCollapseUpsellOptions`.                                                                                                                                               |
+| `includeUndated`  | `true`                       | Keep events that have no date yet (they come last).                                                                                                                                                                      |
 
 - `getEventsByAttraction` takes `TicketmasterAttractionEventsOptions`: the list options plus
   `near`, `countryCode` and `upcomingOnly` (default `true`). It reads pages of 100, and `maxItems`
@@ -371,8 +374,10 @@ through `extra`, `size` and `page` would pass the deep-paging check unseen and `
 replace the key. Use the typed field instead.
 
 Bad call arguments are plain errors, not `ConfigError`: a call rejects with `TypeError` for a
-reserved `extra` name and with `RangeError` for a geo circle (`near`, `center`) whose latitude,
-longitude or radius is not a finite number.
+reserved `extra` name, with `RangeError` for a geo circle (`near`, `center`) whose latitude,
+longitude or radius is not a finite number, and with `RangeError` for a `maxItems` that is not a
+whole number of at least 1 (one rule for every method that takes it; nothing is rounded, and no
+request is sent).
 
 **Order.** Every list answer puts undated events last. A list read with `sort: 'date,asc'`
 (`getEventsByVenue` by default, `listEvents` when you ask for it), every `getEventsByAttraction`
@@ -615,7 +620,7 @@ deeper.
 | `attractionCandidatesMs` | 7 d     | Attraction candidates behind `resolveAttraction`.                                                    |
 | `attractionMissMs`       | 24 h    | An empty candidate list: an artist gains an attraction with a tour.                                  |
 | `emptyArtistEventsMs`    | 6 h     | An empty keyword-fallback result.                                                                    |
-| `venuesMs`               | 6 h     | Venue lists near a point, single venues, single attractions.                                         |
+| `venuesMs`               | 6 h     | Venue lists near a point, single venues, single attractions. At most 24 hours.                       |
 | `maxStaleMs`             | 24 h    | How old a stored copy may be to answer a **failed** request. 24 hours is also the most; `0` = never. |
 
 ```ts
@@ -640,14 +645,15 @@ console.log(fresh.events.length);
 - **The 24-hour ceiling.** The terms allow caching Event Content only "for reasonable
   periods" and name no figure; 24 hours is this library's ceiling for that phrase, not a number
   from the terms, exported as `TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS`. `eventsMs`, `eventMs`,
-  `searchMs`, `emptyArtistEventsMs` and `maxStaleMs` above it throw `ConfigError`, and nothing the
+  `searchMs`, `emptyArtistEventsMs`, `venuesMs` and `maxStaleMs` above it throw `ConfigError`, and nothing the
   client holds answers a read past it. The ceiling bounds what **answers a read**; it is not a
   deletion timer. An expired entry stays in a cache until that cache evicts it or you clear it.
-- **Attractions and venues.** `attractionCandidatesMs`, `attractionMissMs` and `venuesMs` have no
-  ceiling. This library treats an attraction record (an act's name, ids and classification) as not
-  being Event Content, and it does not apply the ceiling to `venuesMs` (venue lists, single venues,
-  single attractions) either. That is this library's reading; the terms do not define the phrase.
-  If you read them otherwise, set those fields to 24 hours or less.
+- **Attractions and venues.** The terms do not define Event Content, so they do not say whether a
+  venue or an attraction record is one. `venuesMs` (venue lists, single venues, single attractions)
+  gets the ceiling: the conservative reading. `attractionCandidatesMs` and `attractionMissMs` have
+  none: this library treats the candidate list behind `resolveAttraction` (an act's name, ids and
+  classification) as not being Event Content. That is this library's reading; if you read the
+  terms otherwise, set those two fields to 24 hours or less.
 - `resolveAttraction` caches the **candidate list**, never the verdict, under the folded name
   ("Nova Lark" and "nova lark " share one entry). The matcher runs on every call with whatever
   identity you pass, so two same-name artists share one request and still get different answers.
@@ -769,13 +775,13 @@ the package root). The three `Ticketmaster…Error` classes come from this modul
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `ConfigError`                                | An invalid configuration, when the factory runs (the list under [Configuration](#configuration)).                                                                                                                                                                                    |
 | `TypeError`                                  | A bad call argument: an `extra` that names a reserved parameter or holds a non-string value, a `priority` other than `'high'`, `'normal'`, `'low'`.                                                                                                                                  |
-| `RangeError`                                 | A bad call argument: a geo circle without finite numbers.                                                                                                                                                                                                                            |
+| `RangeError`                                 | A bad call argument: a geo circle without finite numbers, a `maxItems` that is not a whole number of at least 1.                                                                                                                                                                     |
 | `TicketmasterQuotaError`                     | The day quota is spent (extends `RateLimitError`; `resetAt`).                                                                                                                                                                                                                        |
 | `RateLimitError`                             | A per-second or unclassified 429 that survived the re-sends.                                                                                                                                                                                                                         |
 | `TicketmasterDeepPagingError`                | A page past the deep-paging cap, refused before sending (extends `MusicApiError`; `size`, `page`).                                                                                                                                                                                   |
 | `TicketmasterIncompleteResultError`          | `getEventsByAttraction` with more than 50 ids, when some of its requests of 50 failed and at least one succeeded (extends `MusicApiError`; `partial`, `failed`, `total`; `cause` is the last failure). `partial` may be shown; never keep it as the list. No other method throws it. |
 | `HttpError`                                  | Any other non-ok status: 401 for a bad key, 400 for a bad parameter, 5xx after the last send. `code` is the gateway's fault code when the body named one.                                                                                                                            |
-| `TimeoutError`, `NetworkError`, `ParseError` | No answer in time, a failed connection, an ok answer that is not JSON.                                                                                                                                                                                                               |
+| `TimeoutError`, `NetworkError`, `ParseError` | No answer in time, a failed connection, an ok answer that is not JSON or not a JSON object (never read as "gone" or as an empty list).                                                                                                                                               |
 
 The three module errors take `(message, options)`; the option types are exported as
 `TicketmasterQuotaErrorOptions` (`resetAt`, `url`, `code?`, `cause?`),

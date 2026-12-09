@@ -30,7 +30,7 @@ separates them from programming errors. Each carries `provider`, the short modul
 | `NetworkError`   | `MusicApiError` | `fetch` itself rejected, the body read failed (DNS, reset, offline), or what `fetch` resolved with is not a response; `cause` is a redacted summary |                                           |
 | `HttpError`      | `MusicApiError` | A non-ok status the module does not treat as a definitive miss                                                                                      | `status`, `url`, `code?`, `retryAfterMs?` |
 | `RateLimitError` | `HttpError`     | HTTP 429, and what a provider module classifies as a throttle in its place                                                                          | as `HttpError`                            |
-| `ParseError`     | `MusicApiError` | An ok status whose body is not JSON; `cause` is a redacted summary                                                                                  | `url`                                     |
+| `ParseError`     | `MusicApiError` | An ok status whose body is not JSON, or not the JSON value the endpoint answers with; `cause` is a redacted summary                                 | `url`                                     |
 
 Every constructor is `(message, options)`; the option types are exported (`MusicApiErrorOptions`,
 `TimeoutErrorOptions`, `NetworkErrorOptions`, `HttpErrorOptions`, `ParseErrorOptions`).
@@ -347,7 +347,7 @@ token.
 | `maxEntries` | `500`   | Entry cap; the least recently used entry goes first. With `0` nothing is stored (de-duplication only).                                                                        |
 | `maxStaleMs` | 30 days | The oldest kept copy that may still answer a failed fetch, measured from the moment it was stored (the age `staleIfError` and `peek` report). `0` switches stale answers off. |
 
-Both options are validated (`ConfigError`). What a key gets past its expiry is `maxStaleMs` minus
+Both options are validated, and an option under any other name is refused (`ConfigError`). What a key gets past its expiry is `maxStaleMs` minus
 its TTL, so a value at or below the longest TTL in use leaves those keys with no stale answer at
 all. The longest default TTL in this library is 7 days. A module whose data must not be shown that
 long narrows the bound per key with `staleIfError`.
