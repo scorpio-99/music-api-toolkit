@@ -15,17 +15,19 @@ export interface WikimediaGateSettings {
 	restConcurrency: number;
 	metricsConcurrency: number;
 	minIntervalMs: number;
+	requestsPerSecond: number;
 	requestsPerMinute: number;
 	backoffBaseMs: number;
 	backoffMaxMs: number;
 	maxCooldownWaitMs: number;
+	maxCooldownMs: number;
 }
 
 export interface WikimediaGate {
 	/**
-	 * Runs `task` in a slot of `lane`, after the pause in force, the lane's spacing and the
-	 * minute budget. When the pause would last longer than the tolerated wait, `task` is not
-	 * run and the call rejects with `refuse(remainingMs)`.
+	 * Runs `task` in a slot of `lane`, after the pause in force, the lane's spacing, the minute
+	 * budget and the second budget. When the pause would last longer than the tolerated wait,
+	 * `task` is not run and the call rejects with `refuse(remainingMs)`.
 	 */
 	run<T>(
 		lane: WikimediaLane,
@@ -33,7 +35,8 @@ export interface WikimediaGate {
 		task: () => Promise<T>,
 		refuse: (remainingMs: number) => Error,
 	): Promise<T>;
-	/** A throttle answer: pauses every lane. Returns the pause this answer asked for, in ms. */
+	/** A throttle answer: pauses every lane. Returns the pause this answer started, in ms:
+	 *  `retryAfterMs` or the back-off step, never more than `maxCooldownMs`. */
 	throttled(retryAfterMs: number | undefined): number;
 	/** An answer that is not a throttle: the next unnamed pause starts at the base again. */
 	answered(): void;
@@ -47,24 +50,48 @@ interface LaneState {
 	pacer: RateLimiter | undefined;
 }
 
+const PROVIDER = 'wikimedia';
+const SECOND_MS = 1_000;
 const MINUTE_MS = 60_000;
+
+const RANK_BY_PRIORITY: ReadonlyMap<WikimediaRequestPriority, number> = new Map([
+	['high', 0],
+	['normal', 1],
+	['low', 2],
+]);
 
 function assertDuration(name: string, value: number): void {
 	if (!Number.isFinite(value) || value < 0) {
-		throw new ConfigError(`\`${name}\` must be a non-negative number, got ${String(value)}.`);
+		throw new ConfigError(`\`${name}\` must be a non-negative number, got ${String(value)}.`, {
+			provider: PROVIDER,
+		});
+	}
+}
+
+function assertCount(name: string, value: number): void {
+	if (!Number.isInteger(value) || value < 1) {
+		throw new ConfigError(`\`${name}\` must be a positive integer, got ${String(value)}.`, {
+			provider: PROVIDER,
+		});
 	}
 }
 
 /**
- * The limits of ONE client: three lanes, a minute budget across them and one pause mark.
- * All state lives in the returned object; two gates share nothing, so two clients in one
- * process send twice the permitted rate.
+ * The limits of ONE client: three lanes, a second budget and a minute budget across them, and
+ * one pause mark. All state lives in the returned object; two gates share nothing, so two
+ * clients in one process send twice the permitted rate.
  */
 export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaGate {
+	assertCount('limits.actionConcurrency', settings.actionConcurrency);
+	assertCount('limits.restConcurrency', settings.restConcurrency);
+	assertCount('limits.metricsConcurrency', settings.metricsConcurrency);
+	assertCount('limits.requestsPerSecond', settings.requestsPerSecond);
+	assertCount('limits.requestsPerMinute', settings.requestsPerMinute);
 	assertDuration('limits.minIntervalMs', settings.minIntervalMs);
 	assertDuration('backoff.baseMs', settings.backoffBaseMs);
 	assertDuration('backoff.maxMs', settings.backoffMaxMs);
 	assertDuration('maxCooldownWaitMs', settings.maxCooldownWaitMs);
+	assertDuration('maxCooldownMs', settings.maxCooldownMs);
 
 	function createLane(concurrency: number): LaneState {
 		return {
@@ -81,16 +108,34 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 		rest: createLane(settings.restConcurrency),
 		metrics: createLane(settings.metricsConcurrency),
 	};
-	const budget = createRateLimiter({ maxPerWindow: settings.requestsPerMinute, windowMs: MINUTE_MS });
-	const limiters: RateLimiter[] = [budget];
+	const minuteBudget = createRateLimiter({
+		maxPerWindow: settings.requestsPerMinute,
+		windowMs: MINUTE_MS,
+	});
+	// The provider's per-second ceiling is for the client as a whole. A spacing per lane
+	// cannot keep it: three lanes at 250 ms each start twelve requests a second.
+	const secondBudget = createRateLimiter({
+		maxPerWindow: settings.requestsPerSecond,
+		windowMs: SECOND_MS,
+	});
+	const limiters: RateLimiter[] = [minuteBudget, secondBudget];
 	for (const lane of Object.values(lanes)) {
 		if (lane.pacer !== undefined) limiters.push(lane.pacer);
 	}
 
 	/** What a blocked limiter rejects its waiters with; replaced by `refuse` before it leaves. */
-	const refused = new MusicApiError('wikimedia: paused after a throttle answer');
+	const refused = new MusicApiError('wikimedia: paused after a throttle answer', { provider: PROVIDER });
 	let cooldownUntil = 0;
 	let consecutiveThrottles = 0;
+
+	/** What is left of the pause in force, 0 for none. */
+	function cooldownLeft(): number {
+		const now = Date.now();
+		// No pause starts longer than `maxCooldownMs`. More than that left means the system
+		// clock was set back; the mark is moved, or the pause would grow by the size of the jump.
+		if (cooldownUntil - now > settings.maxCooldownMs) cooldownUntil = now + settings.maxCooldownMs;
+		return Math.max(0, cooldownUntil - now);
+	}
 
 	async function turn(
 		limiter: RateLimiter | undefined,
@@ -98,11 +143,19 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 		refuse: (ms: number) => Error,
 	): Promise<void> {
 		if (limiter === undefined) return;
-		try {
-			await limiter.acquire(rank);
-		} catch (error) {
-			if (error !== refused) throw error;
-			throw refuse(Math.max(0, cooldownUntil - Date.now()));
+		for (;;) {
+			try {
+				await limiter.acquire(rank);
+				return;
+			} catch (error) {
+				if (error !== refused) throw error;
+				const left = cooldownLeft();
+				if (left > settings.maxCooldownWaitMs) throw refuse(left);
+				// The block ends with the pause, and this caller was admitted to sit the pause
+				// out. A timer that fires a moment early still finds the block in force: that
+				// moment is waited out, never turned into a refusal after the wait.
+				await sleep(Math.max(1, Math.ceil(left)));
+			}
 		}
 	}
 
@@ -112,37 +165,45 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 		task: () => Promise<T>,
 		refuse: (remainingMs: number) => Error,
 	): Promise<T> {
-		const rank = priority === 'high' ? 0 : 1;
+		const rank = RANK_BY_PRIORITY.get(priority) ?? 1;
 		const { semaphore, pacer } = lanes[lane];
 		// Checked before queueing as well: a caller must not sit in a lane's queue only to be
 		// refused when its turn comes.
-		const ahead = cooldownUntil - Date.now();
+		const ahead = cooldownLeft();
 		if (ahead > settings.maxCooldownWaitMs) return Promise.reject(refuse(ahead));
 
 		return semaphore.run(async () => {
 			// Waited out while HOLDING the slot, which keeps the queue behind it waiting too.
 			// Once, not in a loop: a throttle during this wait pauses or blocks the limiters
 			// below, and those are what keeps a request from being sent inside a pause.
-			const wait = cooldownUntil - Date.now();
+			const wait = cooldownLeft();
 			if (wait > settings.maxCooldownWaitMs) throw refuse(wait);
 			if (wait > 0) await sleep(wait);
 			await turn(pacer, rank, refuse);
-			await turn(budget, rank, refuse);
+			await turn(minuteBudget, rank, refuse);
+			// LAST, so that it counts the requests as they start: a turn taken before the wait
+			// on another limiter is old by the time it is used, and several of those would
+			// then start together.
+			await turn(secondBudget, rank, refuse);
 			return task();
 		}, rank);
 	}
 
 	function throttled(retryAfterMs: number | undefined): number {
+		const left = cooldownLeft();
 		const now = Date.now();
 		// Answers to requests that were already on the wire when the pause began belong to the
 		// same burst: they do not double the pause a second time.
-		const sameBurst = now < cooldownUntil;
+		const sameBurst = left > 0;
 		const step = sameBurst ? Math.max(0, consecutiveThrottles - 1) : consecutiveThrottles;
-		const pause = retryAfterMs ?? Math.min(settings.backoffBaseMs * 2 ** step, settings.backoffMaxMs);
+		const asked = retryAfterMs ?? Math.min(settings.backoffBaseMs * 2 ** step, settings.backoffMaxMs);
+		// The server's figure is honoured up to a bound: taken as it is, one header naming a
+		// date decades ahead would refuse every request for the life of the process.
+		const pause = Math.min(asked, settings.maxCooldownMs);
 		if (!sameBurst) consecutiveThrottles++;
 
-		cooldownUntil = Math.max(cooldownUntil, now + pause);
-		const remaining = cooldownUntil - now;
+		const remaining = Math.max(left, pause);
+		cooldownUntil = now + remaining;
 		for (const limiter of limiters) {
 			// Requests already waiting for a turn: held for a pause they may sit out, rejected
 			// for one longer than a caller should hang.

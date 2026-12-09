@@ -1,5 +1,5 @@
 import { WikimediaApiError } from '../wikimedia/index';
-import { WIKIDATA_HOST, type WikidataContext } from './context';
+import { WIKIDATA_HOST, requestOptions, wrapOptions, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { assertProperty, assertQid, isQid } from './ids';
 import { claimsKey } from './keys';
@@ -80,24 +80,29 @@ export async function getClaims(
 ): Promise<WikidataClaim[]> {
 	assertQid(qid);
 	assertProperty(property);
-	return context.cache.wrap(claimsKey(qid, property), context.ttlMs, async () => {
-		let data: unknown;
-		try {
-			// `props=` (empty) leaves the references out: only the main values are read.
-			data = await context.wikimedia.action<unknown>(
-				WIKIDATA_HOST,
-				{ action: 'wbgetclaims', entity: qid, property, props: '' },
-				{ priority: options?.priority },
-			);
-		} catch (error) {
-			// The one error body that IS a statement about the item: it does not exist.
-			if (error instanceof WikimediaApiError && error.code === NO_SUCH_ENTITY) return [];
-			throw error;
-		}
-		const claims = (data as { claims?: unknown } | null)?.claims;
-		if (typeof claims !== 'object' || claims === null) {
-			throw new WikidataResponseError(`wikidata: the claims answer for ${qid} carries no claims`);
-		}
-		return rankedClaims((claims as Record<string, unknown>)[property]);
-	});
+	return context.cache.wrap(
+		claimsKey(qid, property),
+		context.ttlMs,
+		async () => {
+			let data: unknown;
+			try {
+				// `props=` (empty) leaves the references out: only the main values are read.
+				data = await context.wikimedia.action<unknown>(
+					WIKIDATA_HOST,
+					{ action: 'wbgetclaims', entity: qid, property, props: '' },
+					requestOptions(options),
+				);
+			} catch (error) {
+				// The one error body that IS a statement about the item: it does not exist.
+				if (error instanceof WikimediaApiError && error.code === NO_SUCH_ENTITY) return [];
+				throw error;
+			}
+			const claims = (data as { claims?: unknown } | null)?.claims;
+			if (typeof claims !== 'object' || claims === null) {
+				throw new WikidataResponseError(`wikidata: the claims answer for ${qid} carries no claims`);
+			}
+			return rankedClaims((claims as Record<string, unknown>)[property]);
+		},
+		wrapOptions(options),
+	);
 }

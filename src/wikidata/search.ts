@@ -1,6 +1,6 @@
 import { sleep } from '../core/index';
 import { WikimediaApiError, type WikimediaRequestPriority } from '../wikimedia/index';
-import { WIKIDATA_HOST, type WikidataContext } from './context';
+import { WIKIDATA_HOST, wrapOptions, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { assertExternalIdValue, assertLanguage, assertProperty, isQid } from './ids';
 import { externalIdKey } from './keys';
@@ -84,24 +84,29 @@ export async function findEntityByExternalId(
 ): Promise<WikidataExternalIdMatch | null> {
 	assertProperty(property);
 	assertExternalIdValue(value);
-	return context.cache.wrap(externalIdKey(property, value), context.ttlMs, async () => {
-		// A generator search with the page prop: item id and sitelink count in one answer of
-		// about a hundred bytes, where an entity read would be a second request.
-		const data = await searchRead<unknown>(
-			context,
-			{
-				action: 'query',
-				generator: 'search',
-				gsrsearch: `haswbstatement:${property}=${value}`,
-				gsrnamespace: '0',
-				gsrlimit: '1',
-				prop: 'pageprops',
-				ppprop: 'wb-sitelinks',
-			},
-			options?.priority,
-		);
-		return parseStatementSearch(data);
-	});
+	return context.cache.wrap(
+		externalIdKey(property, value),
+		context.ttlMs,
+		async () => {
+			// A generator search with the page prop: item id and sitelink count in one answer
+			// of about a hundred bytes, where an entity read would be a second request.
+			const data = await searchRead<unknown>(
+				context,
+				{
+					action: 'query',
+					generator: 'search',
+					gsrsearch: `haswbstatement:${property}=${value}`,
+					gsrnamespace: '0',
+					gsrlimit: '1',
+					prop: 'pageprops',
+					ppprop: 'wb-sitelinks',
+				},
+				options?.priority,
+			);
+			return parseStatementSearch(data);
+		},
+		wrapOptions(options),
+	);
 }
 
 interface EntitySearchEntry {

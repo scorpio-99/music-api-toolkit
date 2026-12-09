@@ -13,4 +13,5 @@ export type {
 	WikidataEntitySitelinks,
 	WikidataExternalIdMatch,
 	WikidataReadOptions,
+	WikidataTtlConfig,
 } from './types';

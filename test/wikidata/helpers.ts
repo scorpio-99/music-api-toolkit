@@ -1,5 +1,5 @@
 import { createMemoryCache, type Cache } from '../../src/core/index';
-import { createWikidataClient, type WikidataClient } from '../../src/wikidata/index';
+import { createWikidataClient, type WikidataClient, type WikidataTtlConfig } from '../../src/wikidata/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import { fakeResponse, type FakeResponseInit } from '../core/helpers';
 
@@ -13,17 +13,17 @@ export interface Harness {
 	urls: string[];
 }
 
-/** A Wikidata client over a real Wikimedia client (pacing off) and a fetch answered by
+/** A Wikidata client over a real Wikimedia client (pacing out of the way) and a fetch answered by
  *  `answer`, which sees the decoded parameters of the Action request. */
 export function createHarness(
 	answer: (params: URLSearchParams, index: number) => FakeResponseInit,
-	options: { cache?: Cache | false; ttlMs?: number } = {},
+	options: { cache?: Cache | false; ttl?: Partial<WikidataTtlConfig> } = {},
 ): Harness {
 	const requests: URLSearchParams[] = [];
 	const urls: string[] = [];
 	const wikimedia = createWikimediaClient({
 		userAgent: TEST_USER_AGENT,
-		limits: { minIntervalMs: 0 },
+		limits: { minIntervalMs: 0, requestsPerSecond: 1_000 },
 		slowRequest: false,
 		fetch: async (url) => {
 			const params = new URL(url).searchParams;
@@ -39,7 +39,7 @@ export function createHarness(
 	const wikidata = createWikidataClient({
 		wikimedia,
 		cache: options.cache === false ? false : cache,
-		ttlMs: options.ttlMs,
+		ttl: options.ttl,
 	});
 	return { wikidata, cache, requests, urls };
 }
