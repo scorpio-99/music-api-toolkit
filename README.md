@@ -4,9 +4,9 @@ Apple Music catalog, artist identity and concerts in one fetch-based TypeScript 
 
 A typed Apple Music API client for Node.js, React Native/Expo and the browser that needs only a
 developer token: no user login, no MusicKit JS. It maps an Apple Music artist id to its Wikidata
-entity, MusicBrainz id (MBID) and Wikipedia article by id, never by name matching, and reads
-Wikipedia biographies and pageview popularity for that article. With the MusicBrainz id it finds the
-artist's Ticketmaster attraction and lists the concerts.
+entity, MusicBrainz id (MBID) and Wikipedia article by identifier (a name match exists, but only
+as an opt-in), and reads Wikipedia biographies and pageview popularity for that article. With the
+MusicBrainz id it finds the artist's Ticketmaster attraction and lists the concerts.
 
 Zero runtime dependencies. ESM and CommonJS builds with type declarations.
 
@@ -101,7 +101,7 @@ with their views, albums, songs, playlists, music videos, genres, storefronts an
 previews. There is no Music User Token, no library access and no playback in this package.
 
 ```ts
-import { artworkUrl, createAppleMusicClient } from 'music-api-toolkit/apple-music';
+import { appleMusicArtworkUrl, createAppleMusicClient } from 'music-api-toolkit/apple-music';
 
 const appleMusic = createAppleMusicClient({
   token: 'YOUR_APPLE_MUSIC_DEVELOPER_TOKEN',
@@ -110,12 +110,13 @@ const appleMusic = createAppleMusicClient({
 
 const results = await appleMusic.search('example artist', { types: ['artists'], limit: 5 });
 for (const artist of results.artists.data) {
-  console.log(artist.id, artist.attributes.name, artworkUrl(artist.attributes.artwork, 300));
+  const image = appleMusicArtworkUrl(artist.attributes.artwork, 300);
+  console.log(artist.id, artist.attributes.name, image);
 }
 ```
 
 The developer token is a JWT you sign with the private key of your own Apple Developer Program
-membership. `signDeveloperToken` does that with WebCrypto;
+membership. `signAppleMusicDeveloperToken` does that with WebCrypto;
 [docs/apple-music.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/apple-music.md#getting-a-developer-token) explains where the key comes
 from and where to sign.
 
@@ -148,37 +149,44 @@ no item carries the Apple id, it can ask MusicBrainz for the artist behind the A
 
 Artist names are not unique. A catalog holds several artists with the same name, and a name search
 on Wikipedia or Ticketmaster returns whichever of them is best known, which is how an app ends up
-showing one artist's biography, popularity figure or tour under another artist's picture. Every
-lookup in this library therefore starts from an identifier: the Apple Music artist id leads to one
+showing one artist's biography, popularity figure or tour under another artist's picture. The
+lookups in this library therefore start from an identifier: the Apple Music artist id leads to one
 Wikidata item, that item names its Wikipedia articles and its MusicBrainz id, and the MusicBrainz
-id selects the Ticketmaster attraction. Where a provider offers no identifier and a name has to be
-used, the match is opt-in or guarded, and the result says how it was reached (`matchedBy`).
+id selects the Ticketmaster attraction. Where no identifier leads further and a name has to be
+used, the match is opt-in (the identity bridge's `allowNameMatch`) or guarded (the Ticketmaster
+client's name match and keyword fallback, checked against the artist's genres when you supply
+them), and the result says how it was reached (`matchedBy`, `source`).
 
 ## Runtime support
 
 - Node.js 20 or later, React Native / Expo, and browsers. The library uses the platform `fetch`;
-  every client also accepts a `fetch` of your own.
+  the clients that send requests (Wikimedia, MusicBrainz, Apple Music, Ticketmaster) also accept
+  a `fetch` of your own. The Wikidata and Wikipedia clients and the identity bridge send theirs
+  through the Wikimedia and MusicBrainz clients you hand them.
 - No Node-only and no DOM-only API is used at run time, and the type declarations need no
-  platform types: they compile with `lib: ["ES2022"]` alone, with the DOM lib and with
-  `@types/node`, without `skipLibCheck`.
-- `signDeveloperToken` needs WebCrypto (`crypto.subtle`): Node 20+, Deno, Bun, edge runtimes and
+  platform types: the built declarations compile with `lib: ["ES2022"]` alone, without the DOM
+  lib, without `@types/node` and without `skipLibCheck` (`npm run check` verifies it).
+- `signAppleMusicDeveloperToken` needs WebCrypto (`crypto.subtle`): Node 20+, Deno, Bun, edge runtimes and
   browsers in a secure context. React Native has none, and a private key must not ship inside an
   app anyway: sign on a server or at build time.
 - A browser does not let a page set `User-Agent`. Wikimedia requests therefore also carry
-  `Api-User-Agent`; MusicBrainz sees the browser's own string there and may treat the client as
-  anonymous.
+  `Api-User-Agent`; MusicBrainz has no such header and receives the browser's own string.
 
 ## Rate limits and caching
 
-Each client enforces its provider's limits itself, per client instance. Create one client per
-provider and process and share it.
+Each client paces its own requests, per client instance, with defaults taken from what its
+provider publishes. Nothing is shared between two instances or two processes: create one client
+per provider and process and share it.
 
-| Provider     | What the library enforces by default                                                                                                                                                                                                                                                                                                                 |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wikimedia    | A compliant User-Agent (required, validated). Action API: 1 request at a time across all hosts. REST: 3. Pageviews: 1. At most 4 requests a second and 180 a minute across all of them, 250 ms apart within a lane. 429/503 (`RateLimitError`): every lane pauses for `Retry-After`, else 5 s, doubling; never longer than 5 minutes for one answer. |
-| MusicBrainz  | A compliant User-Agent (required, validated). One request at a time, 1 100 ms apart; an interval under 1 000 ms is refused. After a declined request every call waits out `Retry-After`; a pause longer than `maxCooldownWaitMs` (10 s) rejects calls unsent.                                                                                        |
-| Apple Music  | 6 concurrent requests. Up to 3 attempts on 429 and 5xx with back-off; a `Retry-After` above the 10 s cap is not retried, the `RateLimitError` surfaces. A 401 asks `getToken` for a new token once. Apple documents no rate limit.                                                                                                                   |
-| Ticketmaster | 2 requests a second, 500 ms apart. A per-second 429 pauses and re-sends; a spent day quota refuses every call until the reset without sending (`TicketmasterQuotaError`). Deep paging stops at item 1 000.                                                                                                                                           |
+| Provider     | What the library does by default                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wikimedia    | A User-Agent in the required format (required, validated). Action API: 1 request at a time across all hosts. REST: 3. Pageviews: 1. The three lanes run side by side, with at most 4 requests a second and 180 a minute across all of them and 250 ms between two starts in one lane. A 429 or 503 rejects with `RateLimitError` and nothing is re-sent; every lane pauses for `Retry-After`, else 5 s, doubling up to 60 s, and one answer never starts a pause longer than 5 minutes. |
+| MusicBrainz  | A User-Agent in the required format (required, validated). One request at a time, 1 100 ms apart; an interval under 1 000 ms is refused. Nothing is re-sent. After a declined request every call waits out `Retry-After`; a pause longer than `maxCooldownWaitMs` (10 s) rejects calls unsent.                                                                                                                                                                                          |
+| Apple Music  | 6 concurrent requests. Up to 3 attempts on 429, 500, 502, 503 and 504 with back-off; a `Retry-After` above the 10 s ceiling is not waited for, the error surfaces (`RateLimitError` for a 429). With `getToken`, a 401 asks for a new token once. Apple documents no rate limit.                                                                                                                                                                                                        |
+| Ticketmaster | 2 requests a second, 500 ms apart. A request that timed out, lost its connection or was answered 5xx is sent at most twice, a per-second 429 at most four times, with back-off; a spent day quota refuses every call until the reset without sending (`TicketmasterQuotaError`). A read past item 1 000 is refused (`TicketmasterDeepPagingError`).                                                                                                                                     |
+
+Every wait is a few milliseconds longer than the figure named (`DEFAULT_RATE_MARGIN_MS`, a margin
+against coarse timers). All of these are options; the module pages list them.
 
 Caching follows one rule in every module that caches:
 
@@ -194,72 +202,94 @@ answers a failure. TTL overrides are one `ttl` object per client whose fields en
 
 `refresh: true` on a read means the same in every module: go to the network, and if that fails,
 the failure surfaces. Without `refresh`, a failed read rejects in the Apple Music, Wikidata and
-Wikipedia modules. Two modules may answer it from an older copy instead: the identity bridge
-returns the last complete result it stored, at most `ttl.maxStaleMs` old (30 days by default),
-and flags it `stale` with its `staleAgeMs`; the Ticketmaster client answers from a copy no older
-than `staleIfErrorMs` (24 hours by default and at most) and reports it through `onStale`.
+Wikipedia modules. Two modules may answer it from an older copy instead, both within
+`ttl.maxStaleMs`: the identity bridge returns the last complete result it stored (30 days by
+default) and flags it `stale` with its `staleAgeMs`; the Ticketmaster client answers from a copy
+no older than 24 hours (the default and the most it accepts) and reports it through `onStale`.
 
-Default lifetimes are conservative: no Apple Music default is longer than 24 hours, and the
-Ticketmaster client refuses a lifetime above 24 hours for event data (`ConfigError`).
+Default lifetimes are short: no Apple Music default is longer than 24 hours, and the
+Ticketmaster client refuses a lifetime above 24 hours for the answers it treats as Event Content
+(`ConfigError`). To drop what a Ticketmaster client holds, call its `reset()`: it empties the
+client's own memory and its cache (all of a cache the client created, the `ticketmaster:` keys of
+one you passed in).
 
 ## Terms you accept
 
-The MIT licence covers this code, not the data the APIs return. Read each provider's terms
-yourself; the bullets below are a summary, not legal advice.
+The MIT licence covers this code, not the data the APIs return. The library ships no key and no
+token; you bring your own and are bound by each provider's terms. Read them yourself: the bullets
+below repeat what the linked documents say, they are not legal advice, and nothing here says that
+a particular use is permitted.
 
 **Apple Music**
 ([Apple Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/),
-[Apple Music Identity Guidelines](https://marketing.services.apple/apple-music-identity-guidelines))
+[Apple Music Identity Guidelines](https://marketing.services.apple/apple-music-identity-guidelines),
+[Guidelines for Using Apple Trademarks and Copyrights](https://www.apple.com/legal/intellectual-property/guidelinesfor3rdparties.html))
 
-- You need your own Apple Developer Program membership and key. Never commit or share the `.p8`
-  key or a token.
-- The agreement (3.3.6(D)) forbids calling the MusicKit APIs "for purposes unrelated to
-  facilitating access to Your end users' Apple Music subscriptions", and requiring payment for or
-  indirectly monetising access to Apple Music.
-- Album art and music-related text may not be used separately from music playback or managing
-  playlists; a preview needs a link to the item on Apple Music.
-- Section 2.8 allows access to Apple Services "only through the mechanisms provided by Apple" and
-  "only for use on Apple-branded products". Read it before you build for another platform.
+- The developer token is signed with a key of your own Apple Developer Program membership. Never
+  commit or share the `.p8` key or a token; section 2.8 of the agreement forbids sharing access
+  mechanisms with third parties.
+- Section 3.3.6(D): "You agree not to call the MusicKit APIs or use MusicKit JS (or otherwise
+  attempt to gain information through the MusicKit APIs or MusicKit JS) for purposes unrelated to
+  facilitating access to Your end users' Apple Music subscriptions." The same section rules out
+  requiring payment for or indirectly monetising access to Apple Music, and downloading,
+  uploading or modifying MusicKit content, and it requires following the Apple Music Identity
+  Guidelines.
+- Also 3.3.6(D): "album art and music-related text from the MusicKit API may not be used
+  separately from music playback or managing playlists". The App Review Guidelines (5.2.5,
+  4.5.2) ask for a link to the item on Apple Music beside a preview.
+- Section 2.8 allows access to Apple Services "only through the mechanisms provided by Apple for
+  such access and only for use on Apple-branded products"; section 2.6 rules out harvesting data.
+  Read both before you build for another platform or store what you read.
+- A token's `exp` is at most 15 777 000 seconds after its `iat`. Apple documents no rate limit;
+  an HTTP 429 is the only signal.
 
 **Wikimedia: Wikidata and Wikipedia**
 ([User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy),
 [API rate limits](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits),
 [robot policy](https://wikitech.wikimedia.org/wiki/Robot_policy))
 
-- Send a User-Agent with your client's name, version and a contact (URL or e-mail address). A
-  missing or generic one is answered with HTTP 403.
-- Stay within the limits for clients without an agreement; high-volume or commercial users are
-  referred to Wikimedia Enterprise.
-- Wikidata and pageview data are CC0. Wikipedia text is CC BY-SA 4.0: whoever shows it links the
-  article, names the licence and says that the text was changed
-  ([docs/wikipedia.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikipedia.md#your-attribution-duty)).
+- A User-Agent with your client's name, version and a contact (URL or e-mail address) is
+  required. Requests without one, or with a generic one, fail with HTTP 403. Never copy a
+  browser's User-Agent.
+- The published limits for unauthenticated requests: 200 requests a minute with a compliant
+  User-Agent (10 without), one Action API request at a time, three REST requests at a time, fewer
+  than 5 requests a second. The rate limits page calls them new in 2026 and subject to
+  experimentation and change. High-volume and commercial users are referred to Wikimedia
+  Enterprise.
+- Wikidata and pageview data are CC0. Wikipedia text is CC BY-SA 4.0: a re-user shows a link to
+  the article and a licence notice and indicates modification, and a shortened extract is a
+  modification ([docs/wikipedia.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikipedia.md#your-attribution-duty)).
 
 **MusicBrainz** ([API](https://musicbrainz.org/doc/MusicBrainz_API),
 [rate limiting](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting),
 [supporter plans](https://metabrainz.org/supporters/account-type))
 
-- Never more than one call a second per client application, with a User-Agent that names the
-  application and a contact.
-- Non-commercial use of the web service is free; commercial users are asked to contact MetaBrainz
-  or choose a supporter plan first.
-- The library reads only core data (artist ids, URL relations), which is CC0.
+- "All users of the API must ensure that each of their client applications never make more than
+  ONE call per second", with a User-Agent that names the application, its version and a contact.
+- "Non-commercial use of this web service is free; please see our commercial plans or contact us
+  if you would like to use this service commercially."
+- Core data (artist ids, URL relations) is CC0. Supplementary data is CC BY-NC-SA 3.0; this
+  library does not expose it.
 
-**Ticketmaster** ([API Terms of Use](https://developer.ticketmaster.com/support/terms-of-use/))
+**Ticketmaster** ([API Terms of Use](https://developer.ticketmaster.com/support/terms-of-use/),
+last updated 2023-06-27)
 
-- Register your own API key; the licence is "non-sublicenseable, non-transferable".
-- Cache or store Event Content only "for reasonable periods in order to provide the service you
-  are providing", and remove it within 24 hours when its owner asks.
-- Do not build an application that "replicates or attempts to replace the unique essential user
-  experience of Ticketmaster.com or the Ticketmaster apps". Keep the event `url` and link out for
-  the purchase.
-- Calls should be primarily in response to direct user actions. The default quota is 5 000 calls
-  a day.
+- The licence is "non-sublicenseable, non-transferable": each user registers their own API key.
+  Selling or sublicensing access is ruled out.
+- Do not "Cache or store any Event Content other than for reasonable periods in order to provide
+  the service you are providing", and remove Event Content within 24 hours when its owner asks.
+- No application that "replicates or attempts to replace the unique essential user experience of
+  Ticketmaster.com or the Ticketmaster apps", and not "a generic image hosting service".
+- Ticketmaster may "rate limit or block applications that make a large number of calls to the
+  API that are not primarily in response to direct user actions." The default quota is 5 000
+  calls a day.
+- An application must disclose its data practices in a privacy policy.
 
 ## Development
 
 ```sh
 npm install
-npm run check   # lint, type check, tests, build
+npm run check   # lint, format check, type check, tests, build, declaration check
 ```
 
 Tests never touch the network. See [CONTRIBUTING.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/CONTRIBUTING.md) and
@@ -267,7 +297,7 @@ Tests never touch the network. See [CONTRIBUTING.md](https://github.com/scorpio-
 
 ## Licence and trademarks
 
-[MIT](LICENSE). The licence covers the code of this library, not the data returned by the APIs it
+[MIT](https://github.com/scorpio-99/music-api-toolkit/blob/main/LICENSE). The licence covers the code of this library, not the data returned by the APIs it
 calls.
 
 Apple and Apple Music are trademarks of Apple Inc., registered in the U.S. and other countries.

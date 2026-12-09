@@ -13,6 +13,8 @@ interface and the User-Agent helper. You need this page when you
 - build a client for another provider on the same primitives.
 
 The module has no state of its own, reads no environment variable and sends no header by itself.
+Everything on this page is exported from `music-api-toolkit/core` and from the root entry
+`music-api-toolkit`; the [Exports](#exports) section at the end lists every name.
 
 ## Errors
 
@@ -20,34 +22,53 @@ Every error the library throws on purpose extends `MusicApiError`; `instanceof M
 separates them from programming errors. Each carries `provider`, the short module name
 (`'wikimedia'`, `'musicbrainz'`, `'apple-music'`, `'ticketmaster'`, …), when it belongs to one.
 
-| Class            | Extends         | Thrown when                                                                                             | Extra fields                              |
-| ---------------- | --------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `MusicApiError`  | `Error`         | Base class; provider modules subclass it for answers that arrived but are no statement                  | `provider?`, `cause?`                     |
-| `ConfigError`    | `MusicApiError` | A factory or helper is called with an invalid configuration (User-Agent, missing `fetch`, limits, TTLs) |                                           |
-| `TimeoutError`   | `MusicApiError` | No complete answer, headers and body, within the budget                                                 | `timeoutMs`                               |
-| `NetworkError`   | `MusicApiError` | `fetch` itself rejected, or the body read failed (DNS, reset, offline); `cause` is a redacted summary   |                                           |
-| `HttpError`      | `MusicApiError` | A non-ok status the module does not treat as a definitive miss                                          | `status`, `url`, `code?`, `retryAfterMs?` |
-| `RateLimitError` | `HttpError`     | HTTP 429, and what a provider module classifies as a throttle in its place                              | as `HttpError`                            |
-| `ParseError`     | `MusicApiError` | An ok status whose body is not JSON                                                                     | `url`                                     |
+| Class            | Extends         | Thrown when                                                                                                                                         | Extra fields                              |
+| ---------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `MusicApiError`  | `Error`         | Base class; provider modules subclass it for answers that arrived but are no statement                                                              | `provider?`, `cause?`                     |
+| `ConfigError`    | `MusicApiError` | A factory or helper is called with an invalid configuration (User-Agent, missing `fetch`, limits, TTLs, an unknown option)                          |                                           |
+| `TimeoutError`   | `MusicApiError` | No complete answer, headers and body, within the budget                                                                                             | `timeoutMs`                               |
+| `NetworkError`   | `MusicApiError` | `fetch` itself rejected, the body read failed (DNS, reset, offline), or what `fetch` resolved with is not a response; `cause` is a redacted summary |                                           |
+| `HttpError`      | `MusicApiError` | A non-ok status the module does not treat as a definitive miss                                                                                      | `status`, `url`, `code?`, `retryAfterMs?` |
+| `RateLimitError` | `HttpError`     | HTTP 429, and what a provider module classifies as a throttle in its place                                                                          | as `HttpError`                            |
+| `ParseError`     | `MusicApiError` | An ok status whose body is not JSON; `cause` is a redacted summary                                                                                  | `url`                                     |
 
 Every constructor is `(message, options)`; the option types are exported (`MusicApiErrorOptions`,
 `TimeoutErrorOptions`, `NetworkErrorOptions`, `HttpErrorOptions`, `ParseErrorOptions`).
+`NetworkErrorOptions` takes `url` and `secrets`, `ParseErrorOptions` takes `secrets`: neither is
+stored on the error, they only tell the constructor what to take out of the message and the cause.
 
 `url` on `HttpError` and `ParseError` is always redacted to origin and path (`redactUrl`): a query
 string can carry an API key, and it must not reach a log or a crash report.
 
-`NetworkError` is safe to log whatever the fetch implementation threw. Some implementations put
-the full request URL, query string included, into the message or into fields of their error. Its
-`cause` is therefore never the original object but a new `Error` that carries the original's
-`name`, its `message` (through `redactText`), a string or numeric `code`, and the same summary of
-the original's own `cause`, at most four levels deep. To test what failed, read `cause.name` and
+`NetworkError` is built to be logged whatever the fetch implementation threw. Some implementations
+put the full request URL, query string included, into the message or into fields of their error.
+Its `cause` is therefore never the original object but a summary of it:
+
+- an object becomes a new `Error` that carries the original's `name`, its `message`, a string or
+  numeric `code`, and the same summary of the original's own `cause`, four levels deep. The texts
+  go through `redactText`; no other field of the original (`url`, `request`, `stack`) is copied;
+- a string stays a string, through `redactText`; any other primitive is kept as it is;
+- a function, `null` and `undefined` leave no cause.
+
+`ParseError` summarises its `cause` the same way, and `requestJson` additionally removes the piece
+of the body a JSON parser quotes in its message. To test what failed, read `cause.name` and
 `cause.code`; `instanceof` on the cause does not see the original class.
+
+The `secrets` option names the tokens and keys a request carried in a header, which the URL cannot
+name. Each is taken out of the message and of every level of the cause in the spellings
+`redactText` knows. A secret that is neither passed there nor part of the URL, and stands under
+none of the names `redactText` looks for, stays in the text.
 
 The same split holds in every module:
 
-- an invalid factory configuration throws `ConfigError` when the factory is called;
-- an invalid argument of a call (an id that is not an id, a page past a cap, an unknown priority)
-  is the built-in `TypeError` or `RangeError`, not a `MusicApiError`.
+- an invalid factory configuration throws `ConfigError` when the factory is called. The core
+  helpers that take options (`createSemaphore`, `createRateLimiter`, `createMemoryCache`, `retry`,
+  `resolveFetch`, the User-Agent helpers) throw it too;
+- an invalid argument of a call (an id that is not an id, a limit out of range, an unknown
+  priority) is the built-in `TypeError` or `RangeError`, not a `MusicApiError`;
+- the one exception is a Ticketmaster page past the deep-paging cap: `TicketmasterDeepPagingError`
+  from `music-api-toolkit/ticketmaster`, which extends `MusicApiError`. The call is refused before
+  it is sent.
 
 ```ts
 import { HttpError, MusicApiError, RateLimitError, TimeoutError } from 'music-api-toolkit/core';
@@ -69,24 +90,39 @@ The build shares one copy of these classes between all entry points, so an error
 
 ## Transport
 
-| Export                   | What it does                                                                                                                                                                                                                                                                                                                      |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FetchLike`              | The structural type of any fetch: `(url, init?) => Promise<response>`, with `FetchInitLike`, `FetchResponseLike` and `ResponseHeadersLike` for its parts. The platform `fetch`, a framework's replacement and a test fake all satisfy it. Every request is a GET, and the library reads a response through `text()`.              |
-| `resolveFetch`           | The injected fetch, else the platform one; `ConfigError` when neither exists. Looked up when a factory runs, never at module load.                                                                                                                                                                                                |
-| `requestJson`            | One GET, one attempt, no limiter: `requestJson(fetch, { provider, url, headers?, timeoutMs? })`. Never throws for an HTTP status; throws `TimeoutError`, `NetworkError` or `ParseError`. Sends no header of its own. On a non-ok status `data` is the parsed error body, or `undefined` when that is not JSON.                    |
-| `toHttpError`            | The error for a non-ok response: `RateLimitError` on 429, else `HttpError`, with `retryAfterMs` from `Retry-After`.                                                                                                                                                                                                               |
-| `withTimeout`            | `withTimeout(timeoutMs, run, options?)` runs a function with an abort signal and a deadline. At the deadline the signal aborts and the promise rejects with `TimeoutError`, whether or not the function honours the signal. It fits around any call that may never settle; a `run` that throws synchronously rejects.             |
-| `DEFAULT_TIMEOUT_MS`     | `15000`.                                                                                                                                                                                                                                                                                                                          |
-| `MAX_TIMER_MS`           | `2 ** 31 - 1`, the longest delay a platform timer takes. A timeout budget above it is cut to it.                                                                                                                                                                                                                                  |
-| `sleep`                  | Resolves after the given milliseconds; a delay above `MAX_TIMER_MS` is waited out in parts.                                                                                                                                                                                                                                       |
-| `retry`                  | Calls a function until it resolves, `delay` returns `null`, or `attempts` is used up; then rethrows the last error unchanged.                                                                                                                                                                                                     |
-| `httpRetryDelay`         | The standard `delay` for `retry`: retries an `HttpError` with status 429, 500, 502, 503 or 504 after `backoffDelay`. Returns `null` (no retry) when the error's `retryAfterMs` is above `maxMs`, and for everything else, timeouts and network failures included.                                                                 |
-| `backoffDelay`           | `min(retryAfterMs ?? baseMs * 2^attempt, maxMs) + random() * jitterMs`; `attempt` is the 0-based index of the attempt that just failed.                                                                                                                                                                                           |
-| `retryAfterExceeds`      | `retryAfterExceeds(retryAfterMs, maxMs?)`: `true` when the server asked for a longer pause than `maxMs` (default `DEFAULT_BACKOFF_MAX_MS`).                                                                                                                                                                                       |
-| `DEFAULT_BACKOFF_MAX_MS` | `10000`.                                                                                                                                                                                                                                                                                                                          |
-| `parseRetryAfter`        | `Retry-After` in milliseconds, from delta-seconds or an HTTP date; `undefined` when missing, unparsable, zero or negative. The result is not bounded: cap it before sleeping on it.                                                                                                                                               |
-| `redactUrl`              | Origin and path of a URL; query, fragment and credentials dropped.                                                                                                                                                                                                                                                                |
-| `redactText`             | `redactText(text, url?)`: running text (a foreign error message) with every URL in it cut down as `redactUrl` does and a bare query string dropped. With the request's `url`, each literal occurrence of that URL's query string, fragment, userinfo and parameter values of four characters or more is replaced by `[redacted]`. |
+| Export                   | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FetchLike`              | The structural type of any fetch: `(url, init?) => Promise<response>`, with `FetchInitLike` (`headers`, `signal`), `FetchResponseLike` (`ok`, `status`, `headers`, `json()`, `text()`) and `ResponseHeadersLike` (`get(name)`) for its parts. The platform `fetch`, a framework's replacement and a test fake all satisfy it. Every request is a GET. The library reads a response through `text()` only; the type still requires `json()`, so a hand-written fake declares both.                                                                                                                                                                                                                    |
+| `resolveFetch`           | `resolveFetch(fetch?)`: the injected fetch, else the platform one; `ConfigError` when neither exists or the given value is not a function. Looked up when a factory runs, never at module load.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `requestJson`            | One GET, one attempt, no limiter: `requestJson(fetch, request)` with a `JsonRequest` `{ provider, url, headers?, timeoutMs?, secrets? }`, resolving with a `JsonResponse` `{ ok, status, headers, data }`. Never throws for an HTTP status; throws `TimeoutError`, `NetworkError` (the request or the body read failed, or `fetch` resolved with something that is not a response) or `ParseError`. Sends no header of its own. On a non-ok status `data` is the parsed error body, or `undefined` when that is not JSON. `timeoutMs` defaults to `DEFAULT_TIMEOUT_MS`; `secrets` are the tokens and keys the request carries outside its URL, taken out of a thrown `NetworkError` or `ParseError`. |
+| `toHttpError`            | `toHttpError(request, response, code?)`: the error for a non-ok response: `RateLimitError` on 429, else `HttpError`, with `retryAfterMs` from `Retry-After` and the provider's error `code` when you pass one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `withTimeout`            | `withTimeout(timeoutMs, run, options?)` runs a function with an abort signal and a deadline. At the deadline the signal aborts and the promise rejects with `TimeoutError`, whether or not the function honours the signal. It fits around any call that may never settle; a `run` that throws synchronously rejects. `options.provider` is carried on the error.                                                                                                                                                                                                                                                                                                                                    |
+| `DEFAULT_TIMEOUT_MS`     | `15000`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `MAX_TIMER_MS`           | `2 ** 31 - 1`, the longest delay a platform timer takes. A timeout budget above it is cut to it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `sleep`                  | Resolves after the given milliseconds; a delay above `MAX_TIMER_MS` is waited out in parts.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `retry`                  | `retry(run, options)` with `RetryOptions` `{ attempts, delay(error, attempt) }`: calls `run(attempt)` until it resolves, `delay` returns `null`, or `attempts` (the first included) is used up; then rethrows the last error unchanged. Rejects with `ConfigError` when `attempts` is not a positive integer.                                                                                                                                                                                                                                                                                                                                                                                        |
+| `httpRetryDelay`         | `httpRetryDelay(options?)`, the standard `delay` for `retry`: retries an `HttpError` with status 429, 500, 502, 503 or 504 after `backoffDelay`. Returns `null` (no retry) when the error's `retryAfterMs` is above `maxMs`, and for everything else, timeouts and network failures included.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `backoffDelay`           | `backoffDelay(attempt, options?)`: `min(retryAfterMs ?? baseMs * 2^attempt, maxMs) + random() * jitterMs`; `attempt` is the 0-based index of the attempt that just failed. Options are `BackoffOptions` plus `retryAfterMs`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `retryAfterExceeds`      | `retryAfterExceeds(retryAfterMs, maxMs?)`: `true` when the server asked for a longer pause than `maxMs` (default `DEFAULT_BACKOFF_MAX_MS`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `DEFAULT_BACKOFF_MAX_MS` | `10000`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `parseRetryAfter`        | `parseRetryAfter(value, now?)`: `Retry-After` in milliseconds, from delta-seconds (fractions accepted) or an HTTP date; `undefined` when missing, unparsable, zero or negative. Of a header sent twice the first value counts. The result is not bounded: cap it before sleeping on it.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `redactUrl`              | Origin and path of a URL; query, fragment and credentials dropped. The path is kept as it is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `redactText`             | `redactText(text, url?, secrets?)`: running text (a foreign error message) with what may be a secret taken out. See below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+`redactText` removes, in this order:
+
+- each value in `secrets`, as given, trimmed, percent-encoded and in base64 (standard and URL-safe
+  alphabet). Values under four characters are skipped;
+- with the request's `url`: each literal occurrence of that URL's query string, fragment, userinfo
+  and parameter values of four characters or more;
+- every URL in the text, cut down as `redactUrl` does, and a bare query string;
+- what follows `Authorization:`, a `Bearer …` or `Basic …` credential of eight characters or more,
+  and the value after a name such as `apikey=`, `api_key:`, `access_token=`, `token=`, `secret=`,
+  `password=`.
+
+Its limits: a secret is found only in those spellings and under those names. Another letter case,
+a value cut in two, a hash, or base64 as part of a longer encoded string are not recognised, and
+text that merely resembles a credential (`token: expected`) loses the word after the name.
 
 `BackoffOptions` defaults: `baseMs` 500, `maxMs` `DEFAULT_BACKOFF_MAX_MS` (also the ceiling for a
 server-named `Retry-After`), `jitterMs` 500, `random` `Math.random` (injectable, a number in
@@ -142,29 +178,40 @@ async function getJson(url: string): Promise<unknown> {
 
 ### `createSemaphore(concurrency)`
 
-At most `concurrency` tasks at once. `createSemaphore(1)` is the serial gate.
+At most `concurrency` tasks at once, as a `Semaphore`. `createSemaphore(1)` is the serial gate. A
+`concurrency` that is not a positive integer throws `ConfigError`.
 
 | Member                | Behaviour                                                                                                                                                          |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `run(task, priority)` | Runs `task` once a slot is free and releases the slot when it settles. Waiters are served by ascending `priority` (default 0), first come first served within one. |
-| `pause(ms)`           | Holds back every task that has not started yet for `ms` from now (the longer of this and a pause already in force).                                                |
+| `pause(ms)`           | Holds back, for `ms` from now (the longer of this and a pause already in force), every task that gets its slot from now on. Running tasks are not touched.         |
 
 Put it around the single request, not around a caller's loop: one logical lookup may fan out
 several requests.
 
 ### `createRateLimiter(options)`
 
-| Option         | Default | Meaning                                             |
-| -------------- | ------- | --------------------------------------------------- |
-| `maxPerWindow` | none    | At most this many dispatches inside any `windowMs`. |
-| `windowMs`     | `1000`  | Length of the sliding window.                       |
-| `minSpacingMs` | `0`     | Minimum gap between two dispatches, start to start. |
+`RateLimiterOptions`, returning a `RateLimiter`:
 
-One of `maxPerWindow` and `minSpacingMs` is required (`ConfigError` otherwise).
+| Option         | Default                      | Meaning                                                                                    |
+| -------------- | ---------------------------- | ------------------------------------------------------------------------------------------ |
+| `maxPerWindow` | none                         | At most this many dispatches inside any span of `windowMs`. A positive integer.            |
+| `windowMs`     | `1000`                       | Length of the sliding window. A positive number.                                           |
+| `minSpacingMs` | `0`                          | Minimum gap between two dispatches, start to start.                                        |
+| `marginMs`     | `DEFAULT_RATE_MARGIN_MS` (5) | Added to `windowMs` and to a positive `minSpacingMs` before either is measured. See below. |
+
+One of `maxPerWindow` and a positive `minSpacingMs` is required; a value outside its range is a
+`ConfigError`.
+
+The margin is what makes the budget hold on a real clock: a clock that counts whole milliseconds
+reads a span up to a millisecond long or short, a timer may fire a millisecond early, and a
+request leaves a moment after its turn was handed out. With the default, a window of 1000 ms is
+measured as 1005 ms and a spacing of 500 ms as 505 ms. `marginMs: 0` gives the bare arithmetic,
+which is right only on a clock a test drives itself.
 
 | Member                       | Behaviour                                                                                                                                                                                                                  |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `acquire(priority)`          | Resolves when the caller may send one request. Ascending priority, first come first served within one. Rejects while blocked.                                                                                              |
+| `acquire(priority)`          | Resolves when the caller may send one request; send at once, the limits are kept between the moments the turns are handed out. Ascending priority (default 0), first come first served within one. Rejects while blocked.  |
 | `pause(ms)`                  | No dispatch for `ms` from now (the longer of this and a pause already in force).                                                                                                                                           |
 | `block(untilEpochMs, error)` | Until that time, every queued waiter and every new `acquire` rejects with `error`: the budget is known to be spent. A call that ends before a block already in force changes nothing: the longer block and its error stay. |
 | `blockedUntil()`             | The epoch milliseconds a block lasts until, or 0.                                                                                                                                                                          |
@@ -177,21 +224,26 @@ there.
 ### `mapWithConcurrency(items, limit, task)`
 
 Runs `task` over `items` with at most `limit` running at once and returns the results in input
-order. The first rejection rejects the whole call. It bounds promise pressure, not request rate:
-the rate belongs to a limiter at the request. After a rejection the other workers finish the item
-they hold and take no further one.
+order; `task` receives `(item, index)`. The first rejection rejects the whole call. It bounds
+promise pressure, not request rate: the rate belongs to a limiter at the request. After a rejection
+the other workers finish the item they hold and take no further one. A `limit` below one runs one
+at a time.
 
 ## The Cache contract
 
-Every caching module takes the same option:
+Every caching module (apple-music, wikidata, wikipedia, identity, ticketmaster) takes the same
+option in its factory configuration. The Wikimedia and MusicBrainz clients store nothing and have
+no such option.
 
-| `cache` option | Result                                                                                         |
-| -------------- | ---------------------------------------------------------------------------------------------- |
-| omitted        | The client creates its own `createMemoryCache()`.                                              |
-| `false`        | Nothing is stored. Concurrent identical calls still share one request.                         |
-| a `Cache`      | Your implementation. Several clients may share one: every key starts with its module's prefix. |
+| `cache` option | Result                                                                                                                                                                              |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| omitted        | The client creates its own `createMemoryCache()`.                                                                                                                                   |
+| `false`        | The client stores nothing; concurrent identical calls still share one request. The Ticketmaster client keeps its own memory (search memo, event index, package memo) empty as well. |
+| a `Cache`      | Your implementation. Several clients may share one: every key starts with its module's prefix.                                                                                      |
 
-`resolveCache(cache)` is the function that implements this rule.
+`resolveCache(cache)` is the function that implements this rule: for `false` it returns a memory
+cache with `maxEntries: 0`. With `cache: false` no stored copy exists, so nothing can answer a
+failed read either.
 
 | Method                                | Returns                         |
 | ------------------------------------- | ------------------------------- |
@@ -229,10 +281,13 @@ The first caller's fetcher and options are the ones that count for a flight. A f
 stored copy younger than its TTL at once and revalidate it in the background (see `quotaBound`);
 callers must not depend on that either way.
 
-`peek` returns the stored copy whatever its age (the caller compares `ageMs` with its own TTL), or
-`null`. `clear(prefixes)` drops the entries whose key starts with one of the prefixes; `clear()`
-drops everything and detaches the requests in flight, which still answer their callers but store
-nothing.
+`peek` returns the stored copy without a TTL check, without fetching and without counting as a
+use: the caller compares `ageMs`, the time since the value was stored, with its own TTL. It returns
+`null` when nothing is stored. How long a copy past its TTL stays visible is the implementation's
+matter: the in-memory default hides one older than its `maxStaleMs`. `clear(prefixes)` drops the
+entries whose key starts with one of the prefixes; requests in flight stay joinable and still store
+their result. `clear()` drops everything and detaches the requests in flight, which still answer
+their callers but store nothing.
 
 ### Wrap options
 
@@ -257,18 +312,19 @@ module.
 Without `refresh`, a stored answer within its lifetime is returned without a request. What happens
 when the request then fails differs by module:
 
-| Module                           | A failed read without `refresh`                                                                                                                                                                                   |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| apple-music, wikidata, wikipedia | Rejects. A stored copy past its lifetime never answers (`neverStale`).                                                                                                                                            |
-| identity                         | `resolveArtistLinks` and `resolveEntityLinks` may answer from the last complete result stored for the artist, even one past its lifetime, and flag it `stale: true` with the `error`. Never from a stored "none". |
-| ticketmaster                     | May answer from a stored copy no older than `staleIfErrorMs` (default and ceiling 24 hours), never after a 401 or 403 and never from a stored miss or an empty result.                                            |
+| Module                           | A failed read without `refresh`                                                                                                                                                                                                                                                         |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| apple-music, wikidata, wikipedia | Rejects. A stored copy past its lifetime never answers (`neverStale`).                                                                                                                                                                                                                  |
+| identity                         | `resolveArtistLinks` and `resolveEntityLinks` may answer from the last complete result stored for the artist, even one past its lifetime but no older than `ttl.maxStaleMs` (default 30 days), and flag it `stale: true` with `staleAgeMs` and the `error`. Never from a stored "none". |
+| ticketmaster                     | May answer from a stored copy no older than `ttl.maxStaleMs` (default and ceiling 24 hours), never after a 401 or 403 and never from a stored miss or an empty result. Each such answer is reported to the `onStale` callback.                                                          |
 
 The details are on each module's page.
 
 ### Keys
 
-Keys are opaque strings. Each carries everything its answer depends on (storefront, language,
-option values) behind a module prefix and an internal version segment:
+Keys are opaque strings of the shape `<module>:<scope>:v1:…`. Each carries everything its answer
+depends on (storefront, language, option values) behind the module prefix, a scope and a version
+segment:
 
 | Module       | Prefix          |
 | ------------ | --------------- |
@@ -278,7 +334,7 @@ option values) behind a module prefix and an internal version segment:
 | identity     | `identity:`     |
 | ticketmaster | `ticketmaster:` |
 
-The prefixes are stable and are what `clear(['ticketmaster:'])` is for. Everything after the prefix
+The prefixes are stable and are what `clear(['apple-music:'])` is for. Everything after the prefix
 is not public API and may change between releases; do not parse it. No key contains an API key or a
 token.
 
@@ -488,9 +544,21 @@ declare const appStore: KeyValueStore;
 // createWikidataClient({ wikimedia, cache }), createAppleMusicClient({ token, cache }), …
 const cache = createPersistentCache(appStore);
 
-// A user signs out, or a provider asks for removal: drop one module's entries.
-cache.clear(['ticketmaster:']);
+// A user signs out: drop one module's entries.
+cache.clear(['apple-music:']);
+
+// Ticketmaster content also lives in the client's own memory. `reset()` empties that and
+// calls `cache.clear(['ticketmaster:'])` on the cache the client was given.
+declare const ticketmaster: { reset(): void }; // your createTicketmasterClient({ apiKey, cache })
+ticketmaster.reset();
 ```
+
+`reset()` on a Ticketmaster client removes all stored Ticketmaster content that client can reach:
+its event index, package memo and search memo, and the cache. Of a cache of the client's own that
+is every entry, of an injected one the `ticketmaster:` entries (other modules' entries stay, and
+another Ticketmaster client on the same cache loses its copies too). A request in flight still
+delivers its answer and, with an injected cache, stores it: call `reset()` while no read is
+running. This adapter's `clear` returns at once and empties the store in the background.
 
 How this adapter keeps the rule "a miss never answers a failure":
 
@@ -510,10 +578,12 @@ Notes for your own adapter:
 
 - Values are JSON-serialisable, and callers treat them as read-only; you may hand every caller the
   same object.
-- A persistent cache keeps provider data on a device. Keep the retention within each provider's
-  terms: entries are not deleted when their TTL ends, so remove what you no longer need with
-  `clear(prefixes)`. For Ticketmaster event data and Apple Music content that means the default
-  lifetimes, not an archive.
+- A persistent cache keeps provider data on a device, and this adapter does not delete an entry
+  when its TTL ends: remove what you no longer need with `clear(prefixes)`. What each provider's
+  documents say about storing its data is in the Terms section of the module's page. Ticketmaster's
+  [API Terms of Use](https://developer.ticketmaster.com/support/terms-of-use/), for one, say not to
+  "Cache or store any Event Content other than for reasonable periods in order to provide the
+  service you are providing".
 - `maxStaleMs` bounds what a failed fetch may be answered from. A module can narrow it per key with
   `staleIfError`; it cannot widen it.
 
@@ -528,10 +598,15 @@ const logger: Logger = {
 };
 ```
 
-`Logger` has two methods, `debug` and `warn`; `console` satisfies it. The default in every module
-is `silentLogger`, which says nothing. The library logs what it does not throw: a throttle it
-backed off from, a fallback it took, an optional read that failed. Log lines carry redacted URLs
-only.
+`Logger` has two methods, `debug(message, context?)` and `warn(message, context?)`; `console`
+satisfies it. The default in every module is `silentLogger`, which says nothing. The library logs
+what it does not throw: a throttle it backed off from, a fallback it took, an optional read that
+failed. Log lines carry redacted URLs only.
+
+A logger never decides whether a read succeeds: every client calls yours behind a guard.
+`safeLogger(logger?)` is that guard for a client of your own. It returns a `Logger` whose methods
+swallow a throw, the rejection of an `async` method, a missing method and a getter that throws;
+without an argument it returns `silentLogger`.
 
 ## User-Agent helper
 
@@ -547,21 +622,32 @@ const checked = assertUserAgent('my-app/1.0.0 (https://example.org/contact)');
 console.log(fromParts === checked); // true
 ```
 
-`createUserAgent` builds `name/version (contact)`; `assertUserAgent` returns the trimmed string or
-throws `ConfigError` naming what is wrong. Rejected are: an empty string, a missing version or
+`createUserAgent` takes `UserAgentParts` and builds `name/version (contact)`: `name` is a token of
+letters, digits, `.`, `_` and `-`, `version` may also contain `+`. `assertUserAgent` returns the
+trimmed string or throws `ConfigError` naming what is wrong. Further product tokens after the
+contact are accepted. Rejected are: an empty string, a missing version or
 contact, a contact that is neither an `http(s)` URL nor an e-mail address, non-ASCII or control
 characters, a browser string (`Mozilla/…` or any `AppleWebKit/`, `Gecko/`, `Chrome/`, `Safari/`,
 `Firefox/` token), and a bare HTTP-library default as the product (`okhttp`, `node`, `node-fetch`,
-`undici`, `axios`, `curl`, `python-requests`, `Dalvik`, `CFNetwork`, `Darwin`).
+`undici`, `axios`, `curl`, `python-requests`, `Dalvik`, `CFNetwork`, `Darwin`). That list is a
+selection of common defaults, not a complete one.
 
-The rule behind it: Wikimedia and MusicBrainz require a client that identifies itself and sort
-generic and browser-like strings into their strictest rate class or refuse them.
+The provider documents behind it: the
+[Wikimedia User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy)
+asks for a User-Agent with the client's name and version and a contact (URL or e-mail address),
+says that requests without one or with a generic one fail with HTTP 403, and says never to copy a
+browser's User-Agent. The [MusicBrainz API documentation](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting)
+gives the form `Application name/<version> ( contact-url-or-email )`. The helper checks the format
+only; it cannot tell whether the contact is yours.
 
 ## Text helpers
 
 - `foldName(value)`: the name-matching fold. NFD, combining marks removed, lower case, outer
   whitespace trimmed, so "Beyoncé" and "beyonce " compare equal. Not locale-aware on purpose.
-- `decodeHtmlEntities(text)`: numeric references and `&nbsp; &amp; &lt; &gt; &quot; &apos;`.
+  Inner whitespace and punctuation stay.
+- `decodeHtmlEntities(text)`: numeric references (decimal and hex) and
+  `&nbsp; &amp; &lt; &gt; &quot; &apos;`. `&nbsp;` becomes a plain space. Other named entities stay
+  as written.
 
 ## Known limitations
 
@@ -578,3 +664,93 @@ Nothing in this module depends on the behaviour of a provider.
 
 The module calls no provider by itself. The limits and duties of each provider are on the page of
 its module.
+
+## Exports
+
+Every name `music-api-toolkit/core` exports; the root entry `music-api-toolkit` exports the same.
+
+### Errors
+
+- `MusicApiError`: base class of every error the library throws on purpose; carries `provider`.
+- `ConfigError`: invalid configuration, thrown when a factory or helper is called.
+- `TimeoutError`: no complete answer within `timeoutMs`.
+- `NetworkError`: `fetch` rejected, the body read failed or the answer is no response.
+- `HttpError`: a non-ok status, with `status`, redacted `url`, `code`, `retryAfterMs`.
+- `RateLimitError`: the `HttpError` for HTTP 429.
+- `ParseError`: an ok status whose body is not JSON, with the redacted `url`.
+- `MusicApiErrorOptions`: `{ provider?, cause? }`, the options of `MusicApiError` and `ConfigError`.
+- `TimeoutErrorOptions`: adds `timeoutMs`.
+- `NetworkErrorOptions`: adds `url` and `secrets`, used for redaction and never stored.
+- `HttpErrorOptions`: adds `status`, `url`, `code`, `retryAfterMs`.
+- `ParseErrorOptions`: adds `url` and `secrets`.
+
+### Transport
+
+- `resolveFetch`: the injected fetch or the platform one.
+- `requestJson`: one GET, one attempt, parsed as JSON.
+- `JsonRequest`: what `requestJson` takes: `provider`, `url`, `headers`, `timeoutMs`, `secrets`.
+- `JsonResponse`: what it resolves with: `ok`, `status`, `headers`, `data`.
+- `toHttpError`: the `HttpError` or `RateLimitError` for a non-ok response.
+- `withTimeout`: runs a function under a deadline with an abort signal.
+- `sleep`: resolves after the given milliseconds.
+- `retry`: repeats a function as its `delay` decides.
+- `RetryOptions`: `attempts` and the `delay` function of `retry`.
+- `httpRetryDelay`: the standard `delay`, for 429, 500, 502, 503 and 504.
+- `backoffDelay`: the exponential delay with jitter and cap.
+- `BackoffOptions`: `baseMs`, `maxMs`, `jitterMs`, `random`.
+- `retryAfterExceeds`: whether a `Retry-After` is above the cap.
+- `parseRetryAfter`: a `Retry-After` header in milliseconds.
+- `redactUrl`: origin and path of a URL.
+- `redactText`: running text with URLs, query values and named secrets taken out.
+
+### Limiters
+
+- `createSemaphore`: at most N tasks at once, by priority.
+- `Semaphore`: its type: `run`, `pause`.
+- `createRateLimiter`: sliding window and minimum spacing, by priority.
+- `RateLimiter`: its type: `acquire`, `pause`, `block`, `blockedUntil`.
+- `RateLimiterOptions`: `maxPerWindow`, `windowMs`, `minSpacingMs`, `marginMs`.
+- `mapWithConcurrency`: maps over a list with bounded concurrency, results in input order.
+
+### Cache
+
+- `Cache`: the caching contract: `wrap`, `peek`, `clear`.
+- `CacheWrapOptions`: the options of `wrap`: `refresh`, `persist`, `shouldPersist`, `ttlFor`,
+  `staleIfError`, `quotaBound`.
+- `CachePeek`: what `peek` resolves with: `value`, `ageMs`.
+- `neverStale`: the `staleIfError` that never lets a stored copy answer a failure.
+- `createMemoryCache`: the in-memory implementation.
+- `MemoryCacheOptions`: `maxEntries`, `maxStaleMs`.
+- `resolveCache`: the cache for a client's `cache` option.
+
+### Logger
+
+- `Logger`: `debug` and `warn`.
+- `silentLogger`: the default, says nothing.
+- `safeLogger`: a logger behind a guard that never throws or rejects.
+
+### Helpers
+
+- `createUserAgent`: builds and validates `name/version (contact)`.
+- `assertUserAgent`: validates a User-Agent string.
+- `UserAgentParts`: `name`, `version`, `contact`.
+- `foldName`: the name-matching fold.
+- `decodeHtmlEntities`: decodes numeric references and six named entities.
+
+### Constants
+
+- `DEFAULT_TIMEOUT_MS`: `15000`, the default request budget.
+- `MAX_TIMER_MS`: `2 ** 31 - 1`, the longest delay a platform timer takes.
+- `DEFAULT_BACKOFF_MAX_MS`: `10000`, the default ceiling of a back-off delay.
+- `DEFAULT_RATE_MARGIN_MS`: `5`, the default `marginMs` of a rate limiter.
+
+### Platform types
+
+- `FetchLike`: any fetch implementation.
+- `FetchInitLike`: the part of `RequestInit` the library sends: `headers`, `signal`.
+- `FetchResponseLike`: the part of `Response` the library reads.
+- `ResponseHeadersLike`: the part of `Headers` the library reads: `get`.
+- `PlatformAbortSignal`: the platform's `AbortSignal` type where one is declared, else
+  `AbortSignalLike`.
+- `AbortSignalLike`: the structural abort signal: `aborted`, `addEventListener`,
+  `removeEventListener`.
