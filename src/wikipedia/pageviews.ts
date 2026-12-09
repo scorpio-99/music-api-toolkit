@@ -1,3 +1,4 @@
+import { neverStale } from '../core/index';
 import { articleId, normalizeArticle, pageviewTitleSegment } from './article';
 import type { WikipediaContext } from './context';
 import { WikipediaResponseError } from './errors';
@@ -121,9 +122,11 @@ async function readSeries(
 		),
 		// A closed monthly window does not change; daily figures are revised for a short
 		// time after they appear.
-		window.granularity === 'monthly' ? context.ttl.pageviewsMonthly : context.ttl.pageviewsDaily,
+		window.granularity === 'monthly' ? context.ttl.pageviewsMonthlyMs : context.ttl.pageviewsDailyMs,
 		() => fetchSeries(context, article, read, options),
-		{ refresh: options?.refresh === true },
+		// A failed read rejects, with or without `refresh`: an old series in place of the
+		// failure would enter a sum as if it were the figure asked for.
+		{ refresh: options?.refresh === true, staleIfError: neverStale },
 	);
 	// A cache may hand every caller the same object; the caller gets one of its own.
 	return {

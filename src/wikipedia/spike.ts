@@ -47,9 +47,17 @@ export function resolveSpikeOptions(options?: WikipediaPageviewSpikeOptions): Re
  * A date no series reports counts as 0 views, and the averages divide by the length of the
  * period, not by the number of days with data.
  *
- * `null`: not enough data to judge (no series, a window shorter than the recent period, or
- * fewer than `minDaysWithData` dates with data). Throws `TypeError` for a series that is not
- * daily or whose window differs from the first one's.
+ * That reading of an absent date holds only for an article that existed on it. The days
+ * before a young article was written are absent too, and counted as zeros they would thin
+ * its baseline until an ordinary week looks like a spike. The baseline is therefore measured
+ * only when it is whole: the window holds all `baselineDays`, and some series reports a date
+ * on or before the baseline's first day. A longer window may carry that proof in front of the
+ * baseline.
+ *
+ * `null`: not enough data to judge (no series, a window shorter than both periods, data that
+ * starts after the baseline's first day, or fewer than `minDaysWithData` dates with data in
+ * the two periods). Throws `TypeError` for a series that is not daily or whose window differs
+ * from the first one's.
  */
 export function measurePageviewSpike(
 	series: readonly WikipediaPageviewSeries[],
@@ -81,24 +89,34 @@ export function measurePageviewSpike(
 	}
 	// Rounded: a day count from UTC midnights is whole, the division only may not be.
 	const windowDays = Math.round((end - start) / DAY_MS) + 1;
-	const baselineLength = Math.min(baselineDays, windowDays - recentDays);
-	if (baselineLength < 1) return null;
+	if (windowDays < recentDays + baselineDays) return null;
+
+	// "YYYYMMDD" strings order like their dates.
+	const baselineStart = formatDay(end - (recentDays + baselineDays - 1) * DAY_MS);
+	let reachesBack = false;
+	for (const date of viewsByDate.keys()) {
+		if (date <= baselineStart) {
+			reachesBack = true;
+			break;
+		}
+	}
+	if (!reachesBack) return null;
 
 	let recent = 0;
 	let baseline = 0;
 	let daysWithData = 0;
-	for (let back = 0; back < recentDays + baselineLength; back++) {
+	for (let back = 0; back < recentDays + baselineDays; back++) {
 		const views = viewsByDate.get(formatDay(end - back * DAY_MS));
 		if (views === undefined) continue;
 		daysWithData++;
 		if (back < recentDays) recent += views;
 		else baseline += views;
 	}
-	// A new article has no baseline to be compared with.
+	// Data on a handful of dates is no series to judge.
 	if (daysWithData < minDaysWithData) return null;
 
 	const recentDailyAverage = recent / recentDays;
-	const baselineDailyAverage = baseline / baselineLength;
+	const baselineDailyAverage = baseline / baselineDays;
 	// No division by zero, and an article that only just appeared is not a spike.
 	const ratio = baselineDailyAverage > 0 ? recentDailyAverage / baselineDailyAverage : null;
 	return {

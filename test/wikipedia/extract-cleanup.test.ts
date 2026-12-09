@@ -34,6 +34,49 @@ describe('pronunciation elements', () => {
 		expect(clean('<p>Example band.</p> <span class="IPA">ˈɛɡ')).toBe('Example band.');
 	});
 
+	it('matches the class in any letter case and as a hyphenated part', () => {
+		expect(clean('<p>Example <span class="ipa">ˈɛɡ</span> plays.</p>')).toBe('Example plays.');
+		expect(clean('<p>Example <SPAN CLASS="nowrap Ipa">ˈɛɡ</SPAN> plays.</p>')).toBe('Example plays.');
+		expect(clean('<p>Example <span class="ext-IPA">ˈɛɡ</span> plays.</p>')).toBe('Example plays.');
+		expect(clean('<p>The <span class="zipalign">tool</span> stays.</p>')).toBe('The tool stays.');
+		expect(clean('<p>The <span class="IPAlabel">word</span> stays.</p>')).toBe('The word stays.');
+	});
+
+	it('removes the language label of an IPA template with its notation, shell included', () => {
+		const html =
+			'<p><b>Beispielband</b> (<span class="IPA-label IPA-label-small">German:</span> <span class="IPA nowrap" lang="de-Latn-fonipa">[ˈbaɪ̯ʃpiːl]</span>) is a German band.</p>';
+		expect(clean(html)).toBe('Beispielband is a German band.');
+		expect(clean(html, { rules: mergeCleanupRules(enBiographyCleanup, deBiographyCleanup) })).toBe(
+			'Beispielband is a German band.',
+		);
+	});
+
+	it('removes a parenthetical that a removed notation emptied', () => {
+		// The label is plain text here; only its notation was marked up.
+		expect(clean('<p>Beispielband (German: <span class="IPA">[ˈbaɪ̯]</span>) is a band.</p>')).toBe(
+			'Beispielband is a band.',
+		);
+		expect(clean('<p>Beispielband (German: [ˈbaɪ̯ʃpiːl]) is a band.</p>')).toBe('Beispielband is a band.');
+		expect(clean('<p>Beispielband (pronounced: /ˈbaɪ̯ʃpiːl/; ) is a band.</p>')).toBe(
+			'Beispielband is a band.',
+		);
+		expect(clean('<p>例 (発音： <span class="IPA">[ɾei]</span>) は日本のバンド。</p>')).toBe(
+			'例 は日本のバンド。',
+		);
+		expect(
+			clean('<p>Example (<span class="IPA">a</span>; <span class="IPA">b</span>, ) plays.</p>'),
+		).toBe('Example plays.');
+	});
+
+	it('keeps a parenthetical that still says something', () => {
+		expect(clean('<p>Example (German: <span class="IPA">[ˈbaɪ̯]</span> or so) plays.</p>')).toBe(
+			'Example (German: or so) plays.',
+		);
+		expect(clean('<p>The ratio (3:1) held, they said (!), for years (see: below).</p>')).toBe(
+			'The ratio (3:1) held, they said (!), for years (see: below).',
+		);
+	});
+
 	it('leaves a pronunciation-titled element alone without rules', () => {
 		const html = '<p>Example (<i title="English pronunciation respelling">ig-ZAM-pul</i>) is a band.</p>';
 		expect(clean(html)).toBe('Example (ig-ZAM-pul) is a band.');
@@ -47,6 +90,12 @@ describe('pronunciation elements', () => {
 		expect(clean(span, { rules: deBiographyCleanup })).toBe('Beispiel ist eine Band.');
 	});
 
+	it('reads the title of <i> and <span> only', () => {
+		const html =
+			'<p>Example <b title="English pronunciation">kept</b> <a title="Help:Pronunciation">too</a>.</p>';
+		expect(clean(html, { rules: enBiographyCleanup })).toBe('Example kept too.');
+	});
+
 	it('reads the title attribute, not any attribute', () => {
 		const html = '<p>Example <span data-note="pronunciation">kept</span> here.</p>';
 		expect(clean(html, { rules: enBiographyCleanup })).toBe('Example kept here.');
@@ -56,8 +105,8 @@ describe('pronunciation elements', () => {
 		const html =
 			'<p>Beispielband (<small>German pronunciation: </small><span class="IPA">[ˈbaɪ̯ʃpiːl]</span>) is a band.</p>';
 		expect(clean(html, { rules: enBiographyCleanup })).toBe('Beispielband is a band.');
-		// Without rules the label is text like any other.
-		expect(clean(html)).toBe('Beispielband (German pronunciation:) is a band.');
+		// A label that ends in a colon with nothing behind it needs no language rule.
+		expect(clean(html)).toBe('Beispielband is a band.');
 	});
 });
 
@@ -73,6 +122,25 @@ describe('markup', () => {
 		expect(result.text).toBe('A B');
 	});
 
+	it('puts a space where a heading stood between two runs of text', () => {
+		expect(clean('First part<h2>Career</h2>second part.')).toBe('First part second part.');
+	});
+
+	it('separates at a line break in every spelling', () => {
+		for (const tag of ['<br>', '<br/>', '<br />', '<BR/>', '<br clear="all"/>']) {
+			expect(clean(`<p>Example is a singer${tag}from Sampletown.</p>`)).toBe(
+				'Example is a singer from Sampletown.',
+			);
+		}
+		expect(clean('<ul><li>One</li><li>Two</li></ul><div/>Three')).toBe('One Two Three');
+	});
+
+	it('does not take a tag name that only starts like a block tag for one', () => {
+		expect(clean('<p>A <b>bold</b><br/>move, <picture>in</picture>deed.</p>')).toBe(
+			'A bold move, indeed.',
+		);
+	});
+
 	it('strips inline tags without a gap and separates blocks', () => {
 		expect(clean('<p><b>The Example Band</b> is <i>very</i> loud.</p><p>It tours.</p>')).toBe(
 			'The Example Band is very loud. It tours.',
@@ -81,6 +149,13 @@ describe('markup', () => {
 
 	it('drops comments', () => {
 		expect(clean('<p>Example band.</p><!-- \nreport <b>x</b> -->')).toBe('Example band.');
+	});
+
+	it('drops a comment before reading elements, so a tag inside it opens nothing', () => {
+		const html =
+			'<p>Example is a singer.<!-- <span class="IPA"> --> She is from Sampletown.</p><!-- <h2> --><p>She tours.</p>';
+		expect(clean(html)).toBe('Example is a singer. She is from Sampletown. She tours.');
+		expect(cleanBiographyExtract(html).truncated).toBe(false);
 	});
 
 	it('decodes entities after stripping, so an escaped tag stays text', () => {
@@ -106,6 +181,26 @@ describe('language rules', () => {
 	it('removes them with the shipped rule sets', () => {
 		expect(clean(en, { rules: enBiographyCleanup })).toBe('Jane Example is a stubborn singer.');
 		expect(clean(de, { rules: deBiographyCleanup })).toBe('Jana Beispiel ist eine Sängerin.');
+	});
+
+	it('removes by prefix only at the start of the parenthetical', () => {
+		const html = '<p>Das Album (bewertet mit 4 * von 5) von Jana (* 1990) erschien 2010.</p>';
+		expect(clean(html, { rules: deBiographyCleanup })).toBe(
+			'Das Album (bewertet mit 4 * von 5) von Jana erschien 2010.',
+		);
+	});
+
+	it('removes a pronunciation label only where the word ends the parenthetical', () => {
+		const rules = enBiographyCleanup;
+		expect(clean('<p>Example (English pronunciation) is a band.</p>', { rules })).toBe(
+			'Example is a band.',
+		);
+		expect(clean('<p>Example (English Pronunciation : ) is a band.</p>', { rules })).toBe(
+			'Example is a band.',
+		);
+		expect(clean('<p>The book (a pronunciation guide for singers) sold well.</p>', { rules })).toBe(
+			'The book (a pronunciation guide for singers) sold well.',
+		);
 	});
 
 	it('matches whole words only', () => {
@@ -178,6 +273,43 @@ describe('phonetic notation in the text', () => {
 	it('does not remove words between slashes because one carries a phonetic letter', () => {
 		const text = 'The pop/rock act from Hawaiʻi plays folk/soul music.';
 		expect(clean(`<p>${text}</p>`)).toBe(text);
+	});
+
+	// One input per condition of the slash rule: each is kept by that condition alone.
+	it('keeps words between spaced slashes: a group needs a phonetic character', () => {
+		const text = 'He plays guitar / bass / drums in the band.';
+		expect(clean(`<p>${text}</p>`)).toBe(text);
+	});
+
+	it('keeps a group that opens inside a word, phonetic letter or not', () => {
+		// ʻ (U+02BB) is in the phonetic range; the group would open behind the "u" of "Kaʻu".
+		const text = 'The duo Kaʻu/Puʻu/ toured the islands.';
+		expect(clean(`<p>${text}</p>`)).toBe(text);
+	});
+
+	it('keeps a group that closes into a word', () => {
+		const text = 'Songs from /Oʻahu/Maui sessions were released.';
+		expect(clean(`<p>${text}</p>`)).toBe(text);
+	});
+
+	it('keeps the slashes of a name, a conjunction and a path', () => {
+		const text =
+			'AC/DC played and/or recorded; see example.org/a/b/c or https://example.org/a/b/c for dates.';
+		expect(clean(`<p>${text}</p>`)).toBe(text);
+		expect(clean('<p>The path a/b/c stays.</p>')).toBe('The path a/b/c stays.');
+	});
+
+	it('removes real notation where all three conditions hold', () => {
+		expect(clean('<p>Example (/ˈɛksəmpəl/) is a band.</p>')).toBe('Example is a band.');
+		expect(clean('<p>Example, /ˈɛksəmpəl/, is a band.</p>')).toBe('Example, is a band.');
+		expect(clean('<p>/ˈɛksəmpəl/ is how AC/DC fans say it.</p>')).toBe('is how AC/DC fans say it.');
+		expect(clean('<p>He plays guitar / bass / drums as Example /ˈɛksəmpəl/ live.</p>')).toBe(
+			'He plays guitar / bass / drums as Example live.',
+		);
+	});
+
+	it('does not read a group across a line break', () => {
+		expect(clean('Example /ˈɛks\nəmpəl/ plays.')).toBe('Example /ˈɛks əmpəl/ plays.');
 	});
 
 	it('removes a bracket group that holds phonetic characters and keeps any other', () => {
@@ -270,6 +402,129 @@ describe('ending on a sentence', () => {
 		// The abbreviation dot would otherwise pass for the end of a sentence.
 		const result = cleanBiographyExtract(`<p>${body} It signed to the label Sample Records (engl.</p>`);
 		expect(result).toEqual({ text: body, truncated: true });
+	});
+
+	it('reports the cut of an unclosed parenthetical when nothing else was cut', () => {
+		expect(cleanBiographyExtract(`<p>${body} (see also</p>`)).toEqual({ text: body, truncated: true });
+	});
+
+	it('drops from the first of two parentheticals that both stay open', () => {
+		const html = `<p>${body} It signed to Sample Records (a label (engl.</p>`;
+		expect(cleanBiographyExtract(html)).toEqual({ text: body, truncated: true });
+		// With the sentence trim out of the way: the outer one is gone too.
+		expect(cleanBiographyExtract(html, { minLengthAfterSentenceTrim: 10_000 })).toEqual({
+			text: `${body} It signed to Sample Records`,
+			truncated: true,
+		});
+	});
+
+	describe('an unmatched "(" that is not at the end', () => {
+		const tail = prose(3);
+
+		it('keeps the text behind an emoticon when pairs follow', () => {
+			const text = `Example is a singer :-( who wrote a hit (in 1990) and toured (in 1991). ${tail}`;
+			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({
+				// Healing closes the gaps around the bracket; nothing behind it is lost.
+				text: text.replace(' :-( who', ':-(who'),
+				truncated: false,
+			});
+		});
+
+		it('keeps the text behind a "(" inside a quoted title', () => {
+			const text = `Example released "Smile:(" in 2001 (her debut). ${tail} She lives in Sampletown.`;
+			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+		});
+
+		it('keeps a parenthetical that lost its close but is followed by a closed one', () => {
+			const text = `Example is a singer (from Sampletown. She wrote a hit (in 2010). ${tail}`;
+			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+		});
+
+		it('keeps an open parenthetical that holds a closed pair, and trims at the sentence', () => {
+			const text = `${tail} It signed to Sample Records (a label (founded 1990) from`;
+			expect(cleanBiographyExtract(`<p>${text}...</p>`)).toEqual({ text: tail, truncated: true });
+			// Uncut where the trim is not allowed: the "(" is not what ends the text.
+			expect(cleanBiographyExtract(`<p>${text}</p>`, { minLengthAfterSentenceTrim: 10_000 }).text).toBe(
+				text,
+			);
+		});
+
+		it('keeps everything when the bracket whose partner is missing comes first of many', () => {
+			const text = `(Example is a band. It played (loud) and (fast) in 2001 (and 2002). ${tail}`;
+			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+		});
+
+		it('is not misled by a ")" without a partner', () => {
+			const text = `The band played a) rock, b) pop and c) folk. ${tail}`;
+			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+			// The open parenthetical behind the last ")" is still dropped.
+			expect(cleanBiographyExtract(`<p>${text} It signed (engl.</p>`)).toEqual({
+				text,
+				truncated: true,
+			});
+		});
+
+		it('leaves a text that ends on a closed parenthetical alone', () => {
+			const text = `${tail} (See also the tour.)`;
+			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+		});
+	});
+
+	it('takes closing quotes and brackets behind the terminator for the end of a sentence', () => {
+		for (const ending of [
+			'"a triumph."',
+			'“a triumph.”',
+			'«a triumph.»',
+			"'a triumph.'",
+			'(a triumph.)',
+			'[a triumph!]',
+		]) {
+			const text = `${body} Critics called the record ${ending}`;
+			expect(cleanBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+		}
+		// A closing mark behind an unfinished sentence finishes nothing.
+		expect(cleanBiographyExtract(`<p>${body} Critics called the record "a triumph"</p>`)).toEqual({
+			text: body,
+			truncated: true,
+		});
+	});
+
+	it('keeps the last sentence in front of the single-character marker', () => {
+		expect(cleanBiographyExtract(`<p>${body}</p>…`)).toEqual({ text: body, truncated: true });
+		expect(cleanBiographyExtract(`<p>${body}… </p>`)).toEqual({ text: body, truncated: true });
+	});
+
+	describe('the default minimum a cut must leave', () => {
+		/** One sentence of exactly `length` characters. */
+		const sentence = (length: number) => `A${'a'.repeat(length - 2)}.`;
+		const tail = ' And then a tail without an end';
+
+		it('is 122 characters: a cut that leaves 121 is not made', () => {
+			const kept = sentence(121);
+			expect(cleanBiographyExtract(`<p>${kept}${tail}</p>`)).toEqual({
+				text: `${kept}${tail}`,
+				truncated: false,
+			});
+			expect(cleanBiographyExtract(`<p>${kept}${tail}...</p>`)).toEqual({
+				text: `${kept}${tail}`,
+				truncated: true,
+			});
+		});
+
+		it('a cut that leaves exactly 122 is made', () => {
+			const kept = sentence(122);
+			expect(cleanBiographyExtract(`<p>${kept}${tail}</p>`)).toEqual({ text: kept, truncated: true });
+			expect(cleanBiographyExtract(`<p>${sentence(123)}${tail}</p>`).text).toHaveLength(123);
+		});
+
+		it('counts the kept text, not the position of the terminator', () => {
+			// Two sentences of 61 characters and the joining space: 123 kept.
+			const two = `${sentence(61)} ${sentence(61)}`;
+			expect(cleanBiographyExtract(`<p>${two}${tail}</p>`).text).toBe(two);
+			const short = `${sentence(60)} ${sentence(60)}`;
+			expect(short).toHaveLength(121);
+			expect(cleanBiographyExtract(`<p>${short}${tail}</p>`).text).toBe(`${short}${tail}`);
+		});
 	});
 
 	it('does not take a dot inside a number or a name for a sentence end', () => {

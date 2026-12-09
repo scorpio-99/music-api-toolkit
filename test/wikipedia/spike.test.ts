@@ -56,19 +56,79 @@ describe('measurePageviewSpike', () => {
 	});
 
 	it('too few days with data is no judgement', () => {
-		const young = dailySeries(EN, WINDOW, (_day, back) => (back < 29 ? 500 : undefined));
-		expect(measurePageviewSpike([young])).toBeNull();
-		const justEnough = dailySeries(EN, WINDOW, (_day, back) => (back < 30 ? 500 : undefined));
-		expect(measurePageviewSpike([justEnough])).not.toBeNull();
+		// The first baseline day carries data, so the article is old enough; the count decides.
+		const sparse = (days: number) =>
+			dailySeries(EN, WINDOW, (_day, back) => (back === 59 || back < days - 1 ? 500 : undefined));
+		expect(measurePageviewSpike([sparse(29)])).toBeNull();
+		expect(measurePageviewSpike([sparse(30)])).not.toBeNull();
 		expect(measurePageviewSpike([])).toBeNull();
 	});
 
 	it('divides by the length of the period, not by the days with data', () => {
 		// 30 baseline days carry data, 23 are absent and count as 0.
-		const gappy = dailySeries(EN, WINDOW, (_day, back) => (back < 7 ? 265 : back < 37 ? 53 : undefined));
+		const gappy = dailySeries(EN, WINDOW, (_day, back) =>
+			back < 7 ? 265 : back < 36 || back === 59 ? 53 : undefined,
+		);
 		expect(measurePageviewSpike([gappy])).toMatchObject({
 			recentDailyAverage: 265,
 			baselineDailyAverage: 30,
+		});
+	});
+
+	it('a young article is no judgement: its baseline is shorter than the one asked for', () => {
+		// 32 days old, 130 views a day in the last week against 100 before: a ratio of 1.3.
+		// With the 28 days before the article existed counted as zeros the baseline average
+		// would be 47 and the ratio 2.76.
+		const young = dailySeries(EN, WINDOW, (_day, back) =>
+			back >= 32 ? undefined : back < 7 ? 130 : 100,
+		);
+		expect(measurePageviewSpike([young])).toBeNull();
+		// Even a real rise is not judged on a part of the baseline.
+		const risen = dailySeries(EN, WINDOW, (_day, back) =>
+			back >= 32 ? undefined : back < 7 ? 500 : 100,
+		);
+		expect(measurePageviewSpike([risen])).toBeNull();
+		expect(measurePageviewSpike([risen], { minDaysWithData: 1 })).toBeNull();
+	});
+
+	it('the baseline is whole from its first day on, and only from there', () => {
+		const from = (oldest: number) =>
+			dailySeries(EN, WINDOW, (_day, back) => (back > oldest ? undefined : back < 7 ? 300 : 100));
+		// One day short of the 53: the oldest date with data is the second baseline day.
+		expect(measurePageviewSpike([from(58)])).toBeNull();
+		expect(measurePageviewSpike([from(59)])).toMatchObject({ baselineDailyAverage: 100, ratio: 3 });
+		// A shorter baseline asked for is whole with less history.
+		expect(measurePageviewSpike([from(36)], { baselineDays: 30 })).toMatchObject({ ratio: 3 });
+		expect(measurePageviewSpike([from(35)], { baselineDays: 30 })).toBeNull();
+	});
+
+	it('absent days inside the life of an article still count as zero', () => {
+		// Every second baseline day is absent; the first one is there.
+		const sparse = dailySeries(EN, WINDOW, (_day, back) =>
+			back < 7 ? 200 : back % 2 === 1 ? 100 : undefined,
+		);
+		const spike = measurePageviewSpike([sparse], { minDaysWithData: 30 });
+		expect(spike?.baselineDailyAverage).toBeCloseTo((27 * 100) / 53, 6);
+		expect(spike?.spiking).toBe(true);
+	});
+
+	it('one edition reaching back is proof enough for the sum', () => {
+		const old = steps(100, 100);
+		const young = dailySeries(DE, WINDOW, (_day, back) => (back < 20 ? 100 : undefined));
+		expect(measurePageviewSpike([young])).toBeNull();
+		expect(measurePageviewSpike([old, young])).toMatchObject({ recentDailyAverage: 200 });
+	});
+
+	it('data in front of the baseline, in a longer window, proves the article existed', () => {
+		const longer = { start: '20231225', end: '20240229' };
+		// Data on the first day of the window only, then from the 20th day before the end.
+		const series = dailySeries(EN, longer, (day, back) =>
+			day === '20231225' ? 5 : back < 7 ? 300 : back < 20 ? 100 : undefined,
+		);
+		expect(measurePageviewSpike([series], { minDaysWithData: 20 })).toMatchObject({
+			recentDailyAverage: 300,
+			// 13 days of 100 over the 53-day period; the day in front of it is not summed.
+			baselineDailyAverage: 1300 / 53,
 		});
 	});
 
@@ -124,14 +184,21 @@ describe('measurePageviewSpike', () => {
 		});
 	});
 
-	it('uses the days there are when the window is shorter than both periods', () => {
+	it('a window that does not hold both periods is no judgement', () => {
+		// 29 days: the recent 7 and 22 of the 53 baseline days.
 		const short = dailySeries(EN, { start: '20240201', end: '20240229' }, (_day, back) =>
 			back < 7 ? 300 : 100,
 		);
-		expect(measurePageviewSpike([short], { minDaysWithData: 20 })).toMatchObject({
+		expect(measurePageviewSpike([short], { minDaysWithData: 20 })).toBeNull();
+		// The same days are a whole window for periods that fit into them.
+		expect(measurePageviewSpike([short], { baselineDays: 22, minDaysWithData: 20 })).toMatchObject({
 			baselineDailyAverage: 100,
 			ratio: 3,
 		});
+		expect(measurePageviewSpike([short], { baselineDays: 23, minDaysWithData: 20 })).toBeNull();
+		// A point dated in front of the window does not stand in for the days it lacks.
+		const stray = { ...short, points: [{ date: '20240101', views: 100 }, ...short.points] };
+		expect(measurePageviewSpike([stray], { minDaysWithData: 20 })).toBeNull();
 		const tiny = dailySeries(EN, { start: '20240223', end: '20240229' }, () => 300);
 		expect(measurePageviewSpike([tiny], { minDaysWithData: 1 })).toBeNull();
 	});
