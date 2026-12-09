@@ -1,6 +1,6 @@
 import { isQid } from '../wikidata/index';
 import { assertAppleArtistId } from './apple-urls';
-import { APPLE_ARTIST_ID_PROPERTY, type IdentityContext } from './context';
+import { APPLE_ARTIST_ID_PROPERTY, readOptionsOf, type IdentityContext } from './context';
 import { readOriginQid, selectTitles } from './entity-details';
 import { musicBrainzLinksKey } from './keys';
 import type { ArtistArticleTitles, ArtistLinks, IdentityReadOptions } from './types';
@@ -22,8 +22,15 @@ async function storedBridgedQid(context: IdentityContext, appleArtistId: string)
 /**
  * The titles-only path for lists and grids: the search, the sitelinks and — only when the
  * item has an article outside `languages`, the one case a home edition can add a title — the
- * origin claim. Never MusicBrainz, never the name match. Every read is the cached one the
- * full resolve shares, so nothing here has a key of its own.
+ * origin claim. Never MusicBrainz, never the name match.
+ *
+ * Caches read: the Wikidata client's own entries for the Apple id search, the sitelinks and
+ * the P495 / P27 claims (the same entries the full resolve fills, each within its lifetime;
+ * a failed read rejects, an expired entry never answers), and — only when that search
+ * answered "no item" — the bridge's MusicBrainz-enabled links entry for this artist, read
+ * for its item id alone and at ANY age. Nothing here has a key of its own and nothing is
+ * written to the bridge's cache. `refresh` renews the Wikidata reads; the stored item id of
+ * the MusicBrainz-enabled entry is used as it is, because this path never asks MusicBrainz.
  */
 export async function getArticleTitles(
 	context: IdentityContext,
@@ -31,11 +38,11 @@ export async function getArticleTitles(
 	options: IdentityReadOptions & { knownQid?: string | null } = {},
 ): Promise<ArtistArticleTitles | null> {
 	const id = assertAppleArtistId(appleArtistId);
-	const { priority } = options;
+	const read = readOptionsOf(options);
 
 	let qid = isQid(options.knownQid) ? options.knownQid : null;
 	if (qid === null) {
-		const hit = await context.wikidata.findEntityByExternalId(APPLE_ARTIST_ID_PROPERTY, id, { priority });
+		const hit = await context.wikidata.findEntityByExternalId(APPLE_ARTIST_ID_PROPERTY, id, read);
 		// An item without any sitelink has no article: answered without a second request.
 		if (hit !== null && hit.sitelinkCount <= 0) return null;
 		qid = hit === null ? await storedBridgedQid(context, id) : hit.qid;
@@ -43,12 +50,12 @@ export async function getArticleTitles(
 	}
 
 	const sitelinks = (
-		await context.wikidata.getSitelinks([qid], { languages: context.sitelinkLanguages, priority })
+		await context.wikidata.getSitelinks([qid], { ...read, languages: context.sitelinkLanguages })
 	)[qid];
 	if (sitelinks === null || sitelinks === undefined) return null;
 
 	const outside = Object.keys(sitelinks.titles).some((language) => !context.languages.includes(language));
-	const originQid = outside ? await readOriginQid(context, sitelinks.qid, priority) : null;
+	const originQid = outside ? await readOriginQid(context, sitelinks.qid, read) : null;
 	const selected = selectTitles(context, sitelinks.titles, originQid);
 	if (Object.keys(selected.titles).length === 0) return null;
 	// A home edition that is one of `languages` is not reported: it would be known only for

@@ -1,7 +1,7 @@
 import { MusicApiError, type Cache, type Logger } from '../core/index';
 import type { MusicBrainzClient } from '../musicbrainz/index';
-import type { WikidataClient } from '../wikidata/index';
-import type { ArtistLinks, ArtistLinksResult } from './types';
+import type { WikidataClient, WikidataReadOptions } from '../wikidata/index';
+import type { ArtistLinks, ArtistLinksResult, IdentityReadOptions } from './types';
 
 /** What every part of one bridge works with. */
 export interface IdentityContext {
@@ -46,18 +46,21 @@ export class PartialLinksSignal extends MusicApiError {
 	readonly links: ArtistLinks;
 	readonly reason: unknown;
 
-	constructor(links: ArtistLinks, reason: unknown) {
-		super('identity: an optional read failed', { provider: 'identity', cause: reason });
+	constructor(message: string, options: { links: ArtistLinks; reason: unknown }) {
+		super(message, { provider: 'identity', cause: options.reason });
 		this.name = 'PartialLinksSignal';
-		this.links = links;
-		this.reason = reason;
+		this.links = options.links;
+		this.reason = options.reason;
 	}
 }
 
-/** For the cached reads whose stored copy must never paper over a failure by itself: the
- *  bridge decides what an old copy may answer, per key. */
-export function neverStale(): boolean {
-	return false;
+export function partialSignal(links: ArtistLinks, reason: unknown): PartialLinksSignal {
+	return new PartialLinksSignal('identity: an optional read failed', { links, reason });
+}
+
+/** What of a call's options every read below it carries: the priority and the refresh. */
+export function readOptionsOf(options: IdentityReadOptions | undefined): WikidataReadOptions {
+	return { priority: options?.priority, refresh: options?.refresh === true };
 }
 
 const URL_HOST_PATTERN = /^https?:\/\/([^/?#]+)/i;
@@ -94,6 +97,11 @@ export function answeredResult(links: ArtistLinks): ArtistLinksResult {
 
 export function partialResult(signal: PartialLinksSignal): ArtistLinksResult {
 	return { status: 'found', links: signal.links, partial: true, error: signal.reason };
+}
+
+/** The last complete copy, answering a lookup that failed or came back partial. */
+export function staleResult(links: ArtistLinks, error: unknown): ArtistLinksResult {
+	return { status: 'found', links, partial: false, stale: true, error };
 }
 
 export function failedResult(error: unknown): ArtistLinksResult {

@@ -155,8 +155,8 @@ describe('optional reads', () => {
 });
 
 describe('a stored complete copy past its lifetime', () => {
-	/** The Wikidata client stores nothing here, so every later read really fails: with its own
-	 *  cache it would answer a failed read from ITS stale copy first. */
+	/** The Wikidata client stores nothing here, so every read of the later call reaches the
+	 *  fake network and the routes decide which of them fail. */
 	function agedWorld(routes: Parameters<typeof createWorld>[0]) {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		return createWorld(routes, {
@@ -181,8 +181,10 @@ describe('a stored complete copy past its lifetime', () => {
 		expect(later).toMatchObject({
 			status: 'found',
 			partial: false,
+			stale: true,
 			links: { wikidataQid: Q1, mbid: MBID_A },
 		});
+		expect(later.error).toBeDefined();
 	});
 
 	it('answers instead of "failed"', async () => {
@@ -198,8 +200,10 @@ describe('a stored complete copy past its lifetime', () => {
 		expect(later).toMatchObject({
 			status: 'found',
 			partial: false,
+			stale: true,
 			links: { wikidataQid: Q1, titles: { en: 'Example Artist' } },
 		});
+		expect(later.error).toBeDefined();
 	});
 
 	it('never lets a stored "none" answer a failure', async () => {
@@ -218,7 +222,8 @@ describe('a stored complete copy past its lifetime', () => {
 		await world.bridge.resolveArtistLinks(APPLE_ID);
 		const requests = world.sent.length;
 		vi.setSystemTime(Date.now() + 6 * DAY_MS);
-		await world.bridge.resolveArtistLinks(APPLE_ID);
+		const again = await world.bridge.resolveArtistLinks(APPLE_ID);
 		expect(world.sent).toHaveLength(requests);
+		expect(again.stale).toBeUndefined();
 	});
 });

@@ -1,7 +1,12 @@
 import { MusicApiError, sleep } from '../core/index';
 import { isMbid } from '../musicbrainz/index';
-import { bestClaim, itemIdOf, yearOf, type WikidataEntitySitelinks } from '../wikidata/index';
-import type { WikimediaRequestPriority } from '../wikimedia/index';
+import {
+	bestClaim,
+	itemIdOf,
+	yearOf,
+	type WikidataEntitySitelinks,
+	type WikidataReadOptions,
+} from '../wikidata/index';
 import { MUSICBRAINZ_ARTIST_ID_PROPERTY, type IdentityContext } from './context';
 import type { ArtistLinks } from './types';
 
@@ -36,11 +41,11 @@ function mbidOf(value: unknown): string | null {
 async function readSitelinks(
 	context: IdentityContext,
 	qid: string,
-	priority: WikimediaRequestPriority | undefined,
+	read: WikidataReadOptions,
 ): Promise<WikidataEntitySitelinks | null> {
 	const answers = await context.wikidata.getSitelinks([qid], {
+		...read,
 		languages: context.sitelinkLanguages,
-		priority,
 	});
 	const answer = answers[qid];
 	// `null` is the statement "no such item". No entry at all is no statement.
@@ -57,13 +62,13 @@ async function readSitelinks(
 export async function readSitelinksWithRetry(
 	context: IdentityContext,
 	qid: string,
-	priority: WikimediaRequestPriority | undefined,
+	read: WikidataReadOptions,
 ): Promise<WikidataEntitySitelinks | null> {
 	try {
-		return await readSitelinks(context, qid, priority);
+		return await readSitelinks(context, qid, read);
 	} catch {
 		await sleep(SITELINKS_RETRY_DELAY_MS);
-		return readSitelinks(context, qid, priority);
+		return readSitelinks(context, qid, read);
 	}
 }
 
@@ -72,14 +77,14 @@ export async function readSitelinksWithRetry(
 export async function readOriginQid(
 	context: IdentityContext,
 	qid: string,
-	priority: WikimediaRequestPriority | undefined,
+	read: WikidataReadOptions,
 ): Promise<string | null> {
 	const origin = bestClaim(
-		await context.wikidata.getClaims(qid, COUNTRY_OF_ORIGIN_PROPERTY, { priority }),
+		await context.wikidata.getClaims(qid, COUNTRY_OF_ORIGIN_PROPERTY, read),
 		itemIdOf,
 	);
 	if (origin !== null) return origin;
-	return bestClaim(await context.wikidata.getClaims(qid, CITIZENSHIP_PROPERTY, { priority }), itemIdOf);
+	return bestClaim(await context.wikidata.getClaims(qid, CITIZENSHIP_PROPERTY, read), itemIdOf);
 }
 
 /** The titles a result carries: the configured languages that exist, in their order, plus
@@ -114,10 +119,10 @@ export function selectTitles(
 export async function readEntityDetails(
 	context: IdentityContext,
 	qid: string,
-	priority: WikimediaRequestPriority | undefined,
+	read: WikidataReadOptions,
 	withMbid = true,
 ): Promise<EntityDetailsRead> {
-	const sitelinks = await readSitelinksWithRetry(context, qid, priority);
+	const sitelinks = await readSitelinksWithRetry(context, qid, read);
 	if (sitelinks === null) return { details: null, complete: true };
 	// A redirected (merged) item answers under its target: the claims are read there.
 	const item = sitelinks.qid;
@@ -137,27 +142,24 @@ export async function readEntityDetails(
 
 	async function readMbid(): Promise<string | null> {
 		if (!withMbid) return null;
-		return bestClaim(
-			await wikidata.getClaims(item, MUSICBRAINZ_ARTIST_ID_PROPERTY, { priority }),
-			mbidOf,
-		);
+		return bestClaim(await wikidata.getClaims(item, MUSICBRAINZ_ARTIST_ID_PROPERTY, read), mbidOf);
 	}
 	async function readActiveSince(): Promise<number | null> {
-		const inception = bestClaim(await wikidata.getClaims(item, INCEPTION_PROPERTY, { priority }), yearOf);
+		const inception = bestClaim(await wikidata.getClaims(item, INCEPTION_PROPERTY, read), yearOf);
 		if (inception !== null) return inception;
-		return bestClaim(await wikidata.getClaims(item, WORK_PERIOD_START_PROPERTY, { priority }), yearOf);
+		return bestClaim(await wikidata.getClaims(item, WORK_PERIOD_START_PROPERTY, read), yearOf);
 	}
 
 	const [mbid, activeSince, originQid] = await Promise.all([
 		optional(readMbid),
 		optional(readActiveSince),
-		optional(() => readOriginQid(context, item, priority)),
+		optional(() => readOriginQid(context, item, read)),
 	]);
 	let origin: ArtistLinks['origin'] = null;
 	if (originQid !== null) {
 		const label = await optional(
 			async () =>
-				(await wikidata.getLabels([originQid], { languages: context.languages, priority }))[
+				(await wikidata.getLabels([originQid], { ...read, languages: context.languages }))[
 					originQid
 				] ?? null,
 		);

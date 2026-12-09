@@ -102,6 +102,33 @@ describe('the name match is opt-in', () => {
 		expect(artistName).toHaveBeenCalledTimes(1);
 	});
 
+	it.each(['when-unbridged', 'when-unbridged-or-no-mbid'] as const)(
+		'calls a name thunk at most once per call, and in %s not for an artist the search names',
+		async (musicBrainz) => {
+			const artistName = vi.fn(async () => NAME);
+			const options = { allowNameMatch: true, artistName, musicBrainz };
+
+			const unbridged = createWorld(matchable());
+			await expect(unbridged.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
+				links: { matchedBy: 'name' },
+			});
+			expect(artistName).toHaveBeenCalledTimes(1);
+			// The stored match is looked up by the name and then answers: one read again.
+			await unbridged.bridge.resolveArtistLinks(APPLE_ID, options);
+			expect(artistName).toHaveBeenCalledTimes(2);
+
+			if (musicBrainz === 'when-unbridged') {
+				artistName.mockClear();
+				const bridged = createWorld({
+					[SEARCH]: searchHit(Q1, 3),
+					[`sitelinks:${Q1}`]: sitelinks(Q1, { en: NAME }),
+				});
+				await bridged.bridge.resolveArtistLinks(APPLE_ID, options);
+				expect(artistName).not.toHaveBeenCalled();
+			}
+		},
+	);
+
 	it('stays closed when the Apple id search failed, and does not ask that search again', async () => {
 		const world = createWorld(matchable({ [SEARCH]: errorBody(DB_ERROR) }));
 		await expect(

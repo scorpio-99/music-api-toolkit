@@ -45,9 +45,12 @@ export function entityLinksKey(config: string, qid: string): string {
 	return `identity:links-qid:v1:${config}:${qid}`;
 }
 
-/** Never an identifier key: a call without the name match can then never read a guess. */
-export function nameMatchKey(config: string, appleArtistId: string): string {
-	return `identity:name:v1:${config}:${appleArtistId}`;
+/** Never an identifier key: a call without the name match can then never read a guess.
+ *  `foldedName` is the name under `foldName`, the form the guard compares: the verdict is a
+ *  statement about that name, and another spelling of the artist must not be answered by it.
+ *  Last, because it is free text and may contain the separator. */
+export function nameMatchKey(config: string, appleArtistId: string, foldedName: string): string {
+	return `identity:name:v2:${config}:${appleArtistId}:${foldedName}`;
 }
 
 /** The MusicBrainz artist id behind the Apple URL forms (`null` = none stored). */

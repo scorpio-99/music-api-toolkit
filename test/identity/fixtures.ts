@@ -11,7 +11,7 @@ import {
 	type IdentityBridgeConfig,
 } from '../../src/identity/index';
 import type { MusicBrainzArtistUrlRelation, MusicBrainzClient } from '../../src/musicbrainz/index';
-import { createWikidataClient } from '../../src/wikidata/index';
+import { createWikidataClient, type WikidataTtlConfig } from '../../src/wikidata/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import type { FakeResponseInit } from '../core/helpers';
 import { fakeResponse } from '../core/helpers';
@@ -180,11 +180,12 @@ export interface WorldOptions {
 	musicbrainz?: false;
 	/** `false`: the Wikidata client stores nothing, so every read reaches the fake network. */
 	wikidataCache?: false;
+	wikidataTtl?: Partial<WikidataTtlConfig>;
 	cache?: RecordingCache;
 }
 
 /**
- * A bridge over the real Wikidata and Wikimedia clients (pacing off), a fetch answered from
+ * A bridge over the real Wikidata and Wikimedia clients (pacing out of the way), a fetch answered from
  * `routes`, and an injected MusicBrainz client. An unrouted claims read answers "no such
  * statement"; any other unrouted request answers HTTP 500, so a test never passes on a
  * request it did not expect.
@@ -198,7 +199,7 @@ export function createWorld(routes: Routes, options: WorldOptions = {}): World {
 
 	const wikimedia = createWikimediaClient({
 		userAgent: 'example-app/1.0 (https://example.org/contact)',
-		limits: { minIntervalMs: 0 },
+		limits: { minIntervalMs: 0, requestsPerSecond: 1_000 },
 		slowRequest: false,
 		backoff: { baseMs: 1, maxMs: 1 },
 		fetch: async (url) => {
@@ -219,6 +220,7 @@ export function createWorld(routes: Routes, options: WorldOptions = {}): World {
 	const wikidata = createWikidataClient({
 		wikimedia,
 		cache: options.wikidataCache === false ? false : cache,
+		ttl: options.wikidataTtl,
 	});
 	const bridge = createIdentityBridge({
 		wikidata,
