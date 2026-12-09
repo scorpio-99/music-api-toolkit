@@ -25,6 +25,7 @@ export type {
 	WikipediaPageviewSeries,
 	WikipediaPageviewSpike,
 	WikipediaPageviewSpikeOptions,
+	WikipediaPageviewSpikeReadOptions,
 	WikipediaPageviewTotal,
 	WikipediaPageviewWindow,
 	WikipediaRequestOptions,

@@ -192,6 +192,14 @@ export interface WikipediaPageviewSpikeOptions {
 	minDaysWithData?: number;
 }
 
+/** What `getPageviewSpike` takes: the measure's options, the request options, and which
+ *  traffic is counted (defaults: the client's `pageviews.access` / `pageviews.agent`). */
+export interface WikipediaPageviewSpikeReadOptions
+	extends
+		WikipediaPageviewSpikeOptions,
+		WikipediaRequestOptions,
+		Pick<WikipediaPageviewDefaults, 'access' | 'agent'> {}
+
 export interface WikipediaPageviewSpike {
 	recentDailyAverage: number;
 	baselineDailyAverage: number;
@@ -264,10 +272,11 @@ export interface WikipediaClient {
 		options?: WikipediaPageviewOptions,
 	): Promise<WikipediaPageviewTotal>;
 	/** `measurePageviewSpike` over a daily window of `recentDays + baselineDays` for the
-	 *  articles, read one after another. `null`: not enough data to judge (no article, too few
+	 *  articles, read one after another. `access` / `agent` pick the traffic counted, like on
+	 *  the other pageview reads; an unknown value rejects with `TypeError`. `null`: not enough data to judge (no article, too few
 	 *  days with data, or data that does not reach back over the whole baseline). */
 	getPageviewSpike(
 		articles: readonly WikipediaArticle[],
-		options?: WikipediaPageviewSpikeOptions & WikipediaRequestOptions,
+		options?: WikipediaPageviewSpikeReadOptions,
 	): Promise<WikipediaPageviewSpike | null>;
 }
