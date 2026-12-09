@@ -54,22 +54,36 @@ repository.
 - `musicbrainz`: `maxCooldownWaitMs` (default 10 000): a `Retry-After` pause above it rejects
   calls unsent, for at most 5 minutes.
 - `identity`: `IdentityTtlConfig`; `refresh` on `IdentityReadOptions`; a failed lookup answered
-  from a stored complete result is flagged `stale` on `ArtistLinksResult`; the name-match verdict
-  is stored per folded name.
+  from a stored complete result is flagged `stale` on `ArtistLinksResult`, with `staleAgeMs`, and
+  only up to `ttl.maxStaleMs` old (default 30 days); the name-match verdict is stored per folded
+  name; `be-x-old` and `nb` in `languages` are read as the editions `be-tarask` and `no`, and
+  labels and the name search use the language code of an edition not named after its language
+  (`zh-min-nan` → `nan`, `no` → `nb`, `simple` → `en`, …).
 - `wikipedia`: `ttl` fields `biographyMs`, `biographyMissMs`, `pageviewsMonthlyMs`,
   `pageviewsDailyMs`; types `WikipediaTtlConfig`, `WikipediaRequestPriority`,
   `WikipediaPageviewAccess`, `WikipediaPageviewAgent`; `minLengthAfterSentenceTrim` defaults to
   122; reads never answer a failure from a stored copy; `measurePageviewSpike` returns `null`
-  without a full baseline; `attribution.truncated` is `true` for an intro-only extract.
+  without a full baseline; `attribution.truncated` is `true` for an intro-only extract; every
+  `ConfigError` carries `provider: 'wikipedia'`; `getPageviewSpike` takes a per-call `access` and
+  `agent` (`WikipediaPageviewSpikeReadOptions`).
 - `apple-music`: `AppleMusicTtlConfig` fields end in `Ms`; `tokenTimeoutMs`; the `'expiring'`
   token ask is paced to once per 60 seconds; `getPlaylistTracks`; `AppleMusicNested`,
   `AppleMusicArtistViewResources`; `AppleMusicArtworkSize.crop`; a relationship or view 404
   without code 40403 is an empty page; a `Retry-After` above `retry.maxDelayMs` is not retried;
-  `request()` keeps its own cache entries.
+  `request()` keeps its own cache entries; `getAlbumTracks` and `getPlaylistTracks` follow
+  `tracks.next` and return `AppleMusicTrackList` (`{ data, truncated, next? }`) instead of an
+  array, with `maxPages` (`AppleMusicTracksOptions`, default `APPLE_MUSIC_TRACK_PAGE_CAP`); a
+  final 429 is `AppleMusicRateLimitError` (extends `RateLimitError`; `path`, `storefront`,
+  `title`, `detail`); `path` on the errors and on the `onUnauthorized` event carries no query; a
+  per-call `cache.ttlMs` that is negative or not finite is a `RangeError`.
 - `ticketmaster`: `TicketmasterConfig` is renamed `TicketmasterClientConfig`; `ttl` fields
   `eventsMs`, `eventMs`, `searchMs`, `attractionCandidatesMs`, `attractionMissMs`,
   `emptyArtistEventsMs`, `venuesMs`; an Event Content lifetime or `staleIfErrorMs` above 24 hours
   is a `ConfigError`; reserved `extra` parameters are a `TypeError`, a bad geo circle a
   `RangeError`; a 429 is classified as `TicketmasterQuotaError` from the rate-limit headers too;
   `truncated` is reported on the keyword fallback; the three `Ticketmaster…ErrorOptions` types
-  are exported.
+  are exported; an unknown `priority` rejects with `TypeError`; `coordinateDecimals` outside 0 to
+  6 is a `ConfigError` (`TICKETMASTER_MAX_COORDINATE_DECIMALS`);
+  `TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS` is exported; `onStale` (`TicketmasterStaleEvent`,
+  `TicketmasterStaleKind`) reports every read answered from a stored copy after a failure; an
+  invalid call argument is never answered from a stored copy.

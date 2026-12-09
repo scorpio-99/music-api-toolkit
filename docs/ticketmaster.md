@@ -186,29 +186,31 @@ Switch it off with `keywordFallback: false`.
 | `transientRetries`   | `1`                                               | Re-sends after a 5xx, a timeout or a network failure (never after a 4xx). `0` disables. Each one spends a unit of the day quota.                                                  |
 | `ttl`                | see [Caching](#caching)                           | `Partial<TicketmasterTtlConfig>`. The fields that hold Event Content are refused above 24 hours.                                                                                  |
 | `staleIfErrorMs`     | 24 hours                                          | How old a stored copy may be to answer a failed request. 24 hours is also the most; `0` = never. Never applies after a 401 or 403, to a read with `refresh`, or to a stored miss. |
-| `coordinateDecimals` | `2`                                               | Decimal places coordinates are rounded to, in the request and in the cache key (about 1.1 km). A whole number; values above 6 count as 6.                                         |
+| `coordinateDecimals` | `2`                                               | Decimal places coordinates are rounded to, in the request and in the cache key (about 1.1 km). A whole number from 0 to 6 (`TICKETMASTER_MAX_COORDINATE_DECIMALS`).               |
 | `collapseUpsells`    | `true`                                            | Fold upsell / VIP sibling listings into their standard event. `false`, or `TicketmasterCollapseUpsellOptions`.                                                                    |
 | `images`             | `'all'`                                           | Which images a resource keeps: `'all'`, `'none'`, or a list of picks (`TicketmasterPickImageOptions`). Part of the cache key.                                                     |
 | `getArtistGenres`    | none                                              | Genres of the asking artist, for the same-name guard.                                                                                                                             |
 | `onQuota`            | none                                              | Called for every response that carries a usable rate-limit reading.                                                                                                               |
 | `onRateLimit`        | none                                              | Called for every 429, after classification, before any retry or throw.                                                                                                            |
+| `onStale`            | none                                              | Called every time a read is answered from a stored copy because its request failed, with a `TicketmasterStaleEvent`. See [Caching](#caching).                                     |
 
 An invalid configuration throws `ConfigError` when the factory runs: no `apiKey`, a negative or
 non-finite duration, a `timeoutMs` that is not positive, a `rateLimit.maxPerSecond` that is not a
-positive integer, a `transientRetries`, `rateLimit.maxThrottleRetries` or `coordinateDecimals` that
-is not a whole number, and `ttl.eventsMs`, `ttl.eventMs`, `ttl.searchMs`, `ttl.emptyArtistEventsMs`
-or `staleIfErrorMs` above 24 hours. A callback of yours (`onQuota`, `onRateLimit`) that throws is
-logged and never fails a request.
+positive integer, a `transientRetries` or `rateLimit.maxThrottleRetries` that is not a whole
+number, a `coordinateDecimals` that is not a whole number from 0 to 6, and `ttl.eventsMs`,
+`ttl.eventMs`, `ttl.searchMs`, `ttl.emptyArtistEventsMs` or `staleIfErrorMs` above 24 hours. A
+callback of yours (`onQuota`, `onRateLimit`, `onStale`) that throws is logged and never fails a
+request.
 
 Create one client per key and process: every instance has its own limiter, quota state and session
 memory, and several instances together overrun the key's per-second budget.
 
 Options every call accepts (`TicketmasterCallOptions`):
 
-| Option     | Default    | Meaning                                                                                              |
-| ---------- | ---------- | ---------------------------------------------------------------------------------------------------- |
-| `refresh`  | `false`    | Go to the network. The stored copy is replaced only on success; a failure surfaces, on every method. |
-| `priority` | `'normal'` | `TicketmasterRequestPriority`: `'high'`, `'normal'` or `'low'`. See below.                           |
+| Option     | Default    | Meaning                                                                                                                                                   |
+| ---------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refresh`  | `false`    | Go to the network. The stored copy is replaced only on success; a failure surfaces, on every method.                                                      |
+| `priority` | `'normal'` | `TicketmasterRequestPriority`: `'high'`, `'normal'` or `'low'`; any other value rejects with `TypeError` when the request is about to be sent. See below. |
 
 A waiting request is served before every waiting request of a lower lane, in arrival order within
 one: `'high'` for what a person is looking at, `'low'` for work nobody is waiting on. The lanes
@@ -499,8 +501,9 @@ console.log(fresh.events.length);
 ```
 
 - **The 24-hour ceiling is enforced.** The terms allow caching Event Content only "for reasonable
-  periods", so `eventsMs`, `eventMs`, `searchMs`, `emptyArtistEventsMs` and `staleIfErrorMs` above
-  24 hours throw `ConfigError`. `attractionCandidatesMs`, `attractionMissMs` and `venuesMs` have no
+  periods" and name no figure; 24 hours is this library's ceiling for that phrase, exported as
+  `TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS`. `eventsMs`, `eventMs`, `searchMs`,
+  `emptyArtistEventsMs` and `staleIfErrorMs` above it throw `ConfigError`. `attractionCandidatesMs`, `attractionMissMs` and `venuesMs` have no
   ceiling.
 - `resolveAttraction` caches the **candidate list**, never the verdict, under the folded name
   ("Nova Lark" and "nova lark " share one entry). The matcher runs on every call with whatever
@@ -509,8 +512,22 @@ console.log(fresh.events.length);
 - **`refresh`.** A failed refresh rejects; no stored copy answers it.
 - **Stale-if-error** applies to reads without `refresh`: when the request fails, a stored copy up
   to `staleIfErrorMs` old (24 hours) answers instead, a spent day quota included. It never applies
-  after a 401 or 403 (a rejected key), and `0` disables it. The age is checked on every read the
-  copy answers, not only on the one that failed.
+  after a 401 or 403 (a rejected key) or to an invalid call argument (a `TypeError` or
+  `RangeError` surfaces), and `0` disables it. The age is checked on every read the copy answers,
+  not only on the one that failed.
+- **`onStale` is how you tell.** The answer of such a read has the shape of a fresh one, and
+  several methods return a bare resource, `null` or a tally with no room for a flag, so the one
+  signal for the whole module is the `onStale` callback of the client. It is called before the
+  read resolves, with `{ kind, error, ageMs }` (`TicketmasterStaleEvent`): `kind` names what the
+  stored answer holds (`'events:list'`, `'events:page'`, `'event'`, `'venue-counts'`,
+  `'venues:near'`, `'venue'`, `'attraction'`, `'attraction-candidates'`,
+  `'artist-keyword-events'`), `error` is what the call would have rejected with, `ageMs` the
+  copy's age. It is called once per failed request and once for every later read the same copy
+  answers while the cache holds the failure; callers that joined one request share its one call,
+  and a call that reads several stored answers (a list in chunks, `getEventsForArtist`) can
+  report several. It is never called for a fresh cache hit, for a `refresh`, or for a failure
+  that surfaces. With a cache of your own it depends on that cache asking `staleIfError` for
+  every such read, as the [cache contract](core.md#the-cache-contract) requires.
 - **A miss never answers a failure.** A stored "nothing there" is no evidence once the API cannot
   be asked: a remembered `null` (a gone event, attraction or venue), an empty event list, an empty
   `searchEvents` page, an empty candidate list, an empty keyword-fallback result, an empty
@@ -538,7 +555,8 @@ store of Event Content like the cache and obeys the same rules:
   its status, and an older one is read again.
 - `getEvent` with `refresh` never reads it: the request is sent, and its failure surfaces.
 - When the request of a plain `getEvent` fails and the cache has no copy that may answer, an
-  indexed event may: inside `staleIfErrorMs`, never after a 401 or 403.
+  indexed event may: inside `staleIfErrorMs`, never after a 401 or 403. `onStale` reports it
+  with kind `'event'`.
 - Only answers from the network feed it. A list served from a stored copy says nothing new about
   its events, and an entry is replaced only by one fetched later.
 - A 404 / 410 from the network removes the entry. `reset()` clears the index.
@@ -575,14 +593,16 @@ unknown throttle), never to a wrong positive.
 | `parseTicketmasterRateLimitHeaders(headers, now)`                                                | The `Rate-Limit*` headers as a `TicketmasterQuotaSnapshot`.   |
 | `toTicketmasterEvent`, `toTicketmasterEvents`, `toTicketmasterAttraction`, `toTicketmasterVenue` | Raw payload → neutral model (`TicketmasterTransformOptions`). |
 | `TICKETMASTER_MUSIC_SEGMENT_ID`                                                                  | The Discovery API's "Music" segment id.                       |
+| `TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS`                                                          | 24 hours: this library's ceiling for keeping Event Content.   |
+| `TICKETMASTER_MAX_COORDINATE_DECIMALS`                                                           | 6: the most `coordinateDecimals` may be.                      |
 | `TICKETMASTER_UPSELL_PATTERN`, `TICKETMASTER_ADDON_PATTERN`                                      | The default upsell and add-on patterns.                       |
 
 ## Errors
 
 | Error                                        | When                                                                                                                                                                                                                             |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConfigError`                                | An invalid configuration, when the factory runs: no `apiKey`, an invalid option, an Event Content TTL above 24 hours.                                                                                                            |
-| `TypeError`                                  | A bad call argument: an `extra` that names a reserved parameter or holds a non-string value.                                                                                                                                     |
+| `ConfigError`                                | An invalid configuration, when the factory runs: no `apiKey`, an invalid option, an Event Content TTL above 24 hours, a `coordinateDecimals` outside 0 to 6.                                                                     |
+| `TypeError`                                  | A bad call argument: an `extra` that names a reserved parameter or holds a non-string value, a `priority` other than `'high'`, `'normal'`, `'low'`.                                                                              |
 | `RangeError`                                 | A bad call argument: a geo circle without finite numbers.                                                                                                                                                                        |
 | `TicketmasterQuotaError`                     | The day quota is spent (extends `RateLimitError`; `resetAt`).                                                                                                                                                                    |
 | `RateLimitError`                             | A per-second or unclassified 429 that survived the re-sends.                                                                                                                                                                     |

@@ -195,8 +195,9 @@ answers a failure. TTL overrides are one `ttl` object per client whose fields en
 `refresh: true` on a read means the same in every module: go to the network, and if that fails,
 the failure surfaces. Without `refresh`, a failed read rejects in the Apple Music, Wikidata and
 Wikipedia modules. Two modules may answer it from an older copy instead: the identity bridge
-returns the last complete result it stored and flags it `stale`, and the Ticketmaster client
-answers from a copy no older than `staleIfErrorMs` (24 hours by default and at most).
+returns the last complete result it stored, at most `ttl.maxStaleMs` old (30 days by default),
+and flags it `stale` with its `staleAgeMs`; the Ticketmaster client answers from a copy no older
+than `staleIfErrorMs` (24 hours by default and at most) and reports it through `onStale`.
 
 Default lifetimes are conservative: no Apple Music default is longer than 24 hours, and the
 Ticketmaster client refuses a lifetime above 24 hours for event data (`ConfigError`).

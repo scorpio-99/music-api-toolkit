@@ -137,8 +137,8 @@ const appleMusic = createAppleMusicClient({
 - For `'unauthorized'` your endpoint must sign a **new** token: handing back a stored copy of the
   same one changes nothing, and the client then lets the 401 surface.
 
-`onUnauthorized` receives `{ rejectedToken, path, renewed }`; `path` is the path and query of the
-rejected request. With a static `token` there is no renewal: a 401 throws, and `onUnauthorized`
+`onUnauthorized` receives `{ rejectedToken, path, renewed }`; `path` is the path of the rejected
+request, without its query. With a static `token` there is no renewal: a 401 throws, and `onUnauthorized`
 is told (`renewed: false`).
 
 ### PEM pitfalls
@@ -201,13 +201,13 @@ silently), a `retry` value out of range. An invalid argument of a method call is
 
 Options every method accepts (`AppleMusicRequestOptions`):
 
-| Option       | Default      | Meaning                                                                                                                                                                        |
-| ------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `storefront` | the client's | Overrides the storefront for this call.                                                                                                                                        |
-| `language`   | the client's | Overrides the language; `null` sends no `l=` at all.                                                                                                                           |
-| `priority`   | `'normal'`   | `'high'`, `'normal'` or `'low'` (`AppleMusicPriority`): the queue lane. A background crawl never waits ahead of what a user is looking at. Any other value throws `TypeError`. |
-| `refresh`    | `false`      | Skips the stored answer, fetches, and overwrites it on success. A failed refresh throws and leaves the stored answer in place.                                                 |
-| `cache`      | —            | `false`: this call neither reads nor writes the cache and shares no request in flight. `{ ttlMs }`: this call's own lifetime, for a hit and for a remembered miss alike.       |
+| Option       | Default      | Meaning                                                                                                                                                                                                                                             |
+| ------------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storefront` | the client's | Overrides the storefront for this call.                                                                                                                                                                                                             |
+| `language`   | the client's | Overrides the language; `null` sends no `l=` at all.                                                                                                                                                                                                |
+| `priority`   | `'normal'`   | `'high'`, `'normal'` or `'low'` (`AppleMusicPriority`): the queue lane. A background crawl never waits ahead of what a user is looking at. Any other value throws `TypeError`.                                                                      |
+| `refresh`    | `false`      | Skips the stored answer, fetches, and overwrites it on success. A failed refresh throws and leaves the stored answer in place.                                                                                                                      |
+| `cache`      | —            | `false`: this call neither reads nor writes the cache and shares no request in flight. `{ ttlMs }`: this call's own lifetime, for a hit and for a remembered miss alike; a finite number of at least 0 (0: fetched, not stored), else `RangeError`. |
 
 Concurrent calls for the same answer share one request. The exception: a call that outranks a
 request still waiting in the queue sends its own instead of taking over that place.
@@ -261,32 +261,32 @@ malformed entries are dropped. An entry **nested** inside such a resource (a vie
 Read those defensively, or use the route that returns the same entries checked: `getArtistView`,
 `getAlbumTracks`, `getPlaylistTracks`.
 
-| Method                               | Endpoint                        | Returns                                        | Default TTL              |
-| ------------------------------------ | ------------------------------- | ---------------------------------------------- | ------------------------ |
-| `search(term, options?)`             | `/search`                       | `AppleMusicSearchResults`                      | 60 s                     |
-| `searchSuggestions(term, options?)`  | `/search/suggestions`           | `AppleMusicSearchSuggestion[]`                 | 60 s                     |
-| `getCharts(options)`                 | `/charts`                       | `AppleMusicChartResults`                       | 30 min                   |
-| `getArtist(id, options?)`            | `/artists/{id}`                 | `AppleMusicArtistResource \| null`             | 6 h; 30 min with `views` |
-| `getArtists(ids, options?)`          | `/artists?ids=`                 | `AppleMusicArtistResource[]`                   | 6 h                      |
-| `getArtistView(id, view, options?)`  | `/artists/{id}/view/{view}`     | `AppleMusicPage<AppleMusicArtistViewItem<V>>`  | 3 h                      |
-| `getArtistAlbums(id, options?)`      | `/artists/{id}/albums`          | `AppleMusicPage<AppleMusicAlbumResource>`      | 3 h                      |
-| `getArtistMusicVideos(id, options?)` | `/artists/{id}/music-videos`    | `AppleMusicPage<AppleMusicMusicVideoResource>` | 3 h                      |
-| `getAlbum(id, options?)`             | `/albums/{id}`                  | `AppleMusicAlbumResource \| null`              | 6 h                      |
-| `getAlbums(ids, options?)`           | `/albums?ids=`                  | `AppleMusicAlbumResource[]`                    | 6 h                      |
-| `getAlbumTracks(id, options?)`       | `/albums/{id}` with `tracks`    | `AppleMusicTrackResource[]`                    | 6 h                      |
-| `getSong(id, options?)`              | `/songs/{id}`                   | `AppleMusicSongResource \| null`               | 24 h                     |
-| `getSongs(ids, options?)`            | `/songs?ids=`                   | `AppleMusicSongResource[]`                     | 24 h                     |
-| `getPlaylist(id, options?)`          | `/playlists/{id}`               | `AppleMusicPlaylistResource \| null`           | 6 h                      |
-| `getPlaylists(ids, options?)`        | `/playlists?ids=`               | `AppleMusicPlaylistResource[]`                 | 6 h                      |
-| `getPlaylistTracks(id, options?)`    | `/playlists/{id}` with `tracks` | `AppleMusicTrackResource[]`                    | 6 h                      |
-| `getMusicVideo(id, options?)`        | `/music-videos/{id}`            | `AppleMusicMusicVideoResource \| null`         | 24 h                     |
-| `getMusicVideos(ids, options?)`      | `/music-videos?ids=`            | `AppleMusicMusicVideoResource[]`               | 24 h                     |
-| `getGenres(options?)`                | `/genres`                       | `AppleMusicGenreResource[]`                    | 24 h                     |
-| `getStorefront(id?, options?)`       | `/v1/storefronts/{id}`          | `AppleMusicStorefrontResource \| null`         | 24 h                     |
-| `listStorefronts(options?)`          | `/v1/storefronts`               | `AppleMusicStorefrontResource[]`               | 24 h                     |
-| `getSongPreview(id, options?)`       | `/songs/{id}`                   | `AppleMusicPreview \| null`                    | 24 h                     |
-| `getMusicVideoPreview(id, options?)` | `/music-videos/{id}`            | `AppleMusicPreview \| null`                    | 24 h                     |
-| `request<T>(path, options?)`         | any GET                         | the parsed document                            | not cached               |
+| Method                               | Endpoint                                            | Returns                                        | Default TTL              |
+| ------------------------------------ | --------------------------------------------------- | ---------------------------------------------- | ------------------------ |
+| `search(term, options?)`             | `/search`                                           | `AppleMusicSearchResults`                      | 60 s                     |
+| `searchSuggestions(term, options?)`  | `/search/suggestions`                               | `AppleMusicSearchSuggestion[]`                 | 60 s                     |
+| `getCharts(options)`                 | `/charts`                                           | `AppleMusicChartResults`                       | 30 min                   |
+| `getArtist(id, options?)`            | `/artists/{id}`                                     | `AppleMusicArtistResource \| null`             | 6 h; 30 min with `views` |
+| `getArtists(ids, options?)`          | `/artists?ids=`                                     | `AppleMusicArtistResource[]`                   | 6 h                      |
+| `getArtistView(id, view, options?)`  | `/artists/{id}/view/{view}`                         | `AppleMusicPage<AppleMusicArtistViewItem<V>>`  | 3 h                      |
+| `getArtistAlbums(id, options?)`      | `/artists/{id}/albums`                              | `AppleMusicPage<AppleMusicAlbumResource>`      | 3 h                      |
+| `getArtistMusicVideos(id, options?)` | `/artists/{id}/music-videos`                        | `AppleMusicPage<AppleMusicMusicVideoResource>` | 3 h                      |
+| `getAlbum(id, options?)`             | `/albums/{id}`                                      | `AppleMusicAlbumResource \| null`              | 6 h                      |
+| `getAlbums(ids, options?)`           | `/albums?ids=`                                      | `AppleMusicAlbumResource[]`                    | 6 h                      |
+| `getAlbumTracks(id, options?)`       | `/albums/{id}` with `tracks`, then `tracks.next`    | `AppleMusicTrackList`                          | 6 h                      |
+| `getSong(id, options?)`              | `/songs/{id}`                                       | `AppleMusicSongResource \| null`               | 24 h                     |
+| `getSongs(ids, options?)`            | `/songs?ids=`                                       | `AppleMusicSongResource[]`                     | 24 h                     |
+| `getPlaylist(id, options?)`          | `/playlists/{id}`                                   | `AppleMusicPlaylistResource \| null`           | 6 h                      |
+| `getPlaylists(ids, options?)`        | `/playlists?ids=`                                   | `AppleMusicPlaylistResource[]`                 | 6 h                      |
+| `getPlaylistTracks(id, options?)`    | `/playlists/{id}` with `tracks`, then `tracks.next` | `AppleMusicTrackList`                          | 6 h                      |
+| `getMusicVideo(id, options?)`        | `/music-videos/{id}`                                | `AppleMusicMusicVideoResource \| null`         | 24 h                     |
+| `getMusicVideos(ids, options?)`      | `/music-videos?ids=`                                | `AppleMusicMusicVideoResource[]`               | 24 h                     |
+| `getGenres(options?)`                | `/genres`                                           | `AppleMusicGenreResource[]`                    | 24 h                     |
+| `getStorefront(id?, options?)`       | `/v1/storefronts/{id}`                              | `AppleMusicStorefrontResource \| null`         | 24 h                     |
+| `listStorefronts(options?)`          | `/v1/storefronts`                                   | `AppleMusicStorefrontResource[]`               | 24 h                     |
+| `getSongPreview(id, options?)`       | `/songs/{id}`                                       | `AppleMusicPreview \| null`                    | 24 h                     |
+| `getMusicVideoPreview(id, options?)` | `/music-videos/{id}`                                | `AppleMusicPreview \| null`                    | 24 h                     |
+| `request<T>(path, options?)`         | any GET                                             | the parsed document                            | not cached               |
 
 Endpoints are relative to `/v1/catalog/{storefront}` except the two storefront routes, which
 depend on the language but on no storefront (their options take no `storefront`; the `id` of
@@ -403,11 +403,18 @@ Never pass an id to `getCharts` that came from another storefront's list unfilte
 - `relationships.tracks.data` on an album or playlist holds nested, unchecked entries
   (`AppleMusicNested<AppleMusicTrackResource>`). `getAlbumTracks(id)` and `getPlaylistTracks(id)`
   return the same entries checked (a name, a `type`; an entry without a wire `type` reads as a
-  song), and `[]` for an unknown id.
+  song) as an `AppleMusicTrackList`: `{ data, truncated, next? }`, and `{ data: [], truncated:
+false }` for an unknown id.
+- Both return the list whole: a `next` on the `tracks` relationship is followed, up to `maxPages`
+  pages (`AppleMusicTracksOptions`; default `APPLE_MUSIC_TRACK_PAGE_CAP`, 10, the page inside the
+  album or playlist answer included; an integer of at least 1, else `RangeError`). When the cap
+  cuts the list, `truncated` is `true` and `next` is Apple's href for the first page that was
+  not read; otherwise `truncated` is `false` and there is no `next`.
 - `include` on albums is sent exactly as listed: name `tracks` rather than relying on Apple's
   defaults.
-- `getAlbumTracks(id)` shares the cache entry of `getAlbum(id, { include: ['tracks'] })`, and
-  `getPlaylistTracks(id)` that of `getPlaylist(id, { include: ['tracks'] })`.
+- The first page of `getAlbumTracks(id)` shares the cache entry of
+  `getAlbum(id, { include: ['tracks'] })`, and that of `getPlaylistTracks(id)` the entry of
+  `getPlaylist(id, { include: ['tracks'] })`; every followed page is a cache entry of its own.
 - Label, ℗ line and composer of a music video come with `include: ['albums', 'songs']`.
 
 ### Previews
@@ -473,7 +480,7 @@ A `limit`, `offset` or `maxPages` that is not an integer in range throws `RangeE
 - **No retry above the `Retry-After` cap.** A `Retry-After` up to `retry.maxDelayMs` is waited
   out. A response that asks for a longer pause is not retried: a repeat after the capped delay
   would be one more request the server has said it will refuse. The error surfaces at once with
-  its `retryAfterMs` (`RateLimitError` for a 429).
+  its `retryAfterMs` (`AppleMusicRateLimitError` for a 429).
 - **401.** Expired or revoked: a pause cannot fix it. The client asks `getToken` once for a
   different token and repeats the request with it, outside the retry budget.
 - **404.** On a single resource it is the answer `null`, remembered for 10 minutes
@@ -515,7 +522,7 @@ const appleMusic = createAppleMusicClient({
 // A pull-to-refresh: the network is asked, and a failure throws.
 const album = await appleMusic.getAlbum('1000000201', { refresh: true, priority: 'high' });
 const tracks = await appleMusic.getPlaylistTracks('pl.example', { cache: { ttlMs: 60_000 } });
-console.log(album?.attributes.name, tracks.length);
+console.log(album?.attributes.name, tracks.data.length);
 ```
 
 No default is above 24 hours: catalog content is not held longer unless you say so. A miss is
@@ -583,23 +590,23 @@ Data quirks the types point out:
 
 ## Errors
 
-| Error                                        | When                                                                                                                                                                                                                                            |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConfigError`                                | An invalid configuration, thrown by `createAppleMusicClient`; `signDeveloperToken` where WebCrypto is missing.                                                                                                                                  |
-| `TypeError`, `RangeError`                    | Invalid arguments of a call, before any request: storefront, language tag, id, `priority`, a path or `next` href (`TypeError`); `chunkSize`, suggestion `limit`, `limit`/`offset`/`maxPages` of a paged method, an artwork size (`RangeError`). |
-| `AppleMusicError`                            | A non-ok catalog response left after the retries. Extends `HttpError`; adds `path`, `storefront`, `title`, `detail`; `code` is Apple's (`40403`, `40010`, `40005`, …).                                                                          |
-| `RateLimitError`                             | A final 429, or a 429 whose `Retry-After` is above `retry.maxDelayMs`; carries `retryAfterMs`.                                                                                                                                                  |
-| `TimeoutError`, `NetworkError`, `ParseError` | No answer in time (also from `getToken` past `tokenTimeoutMs`), a failed connection, an ok answer that is not JSON.                                                                                                                             |
+| Error                                        | When                                                                                                                                                                                                                                                                                                     |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ConfigError`                                | An invalid configuration, thrown by `createAppleMusicClient`; `signDeveloperToken` where WebCrypto is missing.                                                                                                                                                                                           |
+| `TypeError`, `RangeError`                    | Invalid arguments of a call, before any request: storefront, language tag, id, `priority`, a path or `next` href (`TypeError`); `chunkSize`, suggestion `limit`, `limit`/`offset`/`maxPages` of a paged method, a per-call `cache.ttlMs` that is negative or not finite, an artwork size (`RangeError`). |
+| `AppleMusicError`                            | A non-ok catalog response left after the retries, other than a 429. Extends `HttpError`; adds `path`, `storefront`, `title`, `detail`; `code` is Apple's (`40403`, `40010`, `40005`, …).                                                                                                                 |
+| `AppleMusicRateLimitError`                   | A final 429, or a 429 whose `Retry-After` is above `retry.maxDelayMs`. Extends core's `RateLimitError` (`instanceof RateLimitError` holds, `retryAfterMs` is set) and carries the same `path`, `storefront`, `title`, `detail`. It is not an `AppleMusicError`: a class has one parent.                  |
+| `TimeoutError`, `NetworkError`, `ParseError` | No answer in time (also from `getToken` past `tokenTimeoutMs`), a failed connection, an ok answer that is not JSON.                                                                                                                                                                                      |
 
 No error carries the token: not in the message, not in a field. Messages and log lines carry the
 path without its query, so a search term does not reach them; `url` is redacted to origin and
-path. `AppleMusicError.path` is the path with its query, and `storefront` is empty for the
-storefront-less routes.
+path. `path` on `AppleMusicError` and `AppleMusicRateLimitError` is the path without its query as
+well, and `storefront` is empty for the storefront-less routes.
 
 ## Known limitations
 
-- `getAlbumTracks` and `getPlaylistTracks` return the tracks the album or playlist answer
-  carries; they do not follow `tracks.next` for very long albums or playlists.
+- `getAlbumTracks` and `getPlaylistTracks` read 10 pages at most by default; a longer list comes
+  back with `truncated: true`. Raise `maxPages`, or go on from `next` with `request()`.
 - The limit of 25 on `/search` is not enforced client-side.
 
 ## Unverified against the live API
@@ -618,6 +625,9 @@ live response. They are marked "Per Apple documentation" in the type declaration
   `genres`.
 - The `origin` claim of a developer token and the lifetime ceiling of 15 777 000 seconds.
 - Whether a `next` href keeps `sort` (it is sent again with every follow-up page either way).
+- That a long album or playlist pages its included `tracks` relationship with a `next` href on
+  `relationships.tracks`, in the form of every other `next`: what `getAlbumTracks` and
+  `getPlaylistTracks` follow.
 
 ## Terms
 

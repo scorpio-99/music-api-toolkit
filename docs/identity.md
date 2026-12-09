@@ -96,22 +96,32 @@ editions.
 
 `createIdentityBridge(config)` takes an `IdentityBridgeConfig`:
 
-| Option              | Default                        | Meaning                                                                                                                                                                                        |
-| ------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `wikidata`          | required                       | The client from `createWikidataClient`.                                                                                                                                                        |
-| `musicbrainz`       | none                           | The client from `createMusicBrainzClient`. Without it every `musicBrainz` mode other than `'off'` rejects with `TypeError`.                                                                    |
-| `cache`             | own in-memory cache            | A `Cache`, or `false` to store nothing (concurrent identical resolves are still joined).                                                                                                       |
-| `logger`            | silent                         | `{ debug, warn }`.                                                                                                                                                                             |
-| `languages`         | `['en']`                       | Wikipedia editions (subdomains: `en`, `pt`, `zh-min-nan`) whose titles a result carries, in preference order. Also the label language order and, first entry, the language of the name search. |
-| `homeWikiByCountry` | `DEFAULT_HOME_WIKI_BY_COUNTRY` | Country item → the Wikipedia edition of that country. `false` for none.                                                                                                                        |
-| `appleStorefronts`  | `DEFAULT_APPLE_STOREFRONTS`    | Storefronts whose artist-URL form is asked of MusicBrainz.                                                                                                                                     |
-| `ttl.linksMs`       | 7 days                         | Identifier results, hits and definitive misses alike, and the MusicBrainz lookups behind them. `ttl` is a `Partial<IdentityTtlConfig>`.                                                        |
-| `ttl.nameMatchMs`   | 24 hours                       | Name-match verdicts (a match, or "no acceptable item"), each stored for the name it was reached with: a guess the identifier routes must get the chance to replace.                            |
+| Option              | Default                        | Meaning                                                                                                                                                                                                                                                              |
+| ------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wikidata`          | required                       | The client from `createWikidataClient`.                                                                                                                                                                                                                              |
+| `musicbrainz`       | none                           | The client from `createMusicBrainzClient`. Without it every `musicBrainz` mode other than `'off'` rejects with `TypeError`.                                                                                                                                          |
+| `cache`             | own in-memory cache            | A `Cache`, or `false` to store nothing (concurrent identical resolves are still joined).                                                                                                                                                                             |
+| `logger`            | silent                         | `{ debug, warn }`.                                                                                                                                                                                                                                                   |
+| `languages`         | `['en']`                       | Wikipedia editions (subdomains: `en`, `pt`, `zh-min-nan`) whose titles a result carries, in preference order. Also the label language order and, first entry, the language of the name search.                                                                       |
+| `homeWikiByCountry` | `DEFAULT_HOME_WIKI_BY_COUNTRY` | Country item → the Wikipedia edition of that country. `false` for none.                                                                                                                                                                                              |
+| `appleStorefronts`  | `DEFAULT_APPLE_STOREFRONTS`    | Storefronts whose artist-URL form is asked of MusicBrainz.                                                                                                                                                                                                           |
+| `ttl.linksMs`       | 7 days                         | Identifier results, hits and definitive misses alike, and the MusicBrainz lookups behind them. `ttl` is a `Partial<IdentityTtlConfig>`.                                                                                                                              |
+| `ttl.nameMatchMs`   | 24 hours                       | Name-match verdicts (a match, or "no acceptable item"), each stored for the name it was reached with: a guess the identifier routes must get the chance to replace.                                                                                                  |
+| `ttl.maxStaleMs`    | 30 days                        | How old a stored complete result may be to answer a failed lookup as [`stale`](#stale). Artist ids and titles change rarely, and 30 days is what the in-memory cache keeps anyway; the bound matters for a persistent cache that keeps entries for good. `0`: never. |
 
 An invalid option throws `ConfigError` when the bridge is created: a missing `wikidata` client, a
 `languages` or `appleStorefronts` list that is empty or holds anything but edition codes or
 two-letter storefront codes, a `homeWikiByCountry` entry that is not item id → edition code, a
-`ttl` field that is not a positive number.
+`ttl.linksMs` or `ttl.nameMatchMs` that is not a positive number, a `ttl.maxStaleMs` that is
+negative or not finite.
+
+`languages` and the home-edition table name editions by subdomain, and a result is keyed by the
+real subdomain, so `articleUrl(key, title)` always builds a valid URL. Two other spellings are
+read as the edition they mean: `be-x-old` as `be-tarask` (the edition moved; its sitelink still
+carries the old name) and `nb` as `no` (Bokmål is written at `no.wikipedia.org`). Where an
+edition is not named after its language, the origin label and the name search are asked in the
+language code: `zh-classical` → `lzh`, `zh-min-nan` → `nan`, `zh-yue` → `yue`, `bat-smg` → `sgs`,
+`fiu-vro` → `vro`, `roa-rup` → `rup`, `no` → `nb`, `simple` → `en`.
 
 `ttl.linksMs` governs the bridge's entries only. The Apple id search underneath is cached by the
 wikidata client for its own `ttl.readsMs` (7 days by default), a "no item" answer included. To let
@@ -174,16 +184,18 @@ down. `error` carries the first failure.
 
 `stale: true` comes only with `status: 'found'` and `partial: false`. The lookup failed, or an
 optional read did, and `links` is the last complete result the bridge stored for this artist,
-possibly past its lifetime, in place of a `failed` or partial one. `error` carries the failure.
-The field is absent otherwise. This is the one place in the library where a read may be answered
+possibly past its lifetime, in place of a `failed` or partial one. `error` carries the failure
+and `staleAgeMs` the time since that copy was stored, in milliseconds. Both fields are absent
+otherwise. This is the one place in the library where a read may be answered
 from an older copy after a failure. The conditions:
 
 - the call did not ask for `refresh`;
 - the copy is the bridge's own entry for exactly this call (the Wikidata-only resolve, the
   MusicBrainz-enabled resolve and `resolveEntityLinks` each have their own) and the cache still
-  holds it: the bridge sets no age bound of its own, the in-memory cache keeps a copy for 30 days
-  from the moment it was stored (`maxStaleMs`), a cache of your own for as long as its `peek`
-  answers;
+  holds it: the in-memory cache keeps a copy for 30 days from the moment it was stored
+  (`maxStaleMs`), a cache of your own for as long as its `peek` answers;
+- the copy is no older than `ttl.maxStaleMs` (30 days by default). Beyond it the result is
+  `failed` (or `partial`), as if there were no copy; `0` switches stale answers off;
 - the copy has an item behind it. A stored "none" never answers a failure: past its lifetime a
   remembered miss is no evidence;
 - for a partial result, the copy is about the same item.
@@ -453,13 +465,13 @@ it through `logger.warn` with the host that did not answer.
 
 ## Known limitations
 
-- The bridge puts no age bound of its own on a `stale` answer. The in-memory cache drops a copy
-  30 days after it was stored (`maxStaleMs`); with the default 7-day lifetime that leaves about
-  23 days in which a failure is answered from it. A cache of your own decides for itself.
-- A `stale` result does not say how old the copy is.
-- Write `be-tarask`, not `be-x-old`, in `languages` and in the home-edition table: the wikidata
-  client keys that edition's title as `be-tarask`, and the bridge selects titles by the code as
-  configured, so `be-x-old` yields no title.
+- A `stale` answer is at most `ttl.maxStaleMs` old (30 days). With the default 7-day lifetime
+  that leaves about 23 days in which a failure is answered from the last copy; a cache that drops
+  copies sooner shortens it.
+- Unverified against the live API: that the editions `zh-classical`, `zh-min-nan`, `zh-yue`,
+  `bat-smg`, `fiu-vro` and `roa-rup` are still served from those subdomains, and that Wikidata
+  holds labels under `lzh`, `nan`, `yue`, `sgs`, `vro` and `rup`. A label missing under one of
+  them falls back to the next configured language and to the multilingual label.
 - The name search is not cached and takes no `refresh`; only its verdict is stored.
 - Cold throughput is serial (one Action API request at a time). There is no hidden batching of
   several artists into one request.
