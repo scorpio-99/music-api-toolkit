@@ -1,8 +1,8 @@
 import { fetchById, fetchByIds } from './ids';
-import type { AppleMusicAlbumOptions, AppleMusicBatchOptions, AppleMusicRequestOptions } from './options';
-import { keepNamed } from './paging';
+import type { AppleMusicAlbumOptions, AppleMusicBatchOptions, AppleMusicTracksOptions } from './options';
+import { collectTracks } from './paging';
 import type { Transport } from './transport';
-import type { AppleMusicAlbumResource, AppleMusicId, AppleMusicTrackResource } from './types';
+import type { AppleMusicAlbumResource, AppleMusicId, AppleMusicTrackList } from './types';
 
 export interface AlbumMethods {
 	/** `/albums/{id}`. `null` for an id this storefront does not carry. */
@@ -12,29 +12,14 @@ export interface AlbumMethods {
 		ids: readonly AppleMusicId[],
 		options?: AppleMusicAlbumOptions & AppleMusicBatchOptions,
 	): Promise<AppleMusicAlbumResource[]>;
-	/** The album's `tracks` relationship: songs AND music videos, told apart by `type`, each
-	 *  entry checked (a name, a `type`). `[]` for an unknown album. Shares the cache entry of
-	 *  `getAlbum(id, { include: ['tracks'] })`. Only what the album answer carries: a `next`
-	 *  of the relationship (an album of several hundred tracks) is not followed. */
-	getAlbumTracks(id: AppleMusicId, options?: AppleMusicRequestOptions): Promise<AppleMusicTrackResource[]>;
-}
-
-/** The mixed `tracks` array as returned: `type` comes from the wire here (it is the
- *  discriminator), and an entry without one reads as a song. */
-export function tracksOf(
-	resource: { relationships?: { tracks?: { data?: unknown } } } | null,
-	transport: Transport,
-): AppleMusicTrackResource[] {
-	const tracks = keepNamed<Record<string, unknown>>(
-		resource?.relationships?.tracks?.data,
-		transport.logger,
-	);
-	return tracks.map(
-		(track) =>
-			(track.type === undefined
-				? { ...track, type: 'songs' }
-				: track) as unknown as AppleMusicTrackResource,
-	);
+	/** The album's `tracks` relationship, whole: songs AND music videos, told apart by `type`,
+	 *  each entry checked (a name, a `type`). The first page shares the cache entry of
+	 *  `getAlbum(id, { include: ['tracks'] })`; a `next` of the relationship is followed for up
+	 *  to `maxPages` pages (default `APPLE_MUSIC_TRACK_PAGE_CAP`), each a cache entry of its own.
+	 *  `truncated: true` (with the unread `next`) when the cap cut the list; `{ data: [],
+	 *  truncated: false }` for an unknown album. The `next` of an included relationship is per
+	 *  Apple documentation, unverified against the live API. */
+	getAlbumTracks(id: AppleMusicId, options?: AppleMusicTracksOptions): Promise<AppleMusicTrackList>;
 }
 
 export function createAlbumMethods(transport: Transport): AlbumMethods {
@@ -65,15 +50,15 @@ export function createAlbumMethods(transport: Transport): AlbumMethods {
 
 	async function getAlbumTracks(
 		id: AppleMusicId,
-		options?: AppleMusicRequestOptions,
-	): Promise<AppleMusicTrackResource[]> {
+		options?: AppleMusicTracksOptions,
+	): Promise<AppleMusicTrackList> {
 		const album = await fetchById<AppleMusicAlbumResource>(transport, id, {
 			resource: 'albums',
 			query: { include: ['tracks'] },
 			options,
 			ttlMs: transport.ttl.albumMs,
 		});
-		return tracksOf(album, transport);
+		return collectTracks(transport, album, { options, ttlMs: transport.ttl.albumMs });
 	}
 
 	return { getAlbum, getAlbums, getAlbumTracks };

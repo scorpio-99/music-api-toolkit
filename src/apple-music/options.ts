@@ -15,7 +15,7 @@ export interface AppleMusicTokenRequest {
 
 export interface AppleMusicUnauthorizedEvent {
 	rejectedToken: string;
-	/** Path and query of the request that was rejected. */
+	/** Path of the request that was rejected, without its query. */
 	path: string;
 	/** Whether `getToken` supplied a different token afterwards. */
 	renewed: boolean;
@@ -190,7 +190,8 @@ export interface AppleMusicRequestOptions {
 	 *  throws and leaves the stored answer in place. */
 	refresh?: boolean;
 	/** `false`: this call neither reads nor writes the cache and shares no request in flight.
-	 *  `{ ttlMs }`: this call's own time to live. */
+	 *  `{ ttlMs }`: this call's own time to live, a finite number >= 0 (0: fetched, not stored);
+	 *  anything else throws `RangeError` before any request. */
 	cache?: false | { ttlMs: number };
 }
 
@@ -208,6 +209,18 @@ export interface AppleMusicCollectOptions extends AppleMusicPageOptions {
 	 *  once; `offset` always comes from `next`. `next` is known to drop `limit`. Whether it
 	 *  keeps `sort` is unverified against the live API: re-sending it is what keeps the pages
 	 *  of one ordering if it does not. */
+	maxPages?: number;
+}
+
+/** Pages `getAlbumTracks` and `getPlaylistTracks` read at most, the one inside the album or
+ *  playlist answer included: enough for every real album and for a playlist of a thousand
+ *  tracks and more, and a bound on what one call can cost when a `next` chain does not end. */
+export const APPLE_MUSIC_TRACK_PAGE_CAP = 10;
+
+export interface AppleMusicTracksOptions extends AppleMusicRequestOptions {
+	/** Pages to read at most, the first one (inside the album or playlist answer) included.
+	 *  An integer >= 1, else `RangeError`. Default `APPLE_MUSIC_TRACK_PAGE_CAP`. A list the
+	 *  bound cuts comes back with `truncated: true` and the `next` that was not followed. */
 	maxPages?: number;
 }
 

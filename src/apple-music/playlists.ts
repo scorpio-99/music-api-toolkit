@@ -1,8 +1,8 @@
-import { tracksOf } from './albums';
 import { fetchById, fetchByIds } from './ids';
-import type { AppleMusicBatchOptions, AppleMusicPlaylistOptions, AppleMusicRequestOptions } from './options';
+import type { AppleMusicBatchOptions, AppleMusicPlaylistOptions, AppleMusicTracksOptions } from './options';
+import { collectTracks } from './paging';
 import type { Transport } from './transport';
-import type { AppleMusicPlaylistResource, AppleMusicTrackResource } from './types';
+import type { AppleMusicPlaylistResource, AppleMusicTrackList } from './types';
 
 export interface PlaylistMethods {
 	/** `/playlists/{id}`; ids have the form `pl.…`. With `include: ['tracks']` the tracks mix
@@ -14,11 +14,14 @@ export interface PlaylistMethods {
 		ids: readonly string[],
 		options?: AppleMusicPlaylistOptions & AppleMusicBatchOptions,
 	): Promise<AppleMusicPlaylistResource[]>;
-	/** The playlist's `tracks` relationship: songs AND music videos, told apart by `type`,
-	 *  each entry checked (a name, a `type`). `[]` for an unknown playlist. Shares the cache
-	 *  entry of `getPlaylist(id, { include: ['tracks'] })`. Only what the playlist answer
-	 *  carries: a `next` of the relationship is not followed. */
-	getPlaylistTracks(id: string, options?: AppleMusicRequestOptions): Promise<AppleMusicTrackResource[]>;
+	/** The playlist's `tracks` relationship, whole: songs AND music videos, told apart by
+	 *  `type`, each entry checked (a name, a `type`). The first page shares the cache entry of
+	 *  `getPlaylist(id, { include: ['tracks'] })`; a `next` of the relationship is followed for
+	 *  up to `maxPages` pages (default `APPLE_MUSIC_TRACK_PAGE_CAP`), each a cache entry of its
+	 *  own. `truncated: true` (with the unread `next`) when the cap cut the list; `{ data: [],
+	 *  truncated: false }` for an unknown playlist. The `next` of an included relationship is
+	 *  per Apple documentation, unverified against the live API. */
+	getPlaylistTracks(id: string, options?: AppleMusicTracksOptions): Promise<AppleMusicTrackList>;
 }
 
 export function createPlaylistMethods(transport: Transport): PlaylistMethods {
@@ -49,15 +52,15 @@ export function createPlaylistMethods(transport: Transport): PlaylistMethods {
 
 	async function getPlaylistTracks(
 		id: string,
-		options?: AppleMusicRequestOptions,
-	): Promise<AppleMusicTrackResource[]> {
+		options?: AppleMusicTracksOptions,
+	): Promise<AppleMusicTrackList> {
 		const playlist = await fetchById<AppleMusicPlaylistResource>(transport, id, {
 			resource: 'playlists',
 			query: { include: ['tracks'] },
 			options,
 			ttlMs: transport.ttl.playlistMs,
 		});
-		return tracksOf(playlist, transport);
+		return collectTracks(transport, playlist, { options, ttlMs: transport.ttl.playlistMs });
 	}
 
 	return { getPlaylist, getPlaylists, getPlaylistTracks };

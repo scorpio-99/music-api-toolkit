@@ -2,7 +2,6 @@ import {
 	backoffDelay,
 	neverStale,
 	parseRetryAfter,
-	RateLimitError,
 	redactUrl,
 	requestJson,
 	retryAfterExceeds,
@@ -15,6 +14,7 @@ import {
 import {
 	APPLE_MUSIC_PROVIDER,
 	AppleMusicError,
+	AppleMusicRateLimitError,
 	isEmptyRelationshipAnswer,
 	parseAppleMusicErrorBody,
 } from './errors';
@@ -105,6 +105,17 @@ export function assertLanguage(language: unknown): asserts language is string {
 	}
 }
 
+/** A per-call `cache: { ttlMs }`. 0 is valid: the answer is fetched and not stored. A negative
+ *  or non-finite value has no meaning a cache agrees on (one stores nothing, another forever). */
+function assertPerCallTtl(cache: unknown): void {
+	const ttlMs = (cache as { ttlMs?: unknown } | null)?.ttlMs;
+	if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs < 0) {
+		throw new RangeError(
+			`apple-music: \`cache.ttlMs\` must be a finite number >= 0, got ${String(ttlMs)}.`,
+		);
+	}
+}
+
 /** An id as a path segment. */
 export function idSegment(id: unknown): string {
 	const text = typeof id === 'number' ? String(id) : id;
@@ -156,7 +167,8 @@ class Unstored extends Error {
 
 interface Target {
 	url: string;
-	/** What follows the storefront, query included: for errors and logs. */
+	/** What follows the storefront, without the query (a search term is no part of an error,
+	 *  a log line or a callback payload). */
 	path: string;
 	storefront: string;
 	key: string;
@@ -198,10 +210,10 @@ export function createTransport(config: TransportConfig): Transport {
 
 		const keyed = canonicalQuery(query);
 		const sent = canonicalQuery(language === undefined ? query : { ...query, l: language });
-		const path = sent === '' ? request.path : `${request.path}?${sent}`;
+		const { path } = request;
 		const scope = `${request.raw === true ? 'raw:' : ''}${catalog ? storefront : '-'}`;
 		return {
-			url: `${config.baseUrl}/v1${catalog ? `/catalog/${storefront}` : ''}${path}`,
+			url: `${config.baseUrl}/v1${catalog ? `/catalog/${storefront}` : ''}${path}${sent === '' ? '' : `?${sent}`}`,
 			path,
 			storefront,
 			// Storefront and language are segments of their own: an answer for one country or
@@ -216,16 +228,7 @@ export function createTransport(config: TransportConfig): Transport {
 		// Built from the path without its query: neither the token nor a header ever reaches a
 		// message, and neither does what a user typed into a search.
 		const message = `${label}${title === undefined ? '' : ` ${title}`} on ${redactUrl(target.path)}`;
-		if (status === 429) {
-			return new RateLimitError(message, {
-				provider: APPLE_MUSIC_PROVIDER,
-				status,
-				url: target.url,
-				code,
-				retryAfterMs,
-			});
-		}
-		return new AppleMusicError(message, {
+		const fields = {
 			status,
 			url: target.url,
 			path: target.path,
@@ -234,7 +237,11 @@ export function createTransport(config: TransportConfig): Transport {
 			title,
 			detail,
 			retryAfterMs,
-		});
+		};
+		// Both classes carry the same fields; the 429 one sits under core's `RateLimitError`.
+		return status === 429
+			? new AppleMusicRateLimitError(message, fields)
+			: new AppleMusicError(message, fields);
 	}
 
 	async function execute(
@@ -338,6 +345,7 @@ export function createTransport(config: TransportConfig): Transport {
 			throw new TypeError(`apple-music: unknown priority ${JSON.stringify(options?.priority)}.`);
 		}
 		const perCall = options?.cache;
+		if (perCall !== undefined && perCall !== false) assertPerCallTtl(perCall);
 		const ttlMs = perCall === undefined || perCall === false ? request.ttlMs : perCall.ttlMs;
 		if (perCall === false || ttlMs === null) return execute(target, rank, request.miss);
 

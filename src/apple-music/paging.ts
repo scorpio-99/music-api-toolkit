@@ -1,7 +1,8 @@
 import type { Logger } from '../core/index';
-import type { AppleMusicCollectOptions, AppleMusicRequestOptions } from './options';
-import type { Query, Transport, TransportRequest } from './transport';
-import type { AppleMusicPage } from './types';
+import { APPLE_MUSIC_TRACK_PAGE_CAP } from './options';
+import type { AppleMusicCollectOptions, AppleMusicRequestOptions, AppleMusicTracksOptions } from './options';
+import type { Query, Transport } from './transport';
+import type { AppleMusicPage, AppleMusicTrackList, AppleMusicTrackResource } from './types';
 
 export interface ParsedHref {
 	/** `catalog`: `path` follows `/v1/catalog/{storefront}`. `global`: it follows `/v1`. */
@@ -122,6 +123,60 @@ export interface CollectRequest<T extends { type: string }> {
 	type: T['type'];
 }
 
+export interface FollowRequest<T> {
+	options?: AppleMusicRequestOptions;
+	ttlMs: number;
+	/** Pages in the result at most, the one handed in included. */
+	maxPages: number;
+	/** What the first page was asked with and every follow-up has to repeat. */
+	carried?: Query;
+	/** The checked entries of one page's `data`. */
+	entriesOf: (data: unknown) => T[];
+}
+
+/**
+ * THE `next` loop: from a page already held (`{ data, next }`, an answer or a relationship
+ * inside one), through `next` until `maxPages` pages are in the result. Stops at a missing
+ * `next` and at an empty page. The returned `next` is the href that was NOT followed, if any.
+ * Each followed page is a cache entry of its own.
+ */
+export async function followPages<T>(
+	transport: Transport,
+	request: FollowRequest<T>,
+	firstPage: unknown,
+): Promise<AppleMusicPage<T>> {
+	const { options, maxPages } = request;
+	assertCount('maxPages', maxPages, 1);
+	const storefront = transport.storefrontOf(options);
+	const data: T[] = [];
+	let page = firstPage;
+	for (let fetched = 1; ; fetched++) {
+		data.push(...request.entriesOf((page as { data?: unknown } | null)?.data));
+		const next = nextOf(page);
+		const raw = (page as { data?: unknown } | null)?.data;
+		const rawCount = Array.isArray(raw) ? raw.length : 0;
+		if (next === undefined || fetched >= maxPages || rawCount === 0) {
+			return next === undefined ? { data } : { data, next };
+		}
+		const href = parseCatalogHref(next, storefront);
+		// Apple's `next` drops the `limit` the first page was asked with (and may drop `l`,
+		// which the transport re-appends): without it the follow-up falls back to the default
+		// page size. Whether it keeps `sort` is unverified against the live API, and a page
+		// from another ordering means duplicates and holes. So everything the first page was
+		// asked with travels along unless `next` names it; a query is a record, so no
+		// parameter can appear twice. `offset` is the one parameter only `next` decides.
+		page = await transport.get({
+			options,
+			ttlMs: request.ttlMs,
+			// 404 + 40403 is how the API says "none": an answer, and worth remembering as one.
+			miss: 'relationship',
+			root: href.root,
+			path: href.path,
+			query: { ...request.carried, ...href.query },
+		});
+	}
+}
+
 /**
  * A relationship or view route, followed through `next` for up to `maxPages` pages (default
  * 1). Stops at a missing `next` and at an empty page. The returned `next` is the href that was
@@ -137,45 +192,67 @@ export async function collectPages<T extends { type: string }>(
 	assertCount('limit', limit, 1);
 	assertCount('offset', options?.offset, 0);
 	assertCount('maxPages', maxPages, 1);
-	const storefront = transport.storefrontOf(options);
+	transport.storefrontOf(options);
 
-	const base: Pick<TransportRequest, 'options' | 'ttlMs' | 'miss'> = {
+	const carried: Query = { ...request.query, limit };
+	const first = await transport.get({
 		options,
 		ttlMs: request.ttlMs,
-		// 404 + 40403 is how the API says "none": an answer, and worth remembering as one.
 		miss: 'relationship',
-	};
-	const data: T[] = [];
-	const first: Query = { ...request.query, limit };
-	let page: unknown = await transport.get({
-		...base,
 		path: request.path,
-		query: { ...first, offset: options?.offset },
+		query: { ...carried, offset: options?.offset },
 	});
-	for (let fetched = 1; ; fetched++) {
-		const entries = stampList<T>(
-			(page as { data?: unknown } | null)?.data,
-			request.type,
-			transport.logger,
-		);
-		data.push(...entries);
-		const next = nextOf(page);
-		const rawCount = (page as { data?: unknown[] } | null)?.data?.length ?? 0;
-		if (next === undefined || fetched >= maxPages || rawCount === 0) {
-			return next === undefined ? { data } : { data, next };
-		}
-		const href = parseCatalogHref(next, storefront);
-		// Apple's `next` drops the `limit` the first page was asked with (and may drop `l`,
-		// which the transport re-appends): without it the follow-up falls back to the default
-		// page size. Whether it keeps `sort` is unverified against the live API, and a page
-		// from another ordering means duplicates and holes. So everything the first page was
-		// asked with travels along unless `next` names it; a query is a record, so no
-		// parameter can appear twice. `offset` is the one parameter only `next` decides.
-		page = await transport.get({
-			...base,
-			root: href.root,
-			path: href.path,
-			query: { ...first, ...href.query },
-		});
-	}
+	return followPages<T>(
+		transport,
+		{
+			options,
+			ttlMs: request.ttlMs,
+			maxPages,
+			carried,
+			entriesOf: (data) => stampList<T>(data, request.type, transport.logger),
+		},
+		first,
+	);
+}
+
+/** The mixed `tracks` entries of an album or a playlist as returned: `type` comes from the
+ *  wire here (it is the discriminator), and an entry without one reads as a song. */
+export function keepTracks(entries: unknown, logger: Logger): AppleMusicTrackResource[] {
+	return keepNamed<Record<string, unknown>>(entries, logger).map(
+		(track) =>
+			(track.type === undefined
+				? { ...track, type: 'songs' }
+				: track) as unknown as AppleMusicTrackResource,
+	);
+}
+
+export interface TracksRequest {
+	options?: AppleMusicTracksOptions;
+	ttlMs: number;
+}
+
+/**
+ * The whole `tracks` relationship of an album or playlist answer: what the answer carries,
+ * then the relationship's own `next` for up to the page cap. That a long album or playlist
+ * pages its included `tracks` this way (a `next` on `relationships.tracks`, in the href form
+ * of every other `next`) is per Apple documentation and unverified against the live API.
+ */
+export async function collectTracks(
+	transport: Transport,
+	resource: { relationships?: { tracks?: unknown } } | null,
+	request: TracksRequest,
+): Promise<AppleMusicTrackList> {
+	const page = await followPages<AppleMusicTrackResource>(
+		transport,
+		{
+			options: request.options,
+			ttlMs: request.ttlMs,
+			maxPages: request.options?.maxPages ?? APPLE_MUSIC_TRACK_PAGE_CAP,
+			entriesOf: (data) => keepTracks(data, transport.logger),
+		},
+		resource?.relationships?.tracks ?? null,
+	);
+	// A `next` left over is the cap's doing (or a page that came back empty): either way the
+	// list is not known to be whole.
+	return { ...page, truncated: page.next !== undefined };
 }
