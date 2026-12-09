@@ -1,0 +1,224 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+	APPLE_ID,
+	DAY_MS,
+	MBID_A,
+	Q1,
+	claimValues,
+	createWorld,
+	errorBody,
+	missingEntity,
+	musicBrainzDown,
+	recordingCache,
+	searchHit,
+	searchNone,
+	sitelinks,
+	throttled,
+} from './fixtures';
+
+const SEARCH = `search:P2850=${APPLE_ID}`;
+const SITELINKS = `sitelinks:${Q1}`;
+const DB_ERROR = 'internal_api_error_DBQueryError';
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+describe('the sitelinks read is essential', () => {
+	it.each([
+		['an error body', errorBody(DB_ERROR)],
+		['an answer without the item', { body: { entities: {}, success: 1 } }],
+	])(
+		'asks twice for %s, answers "failed" and stores neither the sitelinks nor the links',
+		async (_what, body) => {
+			const world = createWorld({ [SITELINKS]: body });
+			const result = await world.bridge.resolveEntityLinks(Q1);
+			expect(result).toMatchObject({
+				status: 'failed',
+				partial: false,
+				links: { wikidataQid: null, titles: {} },
+			});
+			expect(result.error).toBeInstanceOf(Error);
+			expect(world.count('sitelinks:')).toBe(2);
+			expect(world.count('claims:')).toBe(0);
+			expect(world.cache.written).toEqual([]);
+		},
+	);
+
+	it('reads a deleted item as a real, cached answer', async () => {
+		const world = createWorld({ [SEARCH]: searchHit(Q1, 2), [SITELINKS]: missingEntity(Q1) });
+		await expect(world.bridge.resolveEntityLinks(Q1)).resolves.toMatchObject({
+			status: 'none',
+			partial: false,
+			links: { wikidataQid: null },
+		});
+		expect(world.writtenKeys('wikidata:sitelinks:')).toHaveLength(1);
+		expect(world.writtenKeys('identity:links-qid:')).toHaveLength(1);
+
+		// The search still names the deleted item: no item, cached, asked once.
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID)).resolves.toMatchObject({ status: 'none' });
+		expect(world.writtenKeys('identity:links:')).toHaveLength(1);
+		await world.bridge.resolveArtistLinks(APPLE_ID);
+		await world.bridge.resolveEntityLinks(Q1);
+		expect(world.count('sitelinks:')).toBe(1);
+		expect(world.count('search:')).toBe(1);
+	});
+
+	it('retries a throttled sitelinks read once; the resolve is complete and cached', async () => {
+		const world = createWorld({ [SITELINKS]: [throttled(), sitelinks(Q1, { en: 'Example Artist' })] });
+		await expect(world.bridge.resolveEntityLinks(Q1)).resolves.toMatchObject({
+			status: 'found',
+			partial: false,
+			links: { wikidataQid: Q1, titles: { en: 'Example Artist' } },
+		});
+		expect(world.count('sitelinks:')).toBe(2);
+		expect(world.writtenKeys('identity:links-qid:')).toHaveLength(1);
+	});
+});
+
+describe('optional reads', () => {
+	it('keeps the titles when an optional claim fails, stores no partial result, and repeats only the failed reads', async () => {
+		const world = createWorld({
+			[SEARCH]: searchHit(Q1, 3),
+			[SITELINKS]: sitelinks(Q1, { en: 'Example Artist' }),
+			[`claims:${Q1}:P434`]: [throttled(), claimValues('P434', MBID_A)],
+			[`claims:${Q1}:P571`]: [
+				errorBody(DB_ERROR),
+				claimValues('P571', { time: '+1998-04-04T00:00:00Z' }),
+			],
+		});
+		const first = await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(first).toMatchObject({
+			status: 'found',
+			partial: true,
+			links: { wikidataQid: Q1, titles: { en: 'Example Artist' }, mbid: null, activeSince: null },
+		});
+		expect(first.error).toBeInstanceOf(Error);
+		expect(world.writtenKeys('identity:')).toEqual([]);
+		expect(world.cache.written).toContain(`wikidata:ext:v1:P2850:${APPLE_ID}`);
+		expect(world.writtenKeys('wikidata:sitelinks:')).toHaveLength(1);
+		expect(world.cache.written).toContain(`wikidata:claims:v1:${Q1}:P495`);
+		expect(world.cache.written).not.toContain(`wikidata:claims:v1:${Q1}:P434`);
+		expect(world.cache.written).not.toContain(`wikidata:claims:v1:${Q1}:P571`);
+
+		const before = world.sent.length;
+		const second = await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(second).toMatchObject({
+			status: 'found',
+			partial: false,
+			links: { wikidataQid: Q1, mbid: MBID_A, activeSince: 1998 },
+		});
+		expect(second.error).toBeUndefined();
+		expect(world.sent.slice(before).sort()).toEqual([`claims:${Q1}:P434`, `claims:${Q1}:P571`]);
+		expect(world.writtenKeys('identity:links:')).toHaveLength(1);
+	});
+
+	it('keeps the origin item when only its label fails', async () => {
+		const world = createWorld({
+			[SEARCH]: searchHit(Q1, 3),
+			[SITELINKS]: sitelinks(Q1, { en: 'Example Artist', ja: 'Example Artist (JA)' }),
+			[`claims:${Q1}:P495`]: claimValues('P495', { id: 'Q17' }),
+			'labels:Q17': errorBody(DB_ERROR),
+		});
+		const result = await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(result).toMatchObject({
+			status: 'found',
+			partial: true,
+			links: { origin: { qid: 'Q17', label: null }, homeLanguage: 'ja' },
+		});
+		expect(world.writtenKeys('identity:')).toEqual([]);
+	});
+
+	it('keeps the titles when only the MusicBrainz MBID lookup fails, and stores nothing', async () => {
+		const world = createWorld({
+			[SEARCH]: searchHit(Q1, 3),
+			[SITELINKS]: sitelinks(Q1, { en: 'Example Artist' }),
+		});
+		world.musicbrainz.onLookup = () => {
+			throw musicBrainzDown();
+		};
+		const result = await world.bridge.resolveArtistLinks(APPLE_ID, {
+			musicBrainz: 'when-unbridged-or-no-mbid',
+		});
+		expect(result).toMatchObject({
+			status: 'found',
+			partial: true,
+			links: { wikidataQid: Q1, titles: { en: 'Example Artist' }, mbid: null },
+		});
+		expect(world.writtenKeys('identity:')).toEqual([]);
+
+		world.musicbrainz.onLookup = () => [MBID_A];
+		await expect(
+			world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainz: 'when-unbridged-or-no-mbid' }),
+		).resolves.toMatchObject({ partial: false, links: { mbid: MBID_A } });
+	});
+});
+
+describe('a stored complete copy past its lifetime', () => {
+	/** The Wikidata client stores nothing here, so every later read really fails: with its own
+	 *  cache it would answer a failed read from ITS stale copy first. */
+	function agedWorld(routes: Parameters<typeof createWorld>[0]) {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		return createWorld(routes, {
+			wikidataCache: false,
+			cache: recordingCache({ maxStaleMs: 365 * DAY_MS }),
+		});
+	}
+
+	it('answers instead of a partial result', async () => {
+		const world = agedWorld({
+			[SEARCH]: searchHit(Q1, 3),
+			[SITELINKS]: sitelinks(Q1, { en: 'Example Artist' }),
+			[`claims:${Q1}:P434`]: [claimValues('P434', MBID_A), errorBody(DB_ERROR)],
+		});
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID)).resolves.toMatchObject({
+			links: { mbid: MBID_A },
+		});
+
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
+		const later = await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(world.count(`claims:${Q1}:P434`)).toBe(2);
+		expect(later).toMatchObject({
+			status: 'found',
+			partial: false,
+			links: { wikidataQid: Q1, mbid: MBID_A },
+		});
+	});
+
+	it('answers instead of "failed"', async () => {
+		const world = agedWorld({
+			[SEARCH]: [searchHit(Q1, 3), errorBody(DB_ERROR)],
+			[SITELINKS]: sitelinks(Q1, { en: 'Example Artist' }),
+		});
+		await world.bridge.resolveArtistLinks(APPLE_ID);
+
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
+		const later = await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(world.count('search:')).toBe(2);
+		expect(later).toMatchObject({
+			status: 'found',
+			partial: false,
+			links: { wikidataQid: Q1, titles: { en: 'Example Artist' } },
+		});
+	});
+
+	it('never lets a stored "none" answer a failure', async () => {
+		const world = agedWorld({ [SEARCH]: [searchNone(), errorBody(DB_ERROR)] });
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID)).resolves.toMatchObject({ status: 'none' });
+
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID)).resolves.toMatchObject({ status: 'failed' });
+	});
+
+	it('is not used while it is fresh: no request at all', async () => {
+		const world = agedWorld({
+			[SEARCH]: searchHit(Q1, 3),
+			[SITELINKS]: sitelinks(Q1, { en: 'Example Artist' }),
+		});
+		await world.bridge.resolveArtistLinks(APPLE_ID);
+		const requests = world.sent.length;
+		vi.setSystemTime(Date.now() + 6 * DAY_MS);
+		await world.bridge.resolveArtistLinks(APPLE_ID);
+		expect(world.sent).toHaveLength(requests);
+	});
+});

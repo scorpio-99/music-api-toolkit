@@ -1,0 +1,87 @@
+import { mapWithConcurrency } from '../core/index';
+import type { WikidataExternalIdMatch } from '../wikidata/index';
+import type { SameNameCandidate, SameNameOptions } from './types';
+
+/** Lookups running at once inside one group: the request gate bounds the sockets anyway, this
+ *  keeps a ten-way collision from queueing ahead of everything else. */
+const LOOKUP_CONCURRENCY = 3;
+
+interface Looked {
+	index: number;
+	match: WikidataExternalIdMatch | null;
+}
+
+/**
+ * Same-name cleanup for a list of artist search results, over an injected lookup.
+ *
+ * A streaming catalogue returns several entries per name — namesakes, distributor artefacts,
+ * fragments of one artist's own catalogue — and nothing on its side tells them apart.
+ * External identity does: the Wikidata item that carries an entry's Apple id, whose sitelink
+ * count also ranks the namesakes. For each group of two or more entries with the same name
+ * (trimmed, lower-cased):
+ *   - entries that resolve to the SAME item are fragments of one artist: the first survives;
+ *   - survivors reorder: identified ones by sitelink count descending (ties keep the input
+ *     order), unidentified ones after them in input order;
+ *   - an unidentified entry is removed only if `dropUnresolved` says so AND a sibling was
+ *     identified, so an outage (nothing resolves) can never hide an artist;
+ *   - the group keeps its positions in the list.
+ * A lookup that rejects counts as unidentified. A list without a repeated name is returned
+ * as the same array instance, without a single lookup.
+ */
+export async function disambiguateSameNameWith<T extends SameNameCandidate>(
+	artists: readonly T[],
+	lookup: (appleArtistId: string) => Promise<WikidataExternalIdMatch | null>,
+	options?: SameNameOptions<T>,
+): Promise<T[]> {
+	const groups = new Map<string, number[]>();
+	artists.forEach((artist, index) => {
+		const key = String(artist.name).trim().toLowerCase();
+		const group = groups.get(key);
+		if (group === undefined) groups.set(key, [index]);
+		else group.push(index);
+	});
+	const colliding = [...groups.values()].filter((group) => group.length >= 2);
+	if (colliding.length === 0) return artists as T[];
+
+	const result = [...artists];
+	const dropped = new Set<number>();
+	for (const group of colliding) {
+		const looked = await mapWithConcurrency(group, LOOKUP_CONCURRENCY, async (index): Promise<Looked> => {
+			const id = (artists[index] as T).appleArtistId;
+			if (id === undefined || id === null || id === '') return { index, match: null };
+			try {
+				return { index, match: await lookup(String(id)) };
+			} catch {
+				return { index, match: null };
+			}
+		});
+		const anyIdentified = looked.some((entry) => entry.match !== null);
+		const seenItems = new Set<string>();
+		const identified: Looked[] = [];
+		const unidentified: Looked[] = [];
+		for (const entry of looked) {
+			if (entry.match !== null) {
+				if (seenItems.has(entry.match.qid)) {
+					dropped.add(entry.index);
+					continue;
+				}
+				seenItems.add(entry.match.qid);
+				identified.push(entry);
+			} else if (anyIdentified && options?.dropUnresolved?.(artists[entry.index] as T) === true) {
+				dropped.add(entry.index);
+			} else {
+				unidentified.push(entry);
+			}
+		}
+		// `sort` is stable: equal counts keep the input order.
+		identified.sort((a, b) => (b.match?.sitelinkCount ?? 0) - (a.match?.sitelinkCount ?? 0));
+		const ordered = [...identified, ...unidentified].map((entry) => artists[entry.index] as T);
+		// Written back into the group's surviving slots, so the group as a whole keeps its
+		// place among the other entries.
+		const slots = group.filter((index) => !dropped.has(index));
+		slots.forEach((slot, position) => {
+			result[slot] = ordered[position] as T;
+		});
+	}
+	return result.filter((_, index) => !dropped.has(index));
+}
