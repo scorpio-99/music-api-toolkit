@@ -1,4 +1,4 @@
-import type { AppleMusicRequestOptions } from './options';
+import type { AppleMusicReadOptions } from './options';
 import { stampList } from './paging';
 import { assertStorefront, type Transport } from './transport';
 import type { AppleMusicStorefrontResource } from './types';
@@ -8,19 +8,17 @@ export interface StorefrontMethods {
 	 *  without an Apple Music catalog. Per Apple documentation. */
 	getStorefront(
 		id?: string,
-		options?: Omit<AppleMusicRequestOptions, 'storefront'>,
+		options?: Omit<AppleMusicReadOptions, 'storefront'>,
 	): Promise<AppleMusicStorefrontResource | null>;
 	/** `/v1/storefronts`: every storefront. Check a user's region against it before adopting
 	 *  the region as a storefront — an unknown one answers 404 on everything. Per Apple
 	 *  documentation. */
 	listStorefronts(
-		options?: Omit<AppleMusicRequestOptions, 'storefront'>,
+		options?: Omit<AppleMusicReadOptions, 'storefront'>,
 	): Promise<AppleMusicStorefrontResource[]>;
 }
 
-function withoutStorefront(
-	options: AppleMusicRequestOptions | undefined,
-): AppleMusicRequestOptions | undefined {
+function withoutStorefront(options: AppleMusicReadOptions | undefined): AppleMusicReadOptions | undefined {
 	if (options === undefined) return undefined;
 	const rest = { ...options };
 	delete rest.storefront;
@@ -32,7 +30,7 @@ function withoutStorefront(
 export function createStorefrontMethods(transport: Transport): StorefrontMethods {
 	async function getStorefront(
 		id?: string,
-		options?: Omit<AppleMusicRequestOptions, 'storefront'>,
+		options?: Omit<AppleMusicReadOptions, 'storefront'>,
 	): Promise<AppleMusicStorefrontResource | null> {
 		const storefront = id ?? transport.storefrontOf();
 		assertStorefront(storefront);
@@ -52,7 +50,7 @@ export function createStorefrontMethods(transport: Transport): StorefrontMethods
 	}
 
 	async function listStorefronts(
-		options?: Omit<AppleMusicRequestOptions, 'storefront'>,
+		options?: Omit<AppleMusicReadOptions, 'storefront'>,
 	): Promise<AppleMusicStorefrontResource[]> {
 		const envelope = await transport.get({
 			root: 'global',

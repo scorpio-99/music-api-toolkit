@@ -3,11 +3,11 @@ import type { AppleMusicArtistViewName } from './types';
 
 /** The queue lane of a request. A background crawl (`low`) never waits ahead of something a
  *  user is looking at (`high`). */
-export type AppleMusicPriority = 'high' | 'normal' | 'low';
+export type AppleMusicRequestPriority = 'high' | 'normal' | 'low';
 
 export interface AppleMusicTokenRequest {
 	/** `initial`: no usable token is held. `expiring`: the held token is inside
-	 *  `tokenRefreshMarginSeconds`. `unauthorized`: Apple answered 401 for `rejectedToken` —
+	 *  `tokenRefreshMarginMs`. `unauthorized`: Apple answered 401 for `rejectedToken` —
 	 *  sign a new token, do not hand back a stored copy of the same one. */
 	reason: 'initial' | 'expiring' | 'unauthorized';
 	rejectedToken?: string;
@@ -22,8 +22,8 @@ export interface AppleMusicUnauthorizedEvent {
 }
 
 export interface AppleMusicRetryPolicy {
-	/** Total attempts per request, the first included. Default 3. */
-	maxAttempts: number;
+	/** Total attempts per request, the first included. An integer >= 1. Default 3. */
+	attempts: number;
 	/** Statuses that are retried. Default 429, 500, 502, 503, 504. A timeout, a network
 	 *  failure and 401 never are. */
 	retryStatuses: readonly number[];
@@ -89,7 +89,7 @@ export const APPLE_MUSIC_DEFAULT_TTL: Readonly<AppleMusicTtlConfig> = Object.fre
 });
 
 export const APPLE_MUSIC_DEFAULT_RETRY: Readonly<AppleMusicRetryPolicy> = Object.freeze({
-	maxAttempts: 3,
+	attempts: 3,
 	retryStatuses: Object.freeze([429, 500, 502, 503, 504]),
 	baseDelayMs: 500,
 	maxDelayMs: 10_000,
@@ -125,14 +125,21 @@ export interface AppleMusicClientConfig {
 	token?: string;
 	/** Supplies the developer token. Called when none is held, when the held one nears its
 	 *  `exp`, and once per 401 — never per request: concurrent requests share one call, and
-	 *  while the held token stays inside `tokenRefreshMarginSeconds` (a device clock running
+	 *  while the held token stays inside `tokenRefreshMarginMs` (a device clock running
 	 *  fast, a supplier that vends its stored copy or a short lifetime) the `expiring` ask is
 	 *  repeated at most once a minute. Must resolve with a signed token. A call that does not
-	 *  settle within `tokenTimeoutMs` counts as failed. */
+	 *  settle within `tokenTimeoutMs` counts as failed.
+	 *
+	 *  A supplier that throws or rejects never becomes an unhandled rejection, and it fails
+	 *  only what cannot go on without its answer: with no token held, the waiting requests
+	 *  reject with the supplier's own error and the next request asks again; with a token still
+	 *  held (`expiring`) the requests go out with that one; after a 401 the 401 surfaces. */
 	getToken?: (request: AppleMusicTokenRequest) => string | Promise<string>;
 	/** Told about a 401, once per rejected token, after the renewal was tried. An observer,
-	 *  not a renewal mechanism: that is `getToken`. */
-	onUnauthorized?: (event: AppleMusicUnauthorizedEvent) => void;
+	 *  not a renewal mechanism: that is `getToken`. Default: none. Its outcome is not waited
+	 *  for and cannot fail the request: a throw is logged at `warn`, the rejection of a returned
+	 *  promise is dropped. */
+	onUnauthorized?: (event: AppleMusicUnauthorizedEvent) => unknown;
 
 	/** Default storefront: two lower-case letters. Default `'us'`. The catalog is per
 	 *  storefront — availability, charts, the genre set and the default language differ. */
@@ -157,8 +164,14 @@ export interface AppleMusicClientConfig {
 	/** Default: a memory cache of this client's own. `false`: nothing is stored; requests in
 	 *  flight are still shared. */
 	cache?: Cache | false;
-	/** Default: silent. */
+	/** Default: silent. A logger that throws or rejects never fails a request, and no line
+	 *  carries a developer token: one quoted by a server is replaced with `[redacted]`. */
 	logger?: Logger;
+	/** Time to live per resource family; the fields named here replace their defaults
+	 *  (`APPLE_MUSIC_DEFAULT_TTL`, none above 24 h: catalog content is not held longer unless
+	 *  the consumer says so). Each is a finite number of ms >= 0, where 0 stores nothing; an
+	 *  unknown field is a `ConfigError`, so a misspelt name cannot leave a default in force
+	 *  silently. */
 	ttl?: Partial<AppleMusicTtlConfig>;
 
 	/** Concurrent requests of this client. Default 6. Apple documents no rate limit; a 429 is
@@ -172,20 +185,26 @@ export interface AppleMusicClientConfig {
 	 *  `TimeoutError` (a request that still holds a token inside the refresh margin goes out
 	 *  with that one instead) and the next request asks again. */
 	tokenTimeoutMs?: number;
+	/** Repeats of a throttled or failing request; the fields named here replace their defaults
+	 *  (`APPLE_MUSIC_DEFAULT_RETRY`: 3 attempts, 500 ms base, 10 s ceiling). Bounded because
+	 *  Apple documents no rate limit: every repeat counts against a budget nobody can read.
+	 *  `attempts` is an integer >= 1 (1: never repeat), the delays are numbers >= 0. */
 	retry?: Partial<AppleMusicRetryPolicy>;
-	/** `getToken` is asked again once the held token's `exp` is closer than this. Default 300. */
-	tokenRefreshMarginSeconds?: number;
+	/** `getToken` is asked again once the held token's `exp` is closer than this, in ms; a
+	 *  number >= 0. Default 300 000 (5 min): longer than a request can wait in the queue and
+	 *  be retried, so none goes out with a token that runs out on the way. */
+	tokenRefreshMarginMs?: number;
 	/** Default `'https://api.music.apple.com'`. For tests and proxies. */
 	baseUrl?: string;
 }
 
-export interface AppleMusicRequestOptions {
+export interface AppleMusicReadOptions {
 	/** Overrides the client's storefront for this call. */
 	storefront?: string;
 	/** Overrides the client's language; `null` sends no `l=` at all. */
 	language?: string | null;
 	/** Default `'normal'`. */
-	priority?: AppleMusicPriority;
+	priority?: AppleMusicRequestPriority;
 	/** Skips the stored answer, fetches, and overwrites it on success. A failed refresh
 	 *  throws and leaves the stored answer in place. */
 	refresh?: boolean;
@@ -200,9 +219,20 @@ export interface AppleMusicPageOptions {
 	offset?: number;
 }
 
+/** The most `maxPages` a call accepts; above it the call throws `RangeError` before any
+ *  request. A walk is a chain of requests the server steers: it needs a ceiling the caller
+ *  cannot lift by accident. */
+export const APPLE_MUSIC_MAX_PAGES = 100;
+
 export interface AppleMusicCollectOptions extends AppleMusicPageOptions {
-	/** Pages to follow through `next`. Default 1, the first page only: a catalog anomaly must
-	 *  not turn one call into an unbounded crawl.
+	/** Pages to read through `next`, the first included: an integer from 1 to
+	 *  `APPLE_MUSIC_MAX_PAGES`, else `RangeError`. Default 1, the first page only: a catalog
+	 *  anomaly must not turn one call into an unbounded crawl.
+	 *
+	 *  The walk ends early, with the `next` it did not follow in the result, at a `next` that
+	 *  was already followed (a page pointing to itself, a cycle) and at one that is not a path
+	 *  under `/v1/` of the client's own host: the developer token is never sent anywhere else.
+	 *  Entries are returned as the pages list them, repeats included.
 	 *
 	 *  A follow-up request carries every query parameter of the first one that Apple's `next`
 	 *  href does not name itself (`limit`, `sort`, `include`, `extend`, the language), each
@@ -212,15 +242,19 @@ export interface AppleMusicCollectOptions extends AppleMusicPageOptions {
 	maxPages?: number;
 }
 
-/** Pages `getAlbumTracks` and `getPlaylistTracks` read at most, the one inside the album or
- *  playlist answer included: enough for every real album and for a playlist of a thousand
- *  tracks and more, and a bound on what one call can cost when a `next` chain does not end. */
-export const APPLE_MUSIC_TRACK_PAGE_CAP = 10;
+/** Pages `getAlbumTracks` and `getPlaylistTracks` read when the call names no `maxPages`, the
+ *  one inside the album or playlist answer included: enough for every real album and for a
+ *  playlist of a thousand tracks and more, and a bound on what one call costs by default. */
+export const APPLE_MUSIC_DEFAULT_TRACK_PAGES = 10;
 
-export interface AppleMusicTracksOptions extends AppleMusicRequestOptions {
+export interface AppleMusicTracksOptions extends AppleMusicReadOptions {
 	/** Pages to read at most, the first one (inside the album or playlist answer) included.
-	 *  An integer >= 1, else `RangeError`. Default `APPLE_MUSIC_TRACK_PAGE_CAP`. A list the
-	 *  bound cuts comes back with `truncated: true` and the `next` that was not followed. */
+	 *  An integer from 1 to `APPLE_MUSIC_MAX_PAGES`, else `RangeError`. Default
+	 *  `APPLE_MUSIC_DEFAULT_TRACK_PAGES`. A list the bound cuts comes back with `truncated: true`
+	 *  and the `next` that was not followed; so does a walk that stopped at a `next` it had
+	 *  already followed or one that leaves `/v1/` of the client's host (see
+	 *  `AppleMusicCollectOptions.maxPages`). Entries are returned as the pages list them: a
+	 *  song a playlist holds twice appears twice. */
 	maxPages?: number;
 }
 
@@ -234,12 +268,12 @@ export type AppleMusicSearchType = 'artists' | 'albums' | 'songs' | 'playlists' 
 
 /** `limit`: Apple's default is 5; the maximum of 25 is per Apple documentation and is not
  *  enforced here. */
-export interface AppleMusicSearchOptions extends AppleMusicRequestOptions, AppleMusicPageOptions {
+export interface AppleMusicSearchOptions extends AppleMusicReadOptions, AppleMusicPageOptions {
 	/** Default: all five. */
 	types?: readonly AppleMusicSearchType[];
 }
 
-export interface AppleMusicSuggestionsOptions extends AppleMusicRequestOptions {
+export interface AppleMusicSuggestionsOptions extends AppleMusicReadOptions {
 	/** Default `['terms', 'topResults']`. `['topResults']` alone suppresses term completions. */
 	kinds?: readonly ('terms' | 'topResults')[];
 	/** Resource types for `topResults`. Default: all five. */
@@ -250,7 +284,7 @@ export interface AppleMusicSuggestionsOptions extends AppleMusicRequestOptions {
 
 export type AppleMusicChartType = 'songs' | 'albums' | 'music-videos' | 'playlists';
 
-export interface AppleMusicChartsOptions extends AppleMusicRequestOptions, AppleMusicPageOptions {
+export interface AppleMusicChartsOptions extends AppleMusicReadOptions, AppleMusicPageOptions {
 	/** Required, not empty. There is no artist chart: `types=artists` answers 400. */
 	types: readonly AppleMusicChartType[];
 	/** A genre ID (not a name) from `getGenres` of the SAME storefront: a genre the
@@ -273,7 +307,7 @@ export interface AppleMusicChartsOptions extends AppleMusicRequestOptions, Apple
 /** `artists` and `albums` are in use; the other names are per Apple documentation. */
 export type AppleMusicSongRelationship = 'artists' | 'albums' | 'genres' | 'composers' | 'music-videos';
 
-export interface AppleMusicSongOptions extends AppleMusicRequestOptions {
+export interface AppleMusicSongOptions extends AppleMusicReadOptions {
 	/** `['artists']` is the authoritative performer source; `['albums']` the reliable
 	 *  song → album bridge. */
 	include?: readonly AppleMusicSongRelationship[];
@@ -283,7 +317,7 @@ export interface AppleMusicSongOptions extends AppleMusicRequestOptions {
 /** `tracks` and `artists` are in use; `genres` and `record-labels` are per Apple documentation. */
 export type AppleMusicAlbumRelationship = 'tracks' | 'artists' | 'genres' | 'record-labels';
 
-export interface AppleMusicAlbumOptions extends AppleMusicRequestOptions {
+export interface AppleMusicAlbumOptions extends AppleMusicReadOptions {
 	/** Sent exactly as listed: name `tracks` rather than relying on Apple's defaults. */
 	include?: readonly AppleMusicAlbumRelationship[];
 	extend?: readonly ('editorialNotes' | (string & {}))[];
@@ -292,22 +326,21 @@ export interface AppleMusicAlbumOptions extends AppleMusicRequestOptions {
 /** As `include` values: per Apple documentation. */
 export type AppleMusicArtistRelationship = 'albums' | 'songs' | 'music-videos' | 'playlists' | 'genres';
 
-export interface AppleMusicArtistBatchOptions extends AppleMusicRequestOptions, AppleMusicBatchOptions {
+export interface AppleMusicArtistBatchOptions extends AppleMusicReadOptions, AppleMusicBatchOptions {
 	include?: readonly AppleMusicArtistRelationship[];
 	/** `editorialArtwork` and `editorialVideo` need a Music User Token: with a developer
 	 *  token they answer 400 or are silently ignored. */
 	extend?: readonly string[];
 }
 
-export interface AppleMusicArtistOptions extends AppleMusicRequestOptions {
+export interface AppleMusicArtistOptions extends AppleMusicReadOptions {
 	views?: readonly AppleMusicArtistViewName[];
 	include?: readonly AppleMusicArtistRelationship[];
 	/** See `AppleMusicArtistBatchOptions.extend`. */
 	extend?: readonly string[];
 }
 
-export interface AppleMusicArtistRelationshipOptions
-	extends AppleMusicRequestOptions, AppleMusicCollectOptions {
+export interface AppleMusicArtistRelationshipOptions extends AppleMusicReadOptions, AppleMusicCollectOptions {
 	/** Undocumented by Apple but honoured on `albums` and `music-videos`. Without it a limited
 	 *  page may miss the newest entries; sort client-side as well. With `maxPages` above 1 it
 	 *  is sent again with every follow-up page (see `maxPages`). */
@@ -317,7 +350,7 @@ export interface AppleMusicArtistRelationshipOptions
 /** `tracks` is in use; `curator` is per Apple documentation. */
 export type AppleMusicPlaylistRelationship = 'tracks' | 'curator';
 
-export interface AppleMusicPlaylistOptions extends AppleMusicRequestOptions {
+export interface AppleMusicPlaylistOptions extends AppleMusicReadOptions {
 	include?: readonly AppleMusicPlaylistRelationship[];
 	extend?: readonly string[];
 }
@@ -325,7 +358,7 @@ export interface AppleMusicPlaylistOptions extends AppleMusicRequestOptions {
 /** `albums` and `songs` are in use; `artists` and `genres` are per Apple documentation. */
 export type AppleMusicMusicVideoRelationship = 'albums' | 'songs' | 'artists' | 'genres';
 
-export interface AppleMusicMusicVideoOptions extends AppleMusicRequestOptions {
+export interface AppleMusicMusicVideoOptions extends AppleMusicReadOptions {
 	include?: readonly AppleMusicMusicVideoRelationship[];
 	extend?: readonly string[];
 }
@@ -333,7 +366,7 @@ export interface AppleMusicMusicVideoOptions extends AppleMusicRequestOptions {
 /** A query value of the escape hatch. Lists are joined with commas. */
 export type AppleMusicQueryValue = string | number | readonly string[] | undefined;
 
-export interface AppleMusicRawRequestOptions extends AppleMusicRequestOptions {
+export interface AppleMusicRawRequestOptions extends AppleMusicReadOptions {
 	/** Added to what the path carries; a name given here wins over the same name in the path. */
 	query?: Record<string, AppleMusicQueryValue>;
 }

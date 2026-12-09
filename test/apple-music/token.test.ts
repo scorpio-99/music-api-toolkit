@@ -1,9 +1,9 @@
 import { KeyObject, verify as nodeVerify, webcrypto } from 'node:crypto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
-	MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS,
-	decodeDeveloperToken,
-	signDeveloperToken,
+	APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS,
+	decodeAppleMusicDeveloperToken,
+	signAppleMusicDeveloperToken,
 } from '../../src/apple-music/index';
 import type { AppleMusicDeveloperTokenOptions, AppleMusicSubtleCrypto } from '../../src/apple-music/index';
 import { ConfigError } from '../../src/core/index';
@@ -56,9 +56,9 @@ beforeAll(async () => {
 	};
 });
 
-describe('signDeveloperToken', () => {
+describe('signAppleMusicDeveloperToken', () => {
 	it('signs a token that verifies with the public key (round trip)', async () => {
-		const token = await signDeveloperToken(options);
+		const token = await signAppleMusicDeveloperToken(options);
 		const { signature, signingInput } = parts(token);
 		expect(signature.byteLength).toBe(64);
 		await expect(
@@ -67,7 +67,7 @@ describe('signDeveloperToken', () => {
 	});
 
 	it('emits the JOSE signature format, not DER: another implementation verifies it', async () => {
-		const token = await signDeveloperToken(options);
+		const token = await signAppleMusicDeveloperToken(options);
 		const { signature, signingInput } = parts(token);
 		const publicKey = KeyObject.from(keyPair.publicKey);
 		expect(
@@ -79,7 +79,7 @@ describe('signDeveloperToken', () => {
 	});
 
 	it('fails verification for a tampered payload', async () => {
-		const token = await signDeveloperToken(options);
+		const token = await signAppleMusicDeveloperToken(options);
 		const [header = '', , signature = ''] = token.split('.');
 		const forged = Buffer.from(
 			JSON.stringify({ iss: 'TEAM999999', iat: 1_800_000_000, exp: 1_900_000_000 }),
@@ -95,29 +95,33 @@ describe('signDeveloperToken', () => {
 	});
 
 	it('writes the header and the claims Apple asks for', async () => {
-		const { header, payload } = parts(await signDeveloperToken(options));
+		const { header, payload } = parts(await signAppleMusicDeveloperToken(options));
 		expect(header).toEqual({ alg: 'ES256', kid: 'KEY0000001', typ: 'JWT' });
 		expect(payload).toEqual({ iss: 'TEAM000001', iat: 1_800_000_000, exp: 1_800_003_600 });
 		expect('origin' in payload).toBe(false);
 	});
 
 	it('emits origin as an array, also for a single string', async () => {
-		const single = parts(await signDeveloperToken({ ...options, origin: 'https://app.example.test' }));
+		const single = parts(
+			await signAppleMusicDeveloperToken({ ...options, origin: 'https://app.example.test' }),
+		);
 		expect(single.payload.origin).toEqual(['https://app.example.test']);
 		const several = parts(
-			await signDeveloperToken({
+			await signAppleMusicDeveloperToken({
 				...options,
 				origin: ['https://a.example.test', 'https://b.example.test'],
 			}),
 		);
 		expect(several.payload.origin).toEqual(['https://a.example.test', 'https://b.example.test']);
-		await expect(signDeveloperToken({ ...options, origin: [] })).rejects.toBeInstanceOf(TypeError);
+		await expect(signAppleMusicDeveloperToken({ ...options, origin: [] })).rejects.toBeInstanceOf(
+			TypeError,
+		);
 	});
 
 	it('defaults iat to now', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date('2026-03-14T12:00:00.900Z'));
-		const token = signDeveloperToken({ ...options, issuedAt: undefined });
+		const token = signAppleMusicDeveloperToken({ ...options, issuedAt: undefined });
 		vi.useRealTimers();
 		const { payload } = parts(await token);
 		expect(payload.iat).toBe(Math.floor(Date.parse('2026-03-14T12:00:00Z') / 1000));
@@ -125,7 +129,10 @@ describe('signDeveloperToken', () => {
 	});
 
 	it('encodes all three segments as base64url without padding', async () => {
-		const token = await signDeveloperToken({ ...options, origin: 'https://münchen.example.test/?a=b' });
+		const token = await signAppleMusicDeveloperToken({
+			...options,
+			origin: 'https://münchen.example.test/?a=b',
+		});
 		const segments = token.split('.');
 		expect(segments).toHaveLength(3);
 		for (const segment of segments) expect(segment).toMatch(/^[A-Za-z0-9_-]+$/);
@@ -133,24 +140,28 @@ describe('signDeveloperToken', () => {
 	});
 
 	it('accepts the maximum lifetime and nothing beyond or below', async () => {
-		expect(MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS).toBe(15_777_000);
-		const longest = parts(await signDeveloperToken({ ...options, expiresInSeconds: 15_777_000 }));
+		expect(APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS).toBe(15_777_000);
+		const longest = parts(
+			await signAppleMusicDeveloperToken({ ...options, expiresInSeconds: 15_777_000 }),
+		);
 		expect((longest.payload.exp as number) - (longest.payload.iat as number)).toBe(15_777_000);
 		for (const expiresInSeconds of [15_777_001, 0, -1, 1.5, Number.NaN, undefined as unknown as number]) {
-			await expect(signDeveloperToken({ ...options, expiresInSeconds })).rejects.toBeInstanceOf(
-				RangeError,
-			);
+			await expect(
+				signAppleMusicDeveloperToken({ ...options, expiresInSeconds }),
+			).rejects.toBeInstanceOf(RangeError);
 		}
-		await expect(signDeveloperToken({ ...options, expiresInSeconds: 15_777_001 })).rejects.toThrow(
-			'15777000',
-		);
+		await expect(
+			signAppleMusicDeveloperToken({ ...options, expiresInSeconds: 15_777_001 }),
+		).rejects.toThrow('15777000');
 	});
 
 	it('rejects a missing or malformed team id and key id', async () => {
-		await expect(signDeveloperToken({ ...options, teamId: '' })).rejects.toBeInstanceOf(TypeError);
-		await expect(signDeveloperToken({ ...options, keyId: 'KEY 000001' })).rejects.toBeInstanceOf(
+		await expect(signAppleMusicDeveloperToken({ ...options, teamId: '' })).rejects.toBeInstanceOf(
 			TypeError,
 		);
+		await expect(
+			signAppleMusicDeveloperToken({ ...options, keyId: 'KEY 000001' }),
+		).rejects.toBeInstanceOf(TypeError);
 	});
 
 	it('signs with every PEM variant a key file ends up as', async () => {
@@ -165,7 +176,7 @@ describe('signDeveloperToken', () => {
 			oneLine: pem(der).replace(/\n/g, ' ').trim(),
 		};
 		for (const [name, variant] of Object.entries(variants)) {
-			const token = await signDeveloperToken({ ...options, privateKeyPem: variant });
+			const token = await signAppleMusicDeveloperToken({ ...options, privateKeyPem: variant });
 			const { signature, signingInput } = parts(token);
 			await expect(
 				subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, keyPair.publicKey, signature, signingInput),
@@ -202,9 +213,10 @@ describe('signDeveloperToken', () => {
 			empty: '',
 		};
 		for (const [name, variant] of Object.entries(bad)) {
-			const failure: unknown = await signDeveloperToken({ ...options, privateKeyPem: variant }).catch(
-				(error: unknown) => error,
-			);
+			const failure: unknown = await signAppleMusicDeveloperToken({
+				...options,
+				privateKeyPem: variant,
+			}).catch((error: unknown) => error);
 			expect(failure, name).toBeInstanceOf(TypeError);
 			const message = (failure as Error).message;
 			expect(message, name).not.toContain(body.slice(0, 24));
@@ -212,11 +224,11 @@ describe('signDeveloperToken', () => {
 				variant.replace(/-----[^-]+-----|\s/g, '').slice(0, 24) || 'unreachable-placeholder',
 			);
 		}
-		const sec1 = (await signDeveloperToken({ ...options, privateKeyPem: bad.sec1Armour }).catch(
+		const sec1 = (await signAppleMusicDeveloperToken({ ...options, privateKeyPem: bad.sec1Armour }).catch(
 			(error: unknown) => error,
 		)) as Error;
 		expect(sec1.message).toContain('expected the PKCS#8 .p8 file as downloaded');
-		const rsaFailure = (await signDeveloperToken({ ...options, privateKeyPem: bad.rsa }).catch(
+		const rsaFailure = (await signAppleMusicDeveloperToken({ ...options, privateKeyPem: bad.rsa }).catch(
 			(error: unknown) => error,
 		)) as Error;
 		expect(rsaFailure.message).toBe('privateKeyPem is not a P-256 PKCS#8 key');
@@ -225,12 +237,16 @@ describe('signDeveloperToken', () => {
 
 	it('throws ConfigError naming server or build time where WebCrypto is missing', async () => {
 		vi.stubGlobal('crypto', { subtle: undefined });
-		await expect(signDeveloperToken(options)).rejects.toBeInstanceOf(ConfigError);
-		await expect(signDeveloperToken(options)).rejects.toThrow(/Sign on a server or at build time/);
+		await expect(signAppleMusicDeveloperToken(options)).rejects.toBeInstanceOf(ConfigError);
+		await expect(signAppleMusicDeveloperToken(options)).rejects.toThrow(
+			/Sign on a server or at build time/,
+		);
 		vi.stubGlobal('crypto', undefined);
-		await expect(signDeveloperToken(options)).rejects.toThrow(/not in React Native/);
+		await expect(signAppleMusicDeveloperToken(options)).rejects.toThrow(/not in React Native/);
 		// An injected implementation still works there.
-		await expect(signDeveloperToken({ ...options, subtle })).resolves.toMatch(/^[\w-]+\.[\w-]+\.[\w-]+$/);
+		await expect(signAppleMusicDeveloperToken({ ...options, subtle })).resolves.toMatch(
+			/^[\w-]+\.[\w-]+\.[\w-]+$/,
+		);
 	});
 
 	it('uses the platform crypto.subtle by default and an injected one when given', async () => {
@@ -239,16 +255,16 @@ describe('signDeveloperToken', () => {
 			importKey: subtle.importKey.bind(subtle),
 			sign,
 		} as unknown as AppleMusicSubtleCrypto;
-		await signDeveloperToken({ ...options, subtle: injected });
+		await signAppleMusicDeveloperToken({ ...options, subtle: injected });
 		expect(sign).toHaveBeenCalledTimes(1);
 		expect(sign.mock.calls[0]?.[0]).toEqual({ name: 'ECDSA', hash: 'SHA-256' });
 	});
 });
 
-describe('decodeDeveloperToken', () => {
+describe('decodeAppleMusicDeveloperToken', () => {
 	it('reads back the claims of a signed token', async () => {
-		const token = await signDeveloperToken({ ...options, origin: 'https://app.example.test' });
-		expect(decodeDeveloperToken(token)).toEqual({
+		const token = await signAppleMusicDeveloperToken({ ...options, origin: 'https://app.example.test' });
+		expect(decodeAppleMusicDeveloperToken(token)).toEqual({
 			teamId: 'TEAM000001',
 			keyId: 'KEY0000001',
 			algorithm: 'ES256',
@@ -256,7 +272,7 @@ describe('decodeDeveloperToken', () => {
 			expiresAt: 1_800_003_600,
 			origin: ['https://app.example.test'],
 		});
-		expect(decodeDeveloperToken(`  ${token}\n`)?.teamId).toBe('TEAM000001');
+		expect(decodeAppleMusicDeveloperToken(`  ${token}\n`)?.teamId).toBe('TEAM000001');
 	});
 
 	it('answers null for anything that is not a JWT', () => {
@@ -270,22 +286,25 @@ describe('decodeDeveloperToken', () => {
 			'WzFd.e30.sig',
 			undefined as unknown as string,
 		]) {
-			expect(decodeDeveloperToken(value)).toBeNull();
+			expect(decodeAppleMusicDeveloperToken(value)).toBeNull();
 		}
 	});
 
 	it('leaves out claims the token does not carry', () => {
 		const encode = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64url');
-		expect(decodeDeveloperToken(`${encode({})}.${encode({ exp: 'soon' })}.sig`)).toEqual({});
+		expect(decodeAppleMusicDeveloperToken(`${encode({})}.${encode({ exp: 'soon' })}.sig`)).toEqual({});
 	});
 
 	it('works without atob and crypto, and decodes non-ASCII claims', async () => {
-		const token = await signDeveloperToken({ ...options, origin: 'https://münchen.example.test/🎵' });
+		const token = await signAppleMusicDeveloperToken({
+			...options,
+			origin: 'https://münchen.example.test/🎵',
+		});
 		vi.stubGlobal('atob', undefined);
 		vi.stubGlobal('crypto', undefined);
 		vi.stubGlobal('TextDecoder', undefined);
 		vi.stubGlobal('Buffer', undefined);
-		const claims = decodeDeveloperToken(token);
+		const claims = decodeAppleMusicDeveloperToken(token);
 		vi.unstubAllGlobals();
 		expect(claims?.expiresAt).toBe(1_800_003_600);
 		expect(claims?.origin).toEqual(['https://münchen.example.test/🎵']);

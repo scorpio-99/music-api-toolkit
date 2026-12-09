@@ -17,7 +17,7 @@ export interface PlaylistMethods {
 	/** The playlist's `tracks` relationship, whole: songs AND music videos, told apart by
 	 *  `type`, each entry checked (a name, a `type`). The first page shares the cache entry of
 	 *  `getPlaylist(id, { include: ['tracks'] })`; a `next` of the relationship is followed for
-	 *  up to `maxPages` pages (default `APPLE_MUSIC_TRACK_PAGE_CAP`), each a cache entry of its
+	 *  up to `maxPages` pages (default `APPLE_MUSIC_DEFAULT_TRACK_PAGES`), each a cache entry of its
 	 *  own. `truncated: true` (with the unread `next`) when the cap cut the list; `{ data: [],
 	 *  truncated: false }` for an unknown playlist. The `next` of an included relationship is
 	 *  per Apple documentation, unverified against the live API. */
@@ -54,13 +54,17 @@ export function createPlaylistMethods(transport: Transport): PlaylistMethods {
 		id: string,
 		options?: AppleMusicTracksOptions,
 	): Promise<AppleMusicTrackList> {
-		const playlist = await fetchById<AppleMusicPlaylistResource>(transport, id, {
-			resource: 'playlists',
-			query: { include: ['tracks'] },
-			options,
-			ttlMs: transport.ttl.playlistMs,
-		});
-		return collectTracks(transport, playlist, { options, ttlMs: transport.ttl.playlistMs });
+		return collectTracks(
+			transport,
+			() =>
+				fetchById<AppleMusicPlaylistResource>(transport, id, {
+					resource: 'playlists',
+					query: { include: ['tracks'] },
+					options,
+					ttlMs: transport.ttl.playlistMs,
+				}),
+			{ options, ttlMs: transport.ttl.playlistMs },
+		);
 	}
 
 	return { getPlaylist, getPlaylists, getPlaylistTracks };

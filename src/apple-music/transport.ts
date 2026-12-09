@@ -8,6 +8,7 @@ import {
 	sleep,
 	type Cache,
 	type FetchLike,
+	type JsonResponse,
 	type Logger,
 	type Semaphore,
 } from '../core/index';
@@ -19,17 +20,18 @@ import {
 	parseAppleMusicErrorBody,
 } from './errors';
 import type {
-	AppleMusicPriority,
-	AppleMusicRequestOptions,
+	AppleMusicRequestPriority,
+	AppleMusicReadOptions,
 	AppleMusicRetryPolicy,
 	AppleMusicTtlConfig,
 } from './options';
+import type { SecretScrubber } from './secrets';
 import type { TokenState } from './token-state';
 
-/** Bumped only when the library changes WHAT it stores under a key. */
-const KEY_PREFIX = 'apple-music:v1';
+/** The version segment of every key: bumped only when the library changes WHAT it stores. */
+const KEY_VERSION = 'v1';
 
-const PRIORITY_RANK: ReadonlyMap<unknown, number> = new Map<AppleMusicPriority, number>([
+const PRIORITY_RANK: ReadonlyMap<unknown, number> = new Map<AppleMusicRequestPriority, number>([
 	['high', 0],
 	['normal', 1],
 	['low', 2],
@@ -38,17 +40,17 @@ const PRIORITY_RANK: ReadonlyMap<unknown, number> = new Map<AppleMusicPriority, 
 const STOREFRONT_PATTERN = /^[a-z]{2}$/;
 const LANGUAGE_PATTERN = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 
-export type QueryValue = string | number | readonly (string | number)[] | null | undefined;
+type QueryValue = string | number | readonly (string | number)[] | null | undefined;
 export type Query = Record<string, QueryValue>;
 
-export interface TransportRequest {
+interface TransportRequest {
 	/** `catalog` (default): `/v1/catalog/{storefront}{path}`. `global`: `/v1{path}`, for the
 	 *  routes that live outside a storefront. */
 	root?: 'catalog' | 'global';
 	/** Starts with `/`, carries no query string. */
 	path: string;
 	query?: Query;
-	options?: AppleMusicRequestOptions;
+	options?: AppleMusicReadOptions;
 	/** `null`: not cached unless the call passes `cache: { ttlMs }`. */
 	ttlMs: number | null;
 	/** Which 404 is an answer rather than a failure. `resource`: any 404 is `null`.
@@ -66,21 +68,25 @@ export interface TransportRequest {
 }
 
 export interface Transport {
+	/** Guarded: it neither throws nor prints a token. */
 	readonly logger: Logger;
+	/** Scheme, host and any path prefix every request goes to, without a trailing slash. */
+	readonly baseUrl: string;
 	readonly ttl: Readonly<AppleMusicTtlConfig>;
 	/** The storefront a call with these options goes to. Validates. */
-	storefrontOf(options?: AppleMusicRequestOptions): string;
+	storefrontOf(options?: AppleMusicReadOptions): string;
 	/** The parsed envelope as Apple sent it, or what `miss` names for a 404. Callers treat it
 	 *  as read-only: the cache may hand every caller the same object. */
 	get(request: TransportRequest): Promise<unknown>;
 }
 
-export interface TransportConfig {
+interface TransportConfig {
 	fetch: FetchLike;
 	cache: Cache;
 	logger: Logger;
 	semaphore: Semaphore;
 	tokens: TokenState;
+	secrets: SecretScrubber;
 	baseUrl: string;
 	storefront: string;
 	language: string | undefined;
@@ -134,7 +140,7 @@ function encodeValue(value: string | number): string {
 
 /** `name=value` pairs sorted by name; list values de-duplicated, sorted and comma-joined, so
  *  the order a caller lists `types` or `ids` in changes neither the URL nor the cache key. */
-export function canonicalQuery(query: Query | undefined): string {
+function canonicalQuery(query: Query | undefined): string {
 	if (!query) return '';
 	const pairs: string[] = [];
 	for (const name of Object.keys(query).sort()) {
@@ -165,6 +171,9 @@ class Unstored extends Error {
 	}
 }
 
+/** What an attempt's second queue entry answers with when the first one already ran it. */
+const SLOT_NOT_NEEDED = Symbol('apple-music: slot not needed');
+
 interface Target {
 	url: string;
 	/** What follows the storefront, without the query (a search term is no part of an error,
@@ -174,22 +183,26 @@ interface Target {
 	key: string;
 }
 
+/** The readers of one cache key that are under way together. The cache lets them share one
+ *  fetch; this is what lets that fetch wait in the queue as its most urgent reader. */
 interface Flight {
+	/** The best (lowest) rank among the readers so far. */
 	rank: number;
-	/** `reading`: the cache has not asked for a fetch (yet). `queued`: waiting for a slot.
-	 *  `started`: the first attempt holds or has held a slot. */
-	state: 'reading' | 'queued' | 'started';
+	readers: number;
+	/** One per attempt that is waiting for a slot: called with a better rank, it queues the
+	 *  attempt again at that rank. */
+	waiting: Set<(rank: number) => void>;
 }
 
 /** The ONE request pipeline of a client: URL, token, slot, timeout, retries, the 401 lane,
  *  error mapping, cache and in-flight sharing. All state lives in the returned object. */
 export function createTransport(config: TransportConfig): Transport {
-	const { fetch, cache, logger, semaphore, tokens, retry, ttl } = config;
+	const { fetch, cache, logger, semaphore, tokens, secrets, retry, ttl } = config;
 	const retryStatuses = new Set(retry.retryStatuses);
-	/** The cached requests in flight that THIS transport started, by key. */
+	/** The cached reads under way in THIS transport, by key. */
 	const flights = new Map<string, Flight>();
 
-	function storefrontOf(options?: AppleMusicRequestOptions): string {
+	function storefrontOf(options?: AppleMusicReadOptions): string {
 		const storefront = options?.storefront ?? config.storefront;
 		assertStorefront(storefront);
 		return storefront;
@@ -211,22 +224,27 @@ export function createTransport(config: TransportConfig): Transport {
 		const keyed = canonicalQuery(query);
 		const sent = canonicalQuery(language === undefined ? query : { ...query, l: language });
 		const { path } = request;
-		const scope = `${request.raw === true ? 'raw:' : ''}${catalog ? storefront : '-'}`;
+		const scope = request.raw === true ? 'raw' : 'catalog';
 		return {
 			url: `${config.baseUrl}/v1${catalog ? `/catalog/${storefront}` : ''}${path}${sent === '' ? '' : `?${sent}`}`,
 			path,
 			storefront,
 			// Storefront and language are segments of their own: an answer for one country or
 			// one language must never serve a request for another.
-			key: `${KEY_PREFIX}:${scope}:${language ?? '-'}:${request.path}?${keyed}`,
+			key: `${APPLE_MUSIC_PROVIDER}:${scope}:${KEY_VERSION}:${catalog ? storefront : '-'}:${language ?? '-'}:${request.path}?${keyed}`,
 		};
 	}
 
 	function failure(target: Target, status: number, body: unknown, retryAfterMs: number | undefined): Error {
-		const { code, title, detail } = parseAppleMusicErrorBody(body);
+		// The body is the server's text: a gateway that echoes the `Authorization` header would
+		// otherwise put the token into the message and the fields.
+		const parsed = parseAppleMusicErrorBody(body);
+		const code = parsed.code === undefined ? undefined : secrets.text(parsed.code);
+		const title = parsed.title === undefined ? undefined : secrets.text(parsed.title);
+		const detail = parsed.detail === undefined ? undefined : secrets.text(parsed.detail);
 		const label = `apple-music: HTTP ${status}${code === undefined ? '' : ` (${code})`}`;
-		// Built from the path without its query: neither the token nor a header ever reaches a
-		// message, and neither does what a user typed into a search.
+		// Built from the path without its query: what a user typed into a search never reaches
+		// a message.
 		const message = `${label}${title === undefined ? '' : ` ${title}`} on ${redactUrl(target.path)}`;
 		const fields = {
 			status,
@@ -244,11 +262,46 @@ export function createTransport(config: TransportConfig): Transport {
 			: new AppleMusicError(message, fields);
 	}
 
+	/** One attempt in a request slot. An attempt of a shared flight can be queued again at a
+	 *  better rank while it waits (the semaphore cannot move a waiter): whichever entry gets a
+	 *  slot first runs it, the other gives its slot straight back. */
+	function inSlot<T>(task: () => Promise<T>, rank: number, flight: Flight | undefined): Promise<T> {
+		if (flight === undefined) return semaphore.run(task, rank);
+		const { waiting } = flight;
+		return new Promise<T>((resolve, reject) => {
+			let started = false;
+			function enter(at: number): void {
+				semaphore
+					.run((): Promise<T | typeof SLOT_NOT_NEEDED> => {
+						if (started) return Promise.resolve(SLOT_NOT_NEEDED);
+						started = true;
+						waiting.delete(enter);
+						return task();
+					}, at)
+					.then((value) => {
+						if (value !== SLOT_NOT_NEEDED) resolve(value);
+					}, reject);
+			}
+			waiting.add(enter);
+			// The flight's rank at this moment: a reader may have joined since the first attempt.
+			enter(flight.rank);
+		});
+	}
+
+	function retryAfterOf(response: JsonResponse): number | undefined {
+		try {
+			return parseRetryAfter(response.headers.get('retry-after'));
+		} catch {
+			// A header bag that throws has no usable figure.
+			return undefined;
+		}
+	}
+
 	async function execute(
 		target: Target,
 		rank: number,
 		miss: TransportRequest['miss'],
-		onStart?: () => void,
+		flight?: Flight,
 	): Promise<unknown> {
 		let renewed = false;
 		/** Set after a renewal: the repeat goes out with exactly the token it produced. */
@@ -261,29 +314,35 @@ export function createTransport(config: TransportConfig): Transport {
 			const token = nextToken ?? (await tokens.current());
 			nextToken = undefined;
 			let sentToken = token;
-			// One slot per ATTEMPT: it is given back before a back-off or a renewal starts,
-			// and the repeat queues again at the caller's priority. A sleeping request must
-			// not hold up the others.
-			const response = await semaphore.run(() => {
-				// The wait for the slot may have outlasted the token: the one held by then wins.
-				const latest = tokens.latest(token);
-				// Being renewed right now: the slot goes back at once, and the wait for the new
-				// token happens outside it.
-				if (latest === undefined) return Promise.resolve(null);
-				onStart?.();
-				sentToken = latest;
-				return requestJson(fetch, {
-					provider: APPLE_MUSIC_PROVIDER,
-					url: target.url,
-					headers: { Authorization: `Bearer ${sentToken}` },
-					timeoutMs: config.timeoutMs,
-				});
-			}, rank);
+			// One slot per ATTEMPT: it is given back before a back-off or a renewal starts, and
+			// the repeat queues again. A sleeping request must not hold up the others.
+			const response = await inSlot(
+				() => {
+					// The wait for the slot may have outlasted the token: the one held by then wins.
+					const latest = tokens.latest(token);
+					// Being renewed right now: the slot goes back at once, and the wait for the new
+					// token happens outside it.
+					if (latest === undefined) return Promise.resolve(null);
+					sentToken = latest;
+					return requestJson(fetch, {
+						provider: APPLE_MUSIC_PROVIDER,
+						url: target.url,
+						headers: { Authorization: `Bearer ${sentToken}` },
+						timeoutMs: config.timeoutMs,
+						// A fetch implementation may quote the request headers in what it throws,
+						// and a body that is not JSON may quote them back. Every token of this
+						// client, not only the one sent: a late failure may name an earlier one.
+						secrets: secrets.list(),
+					});
+				},
+				rank,
+				flight,
+			);
 			if (response === null) continue;
 			if (response.ok) return response.data;
 
 			const { status } = response;
-			const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
+			const retryAfterMs = retryAfterOf(response);
 
 			// Expired or revoked: a pause cannot fix it. One renewal, outside the retry budget.
 			if (status === 401 && !renewed) {
@@ -296,7 +355,7 @@ export function createTransport(config: TransportConfig): Transport {
 			} else if (
 				status !== 401 &&
 				retryStatuses.has(status) &&
-				attempt + 1 < retry.maxAttempts &&
+				attempt + 1 < retry.attempts &&
 				// Told to stay away for longer than this client is willing to wait: a repeat after
 				// the capped delay is one more request the server has said it will refuse. The
 				// failure surfaces with its `retryAfterMs` instead.
@@ -350,36 +409,37 @@ export function createTransport(config: TransportConfig): Transport {
 		if (perCall === false || ttlMs === null) return execute(target, rank, request.miss);
 
 		const missTtlMs = perCall === undefined ? Math.min(ttl.notFoundMs, ttlMs) : ttlMs;
-		const owner = flights.get(target.key);
-		// Joining would hand this caller the owner's place in the queue. The semaphore cannot
-		// promote a waiter, so a caller that outranks an owner still waiting for its slot
-		// sends its own request instead. The owner stores the answer; this one does not.
-		if (owner !== undefined && owner.state === 'queued' && rank < owner.rank) {
-			// The queued owner may be a `refresh` of an entry that is still fresh. That entry
-			// answers a reader; only a reader that asked for the network itself goes there.
-			if (options?.refresh !== true) {
-				const stored = await cache.peek<unknown>(target.key).catch(() => null);
-				if (stored !== null && stored.ageMs < (stored.value === null ? missTtlMs : ttlMs)) {
-					return stored.value;
-				}
+		let flight = flights.get(target.key);
+		// The cache joins a reader to whatever is in flight for its key, and that may be a
+		// `refresh` of an entry that is still fresh. Such an entry answers a reader; only one
+		// that asked for the network itself waits for it.
+		if (flight !== undefined && options?.refresh !== true) {
+			const stored = await cache.peek<unknown>(target.key).catch(() => null);
+			if (stored !== null && stored.ageMs < (stored.value === null ? missTtlMs : ttlMs)) {
+				return stored.value;
 			}
-			return execute(target, rank, request.miss);
+			flight = flights.get(target.key);
 		}
-		let flight: Flight | undefined;
-		if (owner === undefined) {
-			flight = { rank, state: 'reading' };
+		// A reader of a key in flight JOINS that flight, whatever its priority: one key is one
+		// request. What a more urgent reader brings along is its place in the queue.
+		if (flight === undefined) {
+			flight = { rank, readers: 0, waiting: new Set() };
 			flights.set(target.key, flight);
+		} else if (rank < flight.rank) {
+			flight.rank = rank;
+			for (const enter of [...flight.waiting]) enter(rank);
 		}
+		const shared = flight;
+		shared.readers++;
 
 		try {
 			return await cache.wrap<unknown>(
 				target.key,
 				ttlMs,
 				async () => {
-					if (flight) flight.state = 'queued';
-					const envelope = await execute(target, rank, request.miss, () => {
-						if (flight) flight.state = 'started';
-					});
+					// The flight's rank, not this reader's: whoever's fetcher the cache runs, it
+					// fetches for all of them.
+					const envelope = await execute(target, shared.rank, request.miss, shared);
 					if (envelope !== null && request.shouldStore?.(envelope) === false) {
 						logger.debug('apple-music: answer not stored', { path: redactUrl(target.path) });
 						throw new Unstored(envelope);
@@ -399,9 +459,10 @@ export function createTransport(config: TransportConfig): Transport {
 			if (error instanceof Unstored) return error.value;
 			throw error;
 		} finally {
-			if (flight !== undefined && flights.get(target.key) === flight) flights.delete(target.key);
+			shared.readers--;
+			if (shared.readers === 0 && flights.get(target.key) === shared) flights.delete(target.key);
 		}
 	}
 
-	return { logger, ttl, storefrontOf, get };
+	return { logger, baseUrl: config.baseUrl, ttl, storefrontOf, get };
 }

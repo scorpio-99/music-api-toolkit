@@ -7,7 +7,8 @@ export {
 	APPLE_MUSIC_DEFAULT_RETRY,
 	APPLE_MUSIC_DEFAULT_TTL,
 	APPLE_MUSIC_ID_CAPS,
-	APPLE_MUSIC_TRACK_PAGE_CAP,
+	APPLE_MUSIC_MAX_PAGES,
+	APPLE_MUSIC_DEFAULT_TRACK_PAGES,
 	type AppleMusicAlbumOptions,
 	type AppleMusicAlbumRelationship,
 	type AppleMusicArtistBatchOptions,
@@ -25,10 +26,10 @@ export {
 	type AppleMusicPageOptions,
 	type AppleMusicPlaylistOptions,
 	type AppleMusicPlaylistRelationship,
-	type AppleMusicPriority,
+	type AppleMusicRequestPriority,
 	type AppleMusicQueryValue,
 	type AppleMusicRawRequestOptions,
-	type AppleMusicRequestOptions,
+	type AppleMusicReadOptions,
 	type AppleMusicRetryPolicy,
 	type AppleMusicSearchOptions,
 	type AppleMusicSearchType,
@@ -43,26 +44,27 @@ export {
 export {
 	AppleMusicError,
 	AppleMusicRateLimitError,
-	isEmptyRelationship,
+	isAppleMusicError,
+	isAppleMusicEmptyRelationship,
 	type AppleMusicErrorOptions,
 } from './errors';
 export {
-	MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS,
-	decodeDeveloperToken,
-	signDeveloperToken,
+	APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS,
+	decodeAppleMusicDeveloperToken,
+	signAppleMusicDeveloperToken,
 	type AppleMusicDeveloperTokenClaims,
 	type AppleMusicDeveloperTokenOptions,
 	type AppleMusicSubtleCrypto,
 } from './token';
-export { artworkUrl, type AppleMusicArtworkSize } from './artwork';
-export { ROOT_MUSIC_GENRE_ID } from './genres';
+export { appleMusicArtworkUrl, type AppleMusicArtworkSize } from './artwork';
+export { APPLE_MUSIC_ROOT_GENRE_ID } from './genres';
 export {
-	albumIdFromSongUrl,
-	editorialText,
-	flattenSong,
-	isMusicVideoTrack,
-	parseReleaseDate,
-	previewOf,
+	appleMusicAlbumIdFromSongUrl,
+	appleMusicEditorialText,
+	flattenAppleMusicSong,
+	isAppleMusicMusicVideoTrack,
+	parseAppleMusicReleaseDate,
+	appleMusicPreviewOf,
 	type AppleMusicSongSummary,
 } from './helpers';
 export type {

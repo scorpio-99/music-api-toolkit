@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AppleMusicError, isEmptyRelationship } from '../../src/apple-music/index';
+import { AppleMusicError, isAppleMusicEmptyRelationship } from '../../src/apple-music/index';
 import { createMemoryCache } from '../../src/core/index';
 import type { Cache } from '../../src/core/index';
-import { fakeResponse, flush, heldFetch } from '../core/helpers';
-import { NO_RELATED, album, artist, chart, fakeFetch, page, song, testClient } from './fixtures';
+import { deferred, fakeResponse, flush, heldFetch } from '../core/helpers';
+import { NO_RELATED, album, artist, chart, errorBody, fakeFetch, page, song, testClient } from './fixtures';
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -78,9 +78,9 @@ describe('apple-music cache: keys', () => {
 		await client.getGenres({ language: null });
 		await client.listStorefronts();
 		expect(keys).toEqual([
-			'apple-music:v1:de:de-DE:/albums/5001?include=tracks',
-			'apple-music:v1:de:-:/genres?',
-			'apple-music:v1:-:de-DE:/storefronts?',
+			'apple-music:catalog:v1:de:de-DE:/albums/5001?include=tracks',
+			'apple-music:catalog:v1:de:-:/genres?',
+			'apple-music:catalog:v1:-:de-DE:/storefronts?',
 		]);
 		expect(keys.join('\n')).not.toContain('token-secret-value');
 	});
@@ -93,9 +93,9 @@ describe('apple-music cache: keys', () => {
 		await client.request('/albums/5001', { cache: { ttlMs: 1000 } });
 		await client.request('/v1/storefronts', { cache: { ttlMs: 1000 } });
 		expect(keys).toEqual([
-			'apple-music:v1:us:-:/albums/5001?',
-			'apple-music:v1:raw:us:-:/albums/5001?',
-			'apple-music:v1:raw:-:-:/storefronts?',
+			'apple-music:catalog:v1:us:-:/albums/5001?',
+			'apple-music:raw:v1:us:-:/albums/5001?',
+			'apple-music:raw:v1:-:-:/storefronts?',
 		]);
 		expect(fake.calls).toHaveLength(3);
 	});
@@ -160,7 +160,7 @@ describe('apple-music cache: what is stored', () => {
 		const none = await client
 			.request('/artists/5/music-videos', { cache: { ttlMs: 60_000 } })
 			.catch((error: unknown) => error);
-		expect(isEmptyRelationship(none)).toBe(true);
+		expect(isAppleMusicEmptyRelationship(none)).toBe(true);
 		expect(fake.calls).toHaveLength(4);
 	});
 
@@ -294,7 +294,7 @@ describe('apple-music cache: requests in flight', () => {
 		await Promise.all([low, high]);
 	});
 
-	it('does not inherit the place of a lower-priority request that is still queued', async () => {
+	it('joins a lower-priority request that is still queued and moves it up to its own priority', async () => {
 		const held = heldFetch();
 		const client = testClient(held.fetch, { concurrency: 1 });
 		const blocker = client.getAlbum('1');
@@ -305,20 +305,93 @@ describe('apple-music cache: requests in flight', () => {
 		const high = client.getArtist('9001', { priority: 'high' });
 		const lowAgain = client.getArtist('9001', { priority: 'low' });
 		await flush();
-		for (let index = 0; index < 4; index++) {
-			held.calls[index]?.respond(
-				fakeResponse({ body: page([index === 0 || index === 2 ? album() : artist()]) }),
-			);
+		for (let index = 0; index < 3; index++) {
+			held.calls[index]?.respond(fakeResponse({ body: page([index === 1 ? artist() : album()]) }));
 			await flush();
 		}
 		await Promise.all([blocker, low, normal, high, lowAgain]);
-		// The high caller went ahead of the normal one instead of waiting behind it with the
-		// queued low request; the second low caller joined the first.
+		// One request for the artist, and it went ahead of the normal one: the high reader
+		// brought its place in the queue to the flight it joined.
 		expect(held.calls.map((call) => call.url.split('/us')[1])).toEqual([
 			'/albums/1',
 			'/artists/9001',
 			'/albums/2',
+		]);
+	});
+
+	it('sends ONE request for one key however many readers outrank the first', async () => {
+		const held = heldFetch();
+		const client = testClient(held.fetch, { concurrency: 6 });
+		const readers = [client.getArtist('9001')];
+		for (let index = 0; index < 20; index++) readers.push(client.getArtist('9001', { priority: 'high' }));
+		await flush();
+		expect(held.calls).toHaveLength(1);
+		held.calls[0]?.respond(fakeResponse({ body: page([artist()]) }));
+		const answers = await Promise.all(readers);
+		expect(answers.every((answer) => answer?.id === answers[0]?.id)).toBe(true);
+		expect(held.calls).toHaveLength(1);
+	});
+
+	it('sends ONE request when better-ranked readers arrive while the token supplier is still asked', async () => {
+		const held = heldFetch();
+		const gate = deferred<string>();
+		const client = testClient(held.fetch, { getToken: () => gate.promise });
+		const prefetch = client.getArtist('9001', { priority: 'low' });
+		await flush();
+		const readers = Array.from({ length: 20 }, () => client.getArtist('9001'));
+		await flush();
+		gate.resolve('token-from-supplier');
+		await flush();
+		expect(held.calls).toHaveLength(1);
+		held.calls[0]?.respond(fakeResponse({ body: page([artist()]) }));
+		await Promise.all([prefetch, ...readers]);
+		expect(held.calls).toHaveLength(1);
+	});
+
+	it('shares one failure between the readers of a key, whatever their priorities', async () => {
+		const held = heldFetch();
+		const client = testClient(held.fetch, { concurrency: 1 });
+		const blocker = client.getAlbum('1');
+		await flush();
+		const readers = (['low', 'high', 'normal', 'high'] as const).map((priority) =>
+			client.getArtist('9001', { priority }).catch((error: unknown) => error),
+		);
+		await flush();
+		held.calls[0]?.respond(fakeResponse({ body: page([album()]) }));
+		await flush();
+		held.calls[1]?.respond(fakeResponse({ status: 400, body: errorBody('40000', 'Bad Request') }));
+		const outcomes = await Promise.all(readers);
+		await blocker;
+		expect(held.calls).toHaveLength(2);
+		expect(outcomes.every((outcome) => outcome instanceof AppleMusicError)).toBe(true);
+	});
+
+	it('repeats a promoted request at the promoted priority after a back-off', async () => {
+		vi.useFakeTimers();
+		const held = heldFetch();
+		const client = testClient(held.fetch, { concurrency: 1, retry: { attempts: 2, baseDelayMs: 10 } });
+		const low = client.getArtist('9001', { priority: 'low' });
+		await flush();
+		const high = client.getArtist('9001', { priority: 'high' });
+		await flush();
+		held.calls[0]?.respond(fakeResponse({ status: 503 }));
+		await flush();
+		// While the artist request sleeps, the slot is taken and a normal request queues.
+		const blocker = client.getAlbum('1');
+		await flush();
+		const normal = client.getAlbum('2');
+		await vi.advanceTimersByTimeAsync(10);
+		held.calls[1]?.respond(fakeResponse({ body: page([album()]) }));
+		await flush();
+		held.calls[2]?.respond(fakeResponse({ body: page([artist()]) }));
+		await flush();
+		held.calls[3]?.respond(fakeResponse({ body: page([album()]) }));
+		await Promise.all([low, high, blocker, normal]);
+		expect(held.calls.map((call) => call.url.split('/us')[1])).toEqual([
 			'/artists/9001',
+			'/albums/1',
+			'/artists/9001',
+			'/albums/2',
 		]);
 	});
 });
@@ -353,7 +426,7 @@ describe('apple-music cache: a queued refresh and a reader that outranks it', ()
 		]);
 	});
 
-	it('sends a reader that asks for the network itself, and one whose entry has aged out', async () => {
+	it('joins a reader that asks for the network itself, and one whose entry has aged out, to the queued refresh', async () => {
 		vi.useFakeTimers();
 		const held = heldFetch();
 		const client = testClient(held.fetch, { concurrency: 1, ttl: { artistMs: 1000 } });
@@ -365,16 +438,30 @@ describe('apple-music cache: a queued refresh and a reader that outranks it', ()
 		const blocker = client.getAlbum('1');
 		await flush();
 		const low = client.getArtist('9001', { priority: 'low', refresh: true });
+		const normal = client.getAlbum('2');
 		await flush();
 		const highRefresh = client.getArtist('9001', { priority: 'high', refresh: true });
 		vi.setSystemTime(Date.now() + 1001);
 		const highStale = client.getArtist('9001', { priority: 'high' });
-		for (let index = 1; index < 5; index++) {
+		for (let index = 1; index < 4; index++) {
 			await flush();
-			held.calls[index]?.respond(fakeResponse({ body: page([index === 1 ? album() : artist()]) }));
+			held.calls[index]?.respond(
+				fakeResponse({ body: page([index === 2 ? artist({ name: 'New Name' }) : album()]) }),
+			);
 		}
-		await Promise.all([blocker, low, highRefresh, highStale]);
-		expect(held.calls).toHaveLength(5);
+		const [, first, second, third] = await Promise.all([blocker, low, highRefresh, highStale, normal]);
+		expect([first, second, third].map((answer) => answer?.attributes.name)).toEqual([
+			'New Name',
+			'New Name',
+			'New Name',
+		]);
+		// One refresh for the three of them, sent at the best of their priorities.
+		expect(held.calls.map((call) => call.url.split('/us')[1])).toEqual([
+			'/artists/9001',
+			'/albums/1',
+			'/artists/9001',
+			'/albums/2',
+		]);
 	});
 });
 

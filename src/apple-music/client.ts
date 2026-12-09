@@ -17,6 +17,7 @@ import { parseCatalogHref } from './paging';
 import { createPlaylistMethods, type PlaylistMethods } from './playlists';
 import { createPreviewMethods, type PreviewMethods } from './previews';
 import { createSearchMethods, type SearchMethods } from './search';
+import { createSecretScrubber } from './secrets';
 import { createSongMethods, type SongMethods } from './songs';
 import { createStorefrontMethods, type StorefrontMethods } from './storefronts';
 import { createTokenState } from './token-state';
@@ -26,7 +27,7 @@ const DEFAULT_BASE_URL = 'https://api.music.apple.com';
 const DEFAULT_STOREFRONT = 'us';
 const DEFAULT_CONCURRENCY = 6;
 const DEFAULT_TIMEOUT_MS = 15_000;
-const DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS = 300;
+const DEFAULT_TOKEN_REFRESH_MARGIN_MS = 300_000;
 
 /** A typed client for the Apple Music CATALOG, authorised by a developer token alone: no
  *  Music User Token, no library, no playback. Failures throw (core's error classes and
@@ -50,7 +51,7 @@ export interface AppleMusicClient
 	 * path that starts with `/v1/` is never appended to the storefront.
 	 *
 	 * Resolves with the parsed document untouched; every non-ok answer throws, a 404 included
-	 * (see `isEmptyRelationship`). Not cached unless `cache: { ttlMs }` is passed, and then
+	 * (see `isAppleMusicEmptyRelationship`). Not cached unless `cache: { ttlMs }` is passed, and then
 	 * under an entry of its own: it never reads what a typed method stored for the same route
 	 * (a remembered miss, an empty page standing in for a 404), and the typed methods do not
 	 * read its entries.
@@ -97,7 +98,7 @@ function positive(name: string, value: number): number {
 
 function resolveRetry(retry: Partial<AppleMusicRetryPolicy> | undefined): AppleMusicRetryPolicy {
 	const policy = { ...APPLE_MUSIC_DEFAULT_RETRY, ...retry };
-	positiveInteger('retry.maxAttempts', policy.maxAttempts);
+	positiveInteger('retry.attempts', policy.attempts);
 	nonNegative('retry.baseDelayMs', policy.baseDelayMs);
 	nonNegative('retry.maxDelayMs', policy.maxDelayMs);
 	nonNegative('retry.jitterMs', policy.jitterMs);
@@ -150,14 +151,19 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 	const concurrency = positiveInteger('concurrency', config.concurrency ?? DEFAULT_CONCURRENCY);
 	const timeoutMs = positive('timeoutMs', config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 	const tokenTimeoutMs = positive('tokenTimeoutMs', config.tokenTimeoutMs ?? timeoutMs);
-	const refreshMarginSeconds = nonNegative(
-		'tokenRefreshMarginSeconds',
-		config.tokenRefreshMarginSeconds ?? DEFAULT_TOKEN_REFRESH_MARGIN_SECONDS,
+	const refreshMarginMs = nonNegative(
+		'tokenRefreshMarginMs',
+		config.tokenRefreshMarginMs ?? DEFAULT_TOKEN_REFRESH_MARGIN_MS,
 	);
 	const givenBaseUrl = config.baseUrl ?? DEFAULT_BASE_URL;
 	const baseUrl = typeof givenBaseUrl === 'string' ? givenBaseUrl.replace(/\/+$/, '') : '';
 	if (baseUrl === '') throw configError('apple-music: `baseUrl` must be a non-empty string.');
-	const logger = config.logger ?? silentLogger;
+	if (config.onUnauthorized !== undefined && typeof config.onUnauthorized !== 'function') {
+		throw configError('apple-music: `onUnauthorized` must be a function.');
+	}
+	const secrets = createSecretScrubber();
+	// The one logger of the client: it cannot fail a request and prints no token.
+	const logger = secrets.logger(config.logger ?? silentLogger);
 
 	const transport = createTransport({
 		fetch: resolveFetch(config.fetch),
@@ -168,10 +174,12 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 			token: config.token,
 			getToken: config.getToken,
 			onUnauthorized: config.onUnauthorized,
-			refreshMarginSeconds,
+			refreshMarginMs,
 			timeoutMs: tokenTimeoutMs,
 			logger,
+			secrets,
 		}),
+		secrets,
 		baseUrl,
 		storefront,
 		language: config.language,

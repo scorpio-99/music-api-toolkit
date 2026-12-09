@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { AppleMusicError, isEmptyRelationship } from '../../src/apple-music/index';
+import { AppleMusicError, isAppleMusicEmptyRelationship } from '../../src/apple-music/index';
 import type {
 	AppleMusicAlbumResource,
 	AppleMusicArtistBatchOptions,
@@ -181,7 +181,7 @@ describe('apple-music artists', () => {
 			.catch((error: unknown) => error);
 		expect(failure).toBeInstanceOf(AppleMusicError);
 		expect(failure).toMatchObject({ status: 404, code: '40400' });
-		expect(isEmptyRelationship(failure)).toBe(false);
+		expect(isAppleMusicEmptyRelationship(failure)).toBe(false);
 	});
 
 	it('lets request() callers recognise an empty relationship', async () => {
@@ -189,8 +189,8 @@ describe('apple-music artists', () => {
 		const failure = await testClient(fake.fetch)
 			.request('/artists/9001/music-videos')
 			.catch((error: unknown) => error);
-		expect(isEmptyRelationship(failure)).toBe(true);
-		expect(isEmptyRelationship(new Error('40403'))).toBe(false);
+		expect(isAppleMusicEmptyRelationship(failure)).toBe(true);
+		expect(isAppleMusicEmptyRelationship(new Error('40403'))).toBe(false);
 	});
 
 	it('answers null for an unknown artist and rejects an unknown view name', async () => {

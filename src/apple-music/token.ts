@@ -3,7 +3,7 @@ import { APPLE_MUSIC_PROVIDER } from './errors';
 
 /** The longest lifetime (`exp − iat`) Apple accepts for a developer token, about six months;
  *  per Apple documentation. A token signed for longer is answered with 401. */
-export const MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS = 15_777_000;
+export const APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS = 15_777_000;
 
 /** The two WebCrypto operations signing needs. The platform's `crypto.subtle` satisfies it;
  *  declared structurally so the published types need neither the DOM lib nor Node's types. */
@@ -27,7 +27,7 @@ export interface AppleMusicDeveloperTokenOptions {
 	keyId: string;
 	/** The contents of the downloaded `AuthKey_<keyId>.p8` (PKCS#8 PEM). */
 	privateKeyPem: string;
-	/** Lifetime from `issuedAt`: an integer in 1..`MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS`.
+	/** Lifetime from `issuedAt`: an integer in 1..`APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS`.
 	 *  Required, so that nobody gets a six-month token without asking for one. */
 	expiresInSeconds: number;
 	/** Restricts the token to web origins: the `origin` claim, always emitted as an array.
@@ -183,7 +183,7 @@ function resolveSubtle(subtle: AppleMusicSubtleCrypto | undefined): AppleMusicSu
 		undefined;
 	if (!found || typeof found.importKey !== 'function' || typeof found.sign !== 'function') {
 		throw new ConfigError(
-			'signDeveloperToken needs WebCrypto (crypto.subtle): available in Node >= 20, Deno, Bun, ' +
+			'signAppleMusicDeveloperToken needs WebCrypto (crypto.subtle): available in Node >= 20, Deno, Bun, ' +
 				'edge runtimes and browsers in a secure context — not in React Native. Sign on a ' +
 				'server or at build time and hand the client a token.',
 			{ provider: APPLE_MUSIC_PROVIDER },
@@ -214,17 +214,19 @@ function originClaim(origin: string | readonly string[] | undefined): string[] |
  * shipped client means shipping the private key. Sign on a server or in a build step and hand
  * the client the token (`getToken` of the client configuration).
  *
- * Throws `RangeError` for a lifetime outside 1..`MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS`,
+ * Throws `RangeError` for a lifetime outside 1..`APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS`,
  * `TypeError` for a key that is not the P-256 PKCS#8 `.p8` file (the key text is never put
  * into a message), `ConfigError` where WebCrypto is missing.
  */
-export async function signDeveloperToken(options: AppleMusicDeveloperTokenOptions): Promise<string> {
+export async function signAppleMusicDeveloperToken(
+	options: AppleMusicDeveloperTokenOptions,
+): Promise<string> {
 	assertIdentifier('teamId', options.teamId);
 	assertIdentifier('keyId', options.keyId);
 	const lifetime = options.expiresInSeconds;
-	if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS) {
+	if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS) {
 		throw new RangeError(
-			`expiresInSeconds must be an integer from 1 to ${MAX_DEVELOPER_TOKEN_LIFETIME_SECONDS} ` +
+			`expiresInSeconds must be an integer from 1 to ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS} ` +
 				`(Apple's ceiling, about six months), got ${String(lifetime)}.`,
 		);
 	}
@@ -297,7 +299,7 @@ function numberOf(value: unknown): number | undefined {
  * nor `crypto.subtle` exist. For checking `expiresAt` before a token is shipped or used —
  * never as proof that a token is genuine.
  */
-export function decodeDeveloperToken(token: string): AppleMusicDeveloperTokenClaims | null {
+export function decodeAppleMusicDeveloperToken(token: string): AppleMusicDeveloperTokenClaims | null {
 	if (typeof token !== 'string') return null;
 	const segments = token.trim().split('.');
 	if (segments.length !== 3 || segments.some((segment) => segment === '')) return null;

@@ -3,16 +3,16 @@ import {
 	APPLE_MUSIC_ID_CAPS,
 	type AppleMusicBatchOptions,
 	type AppleMusicBatchResource,
-	type AppleMusicRequestOptions,
+	type AppleMusicReadOptions,
 } from './options';
 import { stampList } from './paging';
 import { idSegment, type Query, type Transport } from './transport';
 import type { AppleMusicId } from './types';
 
-export interface ByIdRequest {
+interface ByIdRequest {
 	resource: AppleMusicBatchResource;
 	query?: Query;
-	options?: AppleMusicRequestOptions;
+	options?: AppleMusicReadOptions;
 	ttlMs: number;
 }
 

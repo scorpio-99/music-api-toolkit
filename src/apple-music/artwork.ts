@@ -24,13 +24,13 @@ function pixels(name: string, value: number): string {
 /**
  * Fills an Apple artwork template (`…/{w}x{h}bb.jpg`, some `…/{w}x{h}{c}.{f}`): the
  * placeholders `{w}`, `{h}`, `{c}` and `{f}`. A number is a square. Returns `undefined` for a missing template, so
- * `artworkUrl(resource.attributes.artwork, 300)` chains without a guard.
+ * `appleMusicArtworkUrl(resource.attributes.artwork, 300)` chains without a guard.
  *
  * Ask for the size of the slot in device pixels. Nothing is clamped to the artwork's native
  * `width`/`height`: pass those when the original is wanted. A template without placeholders is
  * returned unchanged.
  */
-export function artworkUrl(
+export function appleMusicArtworkUrl(
 	artwork: AppleMusicArtwork | string | null | undefined,
 	size: number | AppleMusicArtworkSize,
 ): string | undefined {
