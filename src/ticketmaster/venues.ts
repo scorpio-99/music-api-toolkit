@@ -66,8 +66,10 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		number: number,
 		options: TicketmasterReadOptions | undefined,
 	): Promise<TicketmasterPage<TicketmasterVenue>> {
-		const data = (await transport.get('/venues.json', params, { priority: options?.priority })) as
-			TicketmasterRawCollection<'venues', TicketmasterRawVenue> | null | undefined;
+		const data = (await transport.get('/venues.json', params, {
+			priority: options?.priority,
+			retry: options?.retry,
+		})) as TicketmasterRawCollection<'venues', TicketmasterRawVenue> | null | undefined;
 		const raw = Array.isArray(data?._embedded?.venues) ? data._embedded.venues : [];
 		const items = raw
 			.filter((venue) => typeof venue?.id === 'string' && venue.id !== '')
@@ -119,7 +121,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 				const data = (await transport.get(
 					`/venues/${encodeURIComponent(id)}.json`,
 					{ locale: config.locale },
-					{ priority: options?.priority, goneIsNull: true },
+					{ priority: options?.priority, retry: options?.retry, goneIsNull: true },
 				)) as TicketmasterRawVenue | null;
 				if (data === null) return null;
 				return toTicketmasterVenue(data, { images: config.images });

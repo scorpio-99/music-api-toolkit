@@ -384,7 +384,7 @@ describe('configuration: what is refused instead of ignored', () => {
 			'wikimedia: `timeoutMs` must be a positive number, got 5.',
 		);
 		expect(messageOf({ ...base, limits: { requestsPerSecond: 0 } })).toBe(
-			'wikimedia: `limits.requestsPerSecond` must be a positive integer, got 0.',
+			'wikimedia: `limits.requestsPerSecond` must be a positive integer or false, got 0.',
 		);
 		expect(messageOf({ ...base, limits: { minIntervalMs: -1 } })).toBe(
 			'wikimedia: `limits.minIntervalMs` must be a non-negative number, got -1.',

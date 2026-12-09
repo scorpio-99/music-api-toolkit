@@ -36,7 +36,8 @@ const VIEW_TYPES: Readonly<
 };
 
 export interface ArtistMethods {
-	/** `/artists/{id}`, with `views` when named. `null` for an unknown id. The entries inside
+	/** `/artists/{id}`, with `views` when named. `null` for an id this storefront does not
+	 *  carry (HTTP 404, remembered for `ttl.notFoundMs`; it never throws). The entries inside
 	 *  `views` are passed through unchecked (`AppleMusicNested`). */
 	getArtist(id: AppleMusicId, options?: AppleMusicArtistOptions): Promise<AppleMusicArtistResource | null>;
 	/** `/artists?ids=`. Has no `views` option on purpose: the multi-id endpoint does not
@@ -48,7 +49,8 @@ export interface ArtistMethods {
 	): Promise<AppleMusicArtistResource[]>;
 	/** One view as its own paged route, `/artists/{id}/view/{view}`, entries checked. An
 	 *  artist without entries answers an empty page, and so does an artist id the storefront
-	 *  does not carry (any 404 of the route; remembered for `ttl.notFoundMs`). */
+	 *  does not carry (any 404 of the route but code 40403; remembered for `ttl.notFoundMs`),
+	 *  whose page says so with `missing: true`. */
 	getArtistView<V extends AppleMusicArtistViewName>(
 		id: AppleMusicId,
 		view: V,
@@ -59,7 +61,8 @@ export interface ArtistMethods {
 	 *  for "newest releases" (with `sort: '-releaseDate'`); for "their albums" use the views.
 	 *  An artist without albums answers an empty page (404 with code 40403, remembered like
 	 *  any page), and so does an artist id the storefront does not carry (any other 404,
-	 *  remembered for `ttl.notFoundMs`): a 404 of this route never throws. */
+	 *  remembered for `ttl.notFoundMs`), whose page carries `missing: true`: a 404 of this
+	 *  route never throws, and the result tells the two apart. */
 	getArtistAlbums(
 		id: AppleMusicId,
 		options?: AppleMusicArtistRelationshipOptions,

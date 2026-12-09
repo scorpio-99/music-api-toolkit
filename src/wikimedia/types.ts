@@ -27,16 +27,27 @@ export interface WikimediaLimits {
 	 *  a few milliseconds longer (the rate limiter's margin against coarse clocks). */
 	minIntervalMs?: number;
 	/** Requests started in ANY span of one second, wherever it begins, counted across ALL
-	 *  lanes. Default 4: the published limit for unauthenticated requests is below 5 requests
-	 *  a second, read here as a limit on the client as a whole, not per API. A positive
-	 *  integer; there is no switch to turn it off. Counted when a request's turn is handed
-	 *  out, on the device's clock: what the server counts also depends on the network in
-	 *  between. */
-	requestsPerSecond?: number;
-	/** Requests started in any span of one minute, counted across all lanes. Default 180,
-	 *  under the published 200 a minute for unauthenticated requests that carry a compliant
-	 *  User-Agent. A positive integer. */
-	requestsPerMinute?: number;
+	 *  lanes. Default 4: the provider asks unauthenticated clients to stay below 5 requests a
+	 *  second, read here as a limit on the client as a whole, not per API. A positive integer,
+	 *  or `false` for no per-second budget (for a client whose pace is set elsewhere: an
+	 *  authenticated or agreed rate, a proxy that paces). Counted when a request's turn is
+	 *  handed out, on the device's clock: what the server counts also depends on the network
+	 *  in between. */
+	requestsPerSecond?: number | false;
+	/** Requests started in any span of one minute, counted across all lanes. Default 180. The
+	 *  provider asks for at most 200 a minute from unauthenticated requests that carry a
+	 *  compliant User-Agent; the default stays a tenth below it, because the server counts on
+	 *  its own clock and by arrival, so a full minute sent here can arrive as more than 200 in
+	 *  a minute there, and because everything else behind the same address counts against the
+	 *  same figure. A positive integer, or `false` for no per-minute budget. */
+	requestsPerMinute?: number | false;
+	/** Requests at once across ALL lanes. Default `false`: none beyond the lane ceilings,
+	 *  which add up to 5 with the defaults. A positive integer puts one ceiling over the three
+	 *  lanes (each lane keeps its own); a freed place goes to the oldest waiter of the highest
+	 *  priority, whatever its lane. The provider names concurrency limits per API, not in
+	 *  total: this ceiling is for a caller with a budget of its own (a metered connection, a
+	 *  device that should hold few sockets open). */
+	maxConcurrent?: number | false;
 }
 
 export interface WikimediaClientConfig {
@@ -56,7 +67,8 @@ export interface WikimediaClientConfig {
 	 *  one a stalled connection holds its lane slot for as long as the platform lets it. */
 	timeoutMs?: number;
 	/** Overridable ceilings; the defaults are at or below the published limits for
-	 *  unauthenticated requests. This library does not check a raised value against them. */
+	 *  unauthenticated requests. This library does not check a raised value against them. A
+	 *  budget that can be switched off takes `false` for it. */
 	limits?: WikimediaLimits;
 	/** The pause after a throttle answer (429, 503, `ratelimited`, `maxlag`) that names no
 	 *  `Retry-After`. The field names are the ones every module of the library uses for its

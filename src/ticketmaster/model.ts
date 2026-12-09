@@ -3,10 +3,33 @@
 
 export type TicketmasterRequestPriority = 'high' | 'normal' | 'low';
 
+/** A read's own bounds on re-sends, each at most the client's `retry` figure of the same
+ *  name: a call can ask for fewer sends or shorter waits, never for more. */
+export interface TicketmasterRetryOverride {
+	/** Sends of the request when it ends in a 5xx, a timeout or a network failure, the first
+	 *  included. A whole number >= 1; 1 never re-sends. */
+	attempts?: number;
+	/** Sends of the request when it is answered with a per-second or unclassified 429, the
+	 *  first included. A whole number >= 1; 1 surfaces the first 429. */
+	throttleAttempts?: number;
+	/** The longest wait before a re-send. A number >= 0. */
+	maxDelayMs?: number;
+}
+
 export interface TicketmasterReadOptions {
 	/** Go to the network. The stored copy is replaced only on success; a failure SURFACES and is
-	 *  never answered from a stored copy (a read without `refresh` may be). Default false. */
+	 *  not answered from a stored copy (a read without `refresh` may be), unless the client was
+	 *  created with `staleOnError: 'reads-and-refresh'`. Default false. */
 	refresh?: boolean;
+	/** Bounds on the re-sends of THIS read's requests, for a read a person is waiting on: with
+	 *  the client's defaults a request that keeps being throttled is given up after about
+	 *  12 seconds, and `{ attempts: 1, throttleAttempts: 1 }` fails at the first refusal
+	 *  instead. Each field is capped by the client's `retry` (a larger value changes nothing);
+	 *  a field left out keeps the client's. A value that is not a whole number >= 1 (a number
+	 *  >= 0 for `maxDelayMs`) rejects with `RangeError`. Not part of the cache key: a read
+	 *  that is answered from the cache, or joins a request already in flight, is not affected.
+	 *  Default: the client's `retry`. */
+	retry?: TicketmasterRetryOverride;
 	/** Queue lane. Default 'normal'. A waiting request is served before every waiting request
 	 *  of a lower lane: 'high' for what a person is looking at, 'low' for work nobody is waiting
 	 *  on. */
@@ -395,10 +418,17 @@ export interface TicketmasterStaleEvent {
 }
 
 export interface TicketmasterPickImageOptions {
-	/** Smallest acceptable width. Default 0. */
+	/** Smallest acceptable width, in pixels. Default 0. */
 	minWidth?: number;
-	/** Largest acceptable width. Default Infinity. */
+	/** Largest acceptable width, in pixels. Default Infinity. */
 	maxWidth?: number;
+	/** What is returned when no image is `minWidth` to `maxWidth` wide. `'nearest'` (default):
+	 *  the image closest to the band from above — the smallest one wider than `maxWidth` (it
+	 *  can be scaled down without loss) — else the widest one below `minWidth`, else the first
+	 *  image (none has a known width). `'none'`: `undefined`, for a slot that would rather
+	 *  show its own placeholder than an image of the wrong size. Anything else throws
+	 *  `TypeError`. */
+	outOfBand?: 'nearest' | 'none';
 	/** Preferred ratio(s), best first, API form ('16_9'). */
 	ratio?: string | readonly string[];
 	/** Within the band, take the 'largest' (default) or the 'smallest'. */

@@ -1,16 +1,18 @@
 import {
 	backoffDelay,
-	neverStale,
 	parseRetryAfter,
 	redactUrl,
 	requestJson,
 	retryAfterExceeds,
 	sleep,
+	wrapWithStaleOnError,
 	type Cache,
 	type FetchLike,
 	type JsonResponse,
 	type Logger,
 	type Semaphore,
+	type StaleAnswerEvent,
+	type StaleOnError,
 } from '../core/index';
 import {
 	APPLE_MUSIC_PROVIDER,
@@ -93,6 +95,8 @@ interface TransportConfig {
 	timeoutMs: number;
 	retry: AppleMusicRetryPolicy;
 	ttl: AppleMusicTtlConfig;
+	staleOnError: StaleOnError;
+	onStale: ((event: StaleAnswerEvent) => unknown) | undefined;
 }
 
 export function assertStorefront(storefront: unknown): asserts storefront is string {
@@ -156,6 +160,12 @@ function canonicalQuery(query: Query | undefined): string {
 		pairs.push(`${encodeValue(name)}=${list.map(encodeValue).join(',')}`);
 	}
 	return pairs.join('&');
+}
+
+/** An envelope that lists nothing (an empty relationship page): a remembered "none". */
+function isEmptyList(envelope: unknown): boolean {
+	const data = (envelope as { data?: unknown } | null)?.data;
+	return Array.isArray(data) && data.length === 0;
 }
 
 /** An ok answer that must not be stored travels through the cache as a throw: the one thing
@@ -358,8 +368,9 @@ export function createTransport(config: TransportConfig): Transport {
 				attempt + 1 < retry.attempts &&
 				// Told to stay away for longer than this client is willing to wait: a repeat after
 				// the capped delay is one more request the server has said it will refuse. The
-				// failure surfaces with its `retryAfterMs` instead.
-				!retryAfterExceeds(retryAfterMs, retry.maxDelayMs)
+				// failure surfaces with its `retryAfterMs` instead, unless the caller chose the
+				// capped wait (`backoffDelay` cuts the figure to `maxDelayMs`).
+				(retry.onLongRetryAfter === 'clamp' || !retryAfterExceeds(retryAfterMs, retry.maxDelayMs))
 			) {
 				const delay = backoffDelay(attempt, {
 					baseMs: retry.baseDelayMs,
@@ -433,7 +444,8 @@ export function createTransport(config: TransportConfig): Transport {
 		shared.readers++;
 
 		try {
-			return await cache.wrap<unknown>(
+			return await wrapWithStaleOnError<unknown>(
+				cache,
 				target.key,
 				ttlMs,
 				async () => {
@@ -450,9 +462,15 @@ export function createTransport(config: TransportConfig): Transport {
 					refresh: options?.refresh === true,
 					persist: request.persist,
 					ttlFor: (value) => (value === null ? missTtlMs : ttlMs),
-					// A failure always surfaces: an outage must not be papered over with an old
-					// answer the caller cannot tell from a fresh one.
-					staleIfError: neverStale,
+					// By default a failure always surfaces: an outage must not be papered over with
+					// an old answer the caller cannot tell from a fresh one.
+					staleOnError: config.staleOnError,
+					maxStaleMs: ttl.maxStaleMs,
+					credentialed: true,
+					// An ok answer that only travels as a throw is no failure to answer.
+					refuses: (error) => error instanceof Unstored,
+					isMiss: isEmptyList,
+					onStale: config.onStale,
 				},
 			);
 		} catch (error) {

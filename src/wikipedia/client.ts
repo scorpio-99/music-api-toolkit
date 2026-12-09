@@ -1,16 +1,27 @@
-import { ConfigError, resolveCache, safeLogger } from '../core/index';
+import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/index';
 import { wikipediaEditionSubdomain } from '../wikidata/index';
 import { editionOf } from './article';
 import { getBiography } from './biography';
 import type { WikipediaContext } from './context';
 import { WIKIPEDIA_PROVIDER } from './errors';
-import { DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM, DEFAULT_SENTENCE_TERMINATORS } from './extract-cleanup';
+import {
+	DEFAULT_CLOSING_MARKS,
+	DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM,
+	DEFAULT_SENTENCE_TERMINATORS,
+} from './extract-cleanup';
 import {
 	DEFAULT_DAY_PUBLISH_LAG_DAYS,
 	DEFAULT_MONTH_PUBLISH_LAG_DAYS,
 	resolveWikipediaPageviewWindow,
 } from './pageview-window';
-import { assertAccess, assertAgent, getPageviewSpike, getPageviewTotal, getPageviews } from './pageviews';
+import {
+	assertAccess,
+	assertAgent,
+	assertTotalStore,
+	getPageviewSpike,
+	getPageviewTotal,
+	getPageviews,
+} from './pageviews';
 import type { WikipediaBiographyCleanupRules, WikipediaClient, WikipediaClientConfig } from './types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -44,6 +55,8 @@ const CONFIG_FIELDS: readonly string[] = [
 	'biography',
 	'pageviews',
 	'ttl',
+	'staleOnError',
+	'onStale',
 	'now',
 ];
 const BIOGRAPHY_FIELDS: readonly string[] = [
@@ -53,6 +66,7 @@ const BIOGRAPHY_FIELDS: readonly string[] = [
 	'preferredLength',
 	'minLengthAfterSentenceTrim',
 	'sentenceTerminators',
+	'closingMarks',
 	'cleanup',
 ];
 const PAGEVIEW_FIELDS: readonly string[] = [
@@ -61,12 +75,14 @@ const PAGEVIEW_FIELDS: readonly string[] = [
 	'agent',
 	'monthPublishLagDays',
 	'dayPublishLagDays',
+	'totalStore',
 ];
 const TTL_FIELDS: readonly string[] = [
 	'biographyMs',
 	'biographyMissMs',
 	'pageviewsMonthlyMs',
 	'pageviewsDailyMs',
+	'maxStaleMs',
 ];
 
 /** An option under a name the client does not read is a mistake the caller cannot see: the
@@ -158,6 +174,14 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	if (sentenceTerminators.some((terminator) => typeof terminator !== 'string' || terminator === '')) {
 		fail('`biography.sentenceTerminators` must be non-empty strings.');
 	}
+	const givenMarks: unknown = biography.closingMarks ?? DEFAULT_CLOSING_MARKS;
+	if (!Array.isArray(givenMarks) || givenMarks.some((mark) => typeof mark !== 'string' || mark === '')) {
+		fail('`biography.closingMarks` must be an array of non-empty strings.');
+	}
+	const closingMarks = [...(givenMarks as readonly string[])];
+	if (config.onStale !== undefined && typeof config.onStale !== 'function') {
+		fail('`onStale` must be a function.');
+	}
 
 	const pageviews = optionalObject('pageviews', config.pageviews, PAGEVIEW_FIELDS) ?? {};
 	const window = pageviews.window ?? { kind: 'all-time' };
@@ -192,6 +216,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 				biography.minLengthAfterSentenceTrim ?? DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM,
 			),
 			sentenceTerminators,
+			closingMarks,
 			cleanup: cleanupByEdition(biography.cleanup),
 		},
 		pageviews: {
@@ -200,13 +225,19 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 			agent: configured('pageviews.agent', () => assertAgent(pageviews.agent ?? 'user')),
 			monthPublishLagDays,
 			dayPublishLagDays,
+			totalStore: configured('pageviews.totalStore', () =>
+				assertTotalStore(pageviews.totalStore ?? 'series'),
+			),
 		},
 		ttl: {
 			biographyMs: biographyTtlMs,
 			biographyMissMs: positive('ttl.biographyMissMs', ttl?.biographyMissMs ?? biographyTtlMs),
 			pageviewsMonthlyMs: positive('ttl.pageviewsMonthlyMs', ttl?.pageviewsMonthlyMs ?? 7 * DAY_MS),
 			pageviewsDailyMs: positive('ttl.pageviewsDailyMs', ttl?.pageviewsDailyMs ?? DAY_MS),
+			maxStaleMs: nonNegative('ttl.maxStaleMs', ttl?.maxStaleMs ?? 30 * DAY_MS),
 		},
+		staleOnError: resolveStaleOnError(config.staleOnError, 'never', WIKIPEDIA_PROVIDER),
+		onStale: config.onStale,
 		now,
 	};
 

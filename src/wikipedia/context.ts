@@ -1,4 +1,4 @@
-import type { Cache, Logger } from '../core/index';
+import type { Cache, Logger, StaleAnswerEvent, StaleOnError } from '../core/index';
 import type { WikimediaClient } from '../wikimedia/index';
 import type {
 	WikipediaBiographyCleanupRules,
@@ -15,6 +15,7 @@ interface ResolvedBiographyOptions {
 	preferredLength: number;
 	minLengthAfterSentenceTrim: number;
 	sentenceTerminators: readonly string[];
+	closingMarks: readonly string[];
 	cleanup: Readonly<Record<string, WikipediaBiographyCleanupRules>>;
 }
 
@@ -24,6 +25,7 @@ interface ResolvedPageviewDefaults {
 	agent: WikipediaPageviewAgent;
 	monthPublishLagDays: number;
 	dayPublishLagDays: number;
+	totalStore: 'series' | 'total';
 }
 
 /** What every reader of one client works with. All state of a client lives here and in the
@@ -36,5 +38,7 @@ export interface WikipediaContext {
 	biography: ResolvedBiographyOptions;
 	pageviews: ResolvedPageviewDefaults;
 	ttl: WikipediaTtlConfig;
+	staleOnError: StaleOnError;
+	onStale: ((event: StaleAnswerEvent) => unknown) | undefined;
 	now: () => number;
 }

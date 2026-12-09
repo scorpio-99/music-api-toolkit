@@ -12,12 +12,24 @@ interface ResolvedSpikeOptions {
 const DAY_MS = 86_400_000;
 
 /**
- * Days `getPageviewSpike` reads IN FRONT of the baseline. They are never summed; they only
- * carry the proof that the article existed when the baseline began (see the measure). With
- * them, a day without views at the start of the baseline is a zero like any other: the article
- * counts as too young only when all of these days AND the baseline's first day are absent.
+ * Days `getPageviewSpike` reads IN FRONT of the baseline unless the call names `leadInDays`.
+ * They are never summed; they only carry the proof that the article existed when the baseline
+ * began (see the measure). With them, a day without views at the start of the baseline is a
+ * zero like any other: the article counts as too young only when all of these days AND the
+ * baseline's first day are absent.
  */
-export const SPIKE_LEAD_IN_DAYS = 7;
+const DEFAULT_SPIKE_LEAD_IN_DAYS = 7;
+
+/** The lead-in of one read: a whole number of days, 0 included. */
+export function resolveSpikeLeadInDays(value: number | undefined): number {
+	const days = value ?? DEFAULT_SPIKE_LEAD_IN_DAYS;
+	if (!Number.isInteger(days) || days < 0) {
+		throw new RangeError(
+			`wikipedia: \`leadInDays\` must be a whole number of at least 0, got ${String(days)}.`,
+		);
+	}
+	return days;
+}
 
 function wholeDays(name: string, value: number): number {
 	if (!Number.isInteger(value) || value < 1) {
@@ -71,7 +83,7 @@ export function resolveSpikeOptions(options?: WikipediaPageviewSpikeOptions): Re
  * the baseline's first day. So the proof that the article existed is a date with data in
  * front of the baseline or on its first day. A window of exactly both periods leaves one day
  * for that proof, and a single day without views there reads as "too young"; pass a window
- * with days in front of the baseline (`getPageviewSpike` reads `SPIKE_LEAD_IN_DAYS` of them)
+ * with days in front of the baseline (`getPageviewSpike` reads its `leadInDays`, 7 by default)
  * and only a run of absent days as long as that lead-in plus one can.
  *
  * `null`: not enough data to judge (no series, a window shorter than both periods, data that

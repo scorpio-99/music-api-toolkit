@@ -15,10 +15,12 @@ import { notifyCaller } from './callback';
 import type { ResolvedTicketmasterConfig } from './config';
 import { TICKETMASTER_PROVIDER } from './errors';
 import type { TicketmasterLimiter } from './limiter';
+import type { TicketmasterRetryConfig } from './config';
 import type {
 	TicketmasterQuotaSnapshot,
 	TicketmasterRateLimitEvent,
 	TicketmasterRequestPriority,
+	TicketmasterRetryOverride,
 } from './model';
 import { queryString } from './params';
 import type { TicketmasterParams } from './params';
@@ -27,6 +29,8 @@ import type { TicketmasterThrottle } from './rate-limit';
 
 export interface TicketmasterRequestOptions {
 	priority?: TicketmasterRequestPriority;
+	/** The read's own bounds on re-sends; each is capped by the client's. */
+	retry?: TicketmasterRetryOverride;
 	/** Resolve `null` for 404 / 410 instead of throwing: the single-resource endpoints, where
 	 *  those two statuses (and nothing else) mean "gone". */
 	goneIsNull?: boolean;
@@ -63,7 +67,7 @@ export function createTicketmasterTransport(
 	fetch: FetchLike,
 	limiter: TicketmasterLimiter,
 ): TicketmasterTransport {
-	const { apiKey, logger, retry: retryPolicy } = config;
+	const { apiKey, logger } = config;
 	/** The key by value, for core's redaction: what a `fetch` implementation or a server puts
 	 *  into a message is then cleaned of it in every spelling, not only as part of the URL. */
 	const secrets: readonly string[] = [apiKey];
@@ -111,11 +115,43 @@ export function createTicketmasterTransport(
 		return throttle;
 	}
 
+	/** The client's policy under a read's own bounds: a call can lower a figure, never raise
+	 *  it. A call argument, so a wrong one is a `RangeError`. */
+	function policyFor(override: TicketmasterRetryOverride | undefined): TicketmasterRetryConfig {
+		if (override === undefined) return config.retry;
+		if (typeof override !== 'object' || override === null || Array.isArray(override)) {
+			throw new TypeError('ticketmaster: `retry` must be an object.');
+		}
+		function sends(name: 'attempts' | 'throttleAttempts'): number {
+			const value = override?.[name];
+			if (value === undefined) return config.retry[name];
+			if (!Number.isInteger(value) || value < 1) {
+				throw new RangeError(
+					`ticketmaster: \`retry.${name}\` must be a whole number of at least 1, got ${String(value)}.`,
+				);
+			}
+			return Math.min(value, config.retry[name]);
+		}
+		const { maxDelayMs } = override;
+		if (maxDelayMs !== undefined && (!Number.isFinite(maxDelayMs) || maxDelayMs < 0)) {
+			throw new RangeError(
+				`ticketmaster: \`retry.maxDelayMs\` must be a non-negative number, got ${String(maxDelayMs)}.`,
+			);
+		}
+		return {
+			...config.retry,
+			attempts: sends('attempts'),
+			throttleAttempts: sends('throttleAttempts'),
+			maxDelayMs: Math.min(maxDelayMs ?? config.retry.maxDelayMs, config.retry.maxDelayMs),
+		};
+	}
+
 	/** One request through the limiter, re-sent after a per-second 429. */
 	async function send(
 		path: string,
 		url: string,
 		priority: TicketmasterRequestPriority,
+		retryPolicy: TicketmasterRetryConfig,
 	): Promise<JsonResponse> {
 		for (let attempt = 0; ; attempt++) {
 			await limiter.acquire(priority);
@@ -157,14 +193,16 @@ export function createTicketmasterTransport(
 
 	// Re-sent: 5xx, a timeout, a failed connection. Not re-sent: every 4xx (a 429 has its own
 	// loop above, and a spent quota or a bad key does not heal in a second).
-	function transientDelay(error: unknown, attempt: number): number | null {
-		const transient =
-			error instanceof TimeoutError ||
-			error instanceof NetworkError ||
-			(error instanceof HttpError && error.status >= 500);
-		return transient
-			? backoffDelay(attempt, { baseMs: retryPolicy.baseDelayMs, maxMs: retryPolicy.maxDelayMs })
-			: null;
+	function transientDelay(retryPolicy: TicketmasterRetryConfig) {
+		return (error: unknown, attempt: number): number | null => {
+			const transient =
+				error instanceof TimeoutError ||
+				error instanceof NetworkError ||
+				(error instanceof HttpError && error.status >= 500);
+			return transient
+				? backoffDelay(attempt, { baseMs: retryPolicy.baseDelayMs, maxMs: retryPolicy.maxDelayMs })
+				: null;
+		};
 	}
 
 	async function get(
@@ -174,9 +212,10 @@ export function createTicketmasterTransport(
 	): Promise<Record<string, unknown> | null> {
 		const url = `${config.baseUrl}${path}?${queryString({ apikey: apiKey, ...params })}`;
 		const priority = options?.priority ?? 'normal';
+		const retryPolicy = policyFor(options?.retry);
 		return retry(
 			async () => {
-				const response = await send(path, url, priority);
+				const response = await send(path, url, priority, retryPolicy);
 				if (response.ok) {
 					const data = response.data;
 					if (typeof data !== 'object' || data === null || Array.isArray(data)) {
@@ -196,7 +235,7 @@ export function createTicketmasterTransport(
 				const { errorCode } = classify(response.data, url);
 				throw toHttpError({ provider: TICKETMASTER_PROVIDER, url }, response, errorCode ?? undefined);
 			},
-			{ attempts: retryPolicy.attempts, delay: transientDelay },
+			{ attempts: retryPolicy.attempts, delay: transientDelay(retryPolicy) },
 		);
 	}
 

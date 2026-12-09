@@ -1,4 +1,4 @@
-import type { Cache, Logger } from '../core/index';
+import type { Cache, Logger, StaleAnswerEvent, StaleOnError } from '../core/index';
 import type { WikimediaClient } from '../wikimedia/index';
 
 /** One article in one language edition. */
@@ -30,8 +30,8 @@ export interface WikipediaReadOptions {
 	/** Passed to the Wikimedia gate. Default "normal". */
 	priority?: WikipediaRequestPriority;
 	/** Go to the network instead of answering from the cache; the result is written. If the
-	 *  request fails the call rejects — it is never answered from a stored copy. Default
-	 *  false. */
+	 *  request fails the call rejects — it is not answered from a stored copy unless the
+	 *  client's `staleOnError` is `'reads-and-refresh'`. Default false. */
 	refresh?: boolean;
 }
 
@@ -92,6 +92,13 @@ export interface WikipediaBiographyOptions {
 	 *  a starting selection for Latin, CJK, Devanagari and Arabic-script editions, not a full
 	 *  list. Non-empty strings. */
 	sentenceTerminators?: readonly string[];
+	/** Marks that may stand BEHIND a sentence terminator without making the text incomplete:
+	 *  the end of a quotation or a parenthetical (`."`, `?”`, `.)`). A text that ends on a
+	 *  terminator followed only by these is left whole. Default ['"', "'", "”", "’", "»", ")",
+	 *  "]"]: a starting selection for Latin-script editions, not a full list (add "」" and "』"
+	 *  for Japanese, "“" for German closing quotes). Non-empty strings; `[]`: no mark is looked
+	 *  past, the text is judged on its very last character. */
+	closingMarks?: readonly string[];
 	/** Language-specific clean-up, keyed by language code (edition subdomain; `nb` and
 	 *  `be-x-old` are read as `no` and `be-tarask`); "*" applies to every language and is
 	 *  merged with the language's own entry. Default: none (the neutral pipeline only). A
@@ -157,9 +164,21 @@ export interface WikipediaPageviewDefaults {
 	/** Days before today that the newest daily figure is assumed published. Default 2, for
 	 *  the same reason. A non-negative number. */
 	dayPublishLagDays?: number;
+	/** What `getPageviewTotal` stores per article (the other methods always store the series).
+	 *  Default `'series'`: the whole series, the entry `getPageviews` reads and writes too
+	 *  (about 140 points for an all-time window). `'total'`: the one number, under a key of
+	 *  its own, for a small persistent cache that holds totals for many articles; a later
+	 *  `getPageviews` for the article then fetches its series. The two never read each other's
+	 *  entries. Anything else is a `ConfigError` (config) or a `TypeError` (call). */
+	totalStore?: 'series' | 'total';
 }
 
-export interface WikipediaPageviewOptions extends WikipediaPageviewDefaults, WikipediaReadOptions {}
+export interface WikipediaPageviewOptions extends WikipediaPageviewDefaults, WikipediaReadOptions {
+	/** The instant this call's window is resolved from, epoch ms, in place of the client's
+	 *  `now()`: for a caller that fixes "today" for a batch of reads or replays a past day.
+	 *  Default: the client's clock. A finite number (`RangeError` otherwise). */
+	now?: number;
+}
 
 export interface WikipediaResolvedPageviewWindow {
 	/** "YYYYMMDD", inclusive, UTC. */
@@ -218,7 +237,15 @@ export interface WikipediaPageviewSpikeReadOptions
 	extends
 		WikipediaPageviewSpikeOptions,
 		WikipediaReadOptions,
-		Pick<WikipediaPageviewDefaults, 'access' | 'agent'> {}
+		Pick<WikipediaPageviewDefaults, 'access' | 'agent'>,
+		Pick<WikipediaPageviewOptions, 'now'> {
+	/** Days read IN FRONT of the baseline. They are never summed: they carry the proof that
+	 *  the article existed when the baseline began, so a day without views at the baseline's
+	 *  start reads as a zero and not as "too young". Default 7. A whole number >= 0
+	 *  (`RangeError` otherwise); the window read is `recentDays + baselineDays + leadInDays`
+	 *  days, and with 0 a single absent day at the baseline's start gives no judgement. */
+	leadInDays?: number;
+}
 
 export interface WikipediaPageviewSpike {
 	recentDailyAverage: number;
@@ -231,8 +258,8 @@ export interface WikipediaPageviewSpike {
 
 // --- Client ------------------------------------------------------------------------------
 
-/** Cache lifetimes in ms. Every field must be a positive number (`ConfigError` otherwise).
- *  No field lets an older copy answer a failed read: a failure always rejects. */
+/** Cache lifetimes in ms. Every field but `maxStaleMs` must be a positive number
+ *  (`ConfigError` otherwise). */
 export interface WikipediaTtlConfig {
 	/** Raw extract per article, hits. Default 7 days: article leads change slowly, and the
 	 *  clean-up runs on every read, so new rules need no new fetch. */
@@ -246,6 +273,11 @@ export interface WikipediaTtlConfig {
 	/** Daily pageview series. Default 1 day: daily figures are revised for a short time after
 	 *  they appear. */
 	pageviewsDailyMs: number;
+	/** How old a stored copy may be to answer a failed read, measured from when it was stored;
+	 *  read only when `staleOnError` is not `'never'`. Default 30 days, the oldest copy the
+	 *  in-memory cache keeps: the bound matters for a persistent cache that keeps entries for
+	 *  good. A non-negative number; 0: never. */
+	maxStaleMs: number;
 }
 
 export interface WikipediaClientConfig {
@@ -274,6 +306,20 @@ export interface WikipediaClientConfig {
 	/** Overrides of the cache lifetimes; every field is optional and falls back to its
 	 *  default. */
 	ttl?: Partial<WikipediaTtlConfig>;
+	/** Whether a read whose request failed may be answered from an older stored copy (the
+	 *  package-wide `StaleOnError` rule). Default `'never'`: a failure always rejects — an old
+	 *  series would enter a sum as if it were the figure asked for, and an old text could not
+	 *  be told from a current one. `'reads'`: a read without `refresh` may be answered that
+	 *  way; `'reads-and-refresh'`: a failed `refresh` too. Never from a copy older than
+	 *  `ttl.maxStaleMs`, and never from a stored miss (no article, an empty extract, a series
+	 *  or total of zero). Use it with `onStale`. Anything else is a `ConfigError`. */
+	staleOnError?: StaleOnError;
+	/** Default: none. Called every time a read is answered from an older copy because its
+	 *  request failed, before that read resolves: the one signal that the answer is not the
+	 *  source's present state. `getPageviewTotal` and `getBiography` call it once per article
+	 *  answered that way. Never called under `staleOnError: 'never'`. What it throws or
+	 *  rejects with is dropped. */
+	onStale?: (event: StaleAnswerEvent) => unknown;
 	/** Clock for the pageview windows, for tests and deterministic windows. Default:
 	 *  `Date.now`. Must return epoch milliseconds; it is read once per call. */
 	now?: () => number;
@@ -285,8 +331,8 @@ export interface WikipediaClient {
 	 * the longest shorter candidate. Resolves `null` when no preferred language yields one (no
 	 * title, page missing, disambiguation page, text empty or under `minLength`). Rejects with
 	 * a typed error when a request it needed failed — it never answers with a later language
-	 * because an earlier one failed, which would make the result flip between calls, and never
-	 * with a stored copy in place of the failure. Rejects with
+	 * because an earlier one failed, which would make the result flip between calls, and (with
+	 * the default `staleOnError`) never with a stored copy in place of the failure. Rejects with
 	 * `TypeError` for an invalid language code or title. At most one Action API request per
 	 * language tried.
 	 */
@@ -295,7 +341,8 @@ export interface WikipediaClient {
 		options?: WikipediaReadOptions,
 	): Promise<WikipediaBiography | null>;
 	/** One article's pageviews. HTTP 404 ("no data for this title") is a series with
-	 *  `total: 0`; every other failure rejects, and is never answered from a stored copy. */
+	 *  `total: 0`; every other failure rejects (with the default `staleOnError` it is never
+	 *  answered from a stored copy). */
 	getPageviews(
 		article: WikipediaArticle,
 		options?: WikipediaPageviewOptions,
@@ -308,12 +355,12 @@ export interface WikipediaClient {
 		options?: WikipediaPageviewOptions,
 	): Promise<WikipediaPageviewTotal>;
 	/** `measureWikipediaPageviewSpike` over a daily window for the articles, read one after
-	 *  another: `recentDays + baselineDays` and 7 days in front of them, which are not measured
-	 *  and only show that the article existed when the baseline began. `access` / `agent` pick
+	 *  another: `recentDays + baselineDays` and `leadInDays` (default 7) in front of them, which
+	 *  are not measured and only show that the article existed when the baseline began. `access` / `agent` pick
 	 *  the traffic counted, like on the other pageview reads; an unknown value rejects with
 	 *  `TypeError`. `null`: not enough data to judge (no article, too few days with data, or
 	 *  data that does not reach back over the whole baseline: neither the baseline's first day
-	 *  nor any of the 7 days in front of it has views). */
+	 *  nor any of the lead-in days in front of it has views). */
 	getPageviewSpike(
 		articles: readonly WikipediaArticle[],
 		options?: WikipediaPageviewSpikeReadOptions,

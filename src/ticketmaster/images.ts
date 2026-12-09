@@ -8,8 +8,11 @@ function widthOf(image: TicketmasterImage): number {
  * One image for a slot of a known width, in one linear pass.
  *
  * Among the images whose width lies in `[minWidth, maxWidth]`, a preferred ratio outranks any
- * other (in the order given), then the width decides by `prefer`. With nothing in the band:
- * the smallest known width at or above `minWidth`, else the widest known, else the first.
+ * other (in the order given), then the width decides by `prefer`. With nothing in the band
+ * (`outOfBand: 'nearest'`, the default): the smallest known width above it, because a larger
+ * image scales down without loss; else the widest known width below it, the least upscaling
+ * there is; else the first image, when none states a usable width. Ratio and `prefer` play no
+ * part outside the band. `outOfBand: 'none'` returns `undefined` instead.
  *
  * Never pick by array position (the first image is routinely a 2048 px asset) and never by
  * an image's name (it does not encode the real pixel size).
@@ -20,6 +23,12 @@ export function pickTicketmasterImage(
 ): TicketmasterImage | undefined {
 	const minWidth = options?.minWidth ?? 0;
 	const maxWidth = options?.maxWidth ?? Number.POSITIVE_INFINITY;
+	const outOfBand = options?.outOfBand ?? 'nearest';
+	if (outOfBand !== 'nearest' && outOfBand !== 'none') {
+		throw new TypeError(
+			`ticketmaster: \`outOfBand\` must be 'nearest' or 'none', got ${JSON.stringify(outOfBand)}.`,
+		);
+	}
 	const smallestFirst = options?.prefer === 'smallest';
 	const ratios =
 		options?.ratio === undefined
@@ -55,5 +64,6 @@ export function pickTicketmasterImage(
 			bestWidth = width;
 		}
 	}
-	return best ?? smallestAdequate ?? widest ?? first;
+	if (best !== undefined || outOfBand === 'none') return best;
+	return smallestAdequate ?? widest ?? first;
 }

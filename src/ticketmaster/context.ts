@@ -31,7 +31,8 @@ export interface TicketmasterContext {
 	 * Events by id from answers that came from the NETWORK, so a detail read needs no request.
 	 * It is a store of Event Content like the cache and obeys the same rules: an entry answers
 	 * a read only while it is younger than the single-event TTL, answers a failed request only
-	 * inside `ttl.maxStaleMs` and never after a 401 / 403, and never answers a `refresh`.
+	 * inside `ttl.maxStaleMs` and never after a 401 / 403, and answers a `refresh` only as the
+	 * client's `staleOnError` allows.
 	 * An entry is replaced only by one fetched LATER: a list served from a cache, or one chunk
 	 * of it, must not put its older copy over a fresher single-event fetch.
 	 * Holds nothing with `cache: false`.

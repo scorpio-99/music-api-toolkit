@@ -26,7 +26,6 @@ import { toTicketmasterAttraction } from './transform';
  *  act billing its name, or not even the identity match can find it. A bigger page costs the
  *  same one request. */
 const CANDIDATE_PAGE_SIZE = 50;
-const KEYWORD_FALLBACK_PAGE_SIZE = 50;
 
 /** Names a tribute or cover act carries. */
 const TRIBUTE_PATTERN =
@@ -217,6 +216,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 			async () => {
 				const data = (await transport.get('/attractions.json', params, {
 					priority: options?.priority,
+					retry: options?.retry,
 				})) as TicketmasterRawCollection<'attractions', TicketmasterRawAttraction> | null | undefined;
 				const raw = Array.isArray(data?._embedded?.attractions) ? data._embedded.attractions : [];
 				// A record without an id stays in (as `id: ''`): `matchTicketmasterAttraction` needs to see it.
@@ -282,7 +282,8 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		name: string,
 		options: TicketmasterArtistEventsOptions | undefined,
 	): Promise<StoreResult<KeywordEvents>> {
-		const params = { ...searchParams(name, KEYWORD_FALLBACK_PAGE_SIZE), sort: 'date,asc' };
+		const pageSize = config.keywordFallbackPageSize;
+		const params = { ...searchParams(name, pageSize), sort: 'date,asc' };
 		// The same default as the attraction path: upcoming events unless the caller asks for
 		// all. The key carries the flag, not the instant (that would make every key unique).
 		const upcomingOnly = options?.upcomingOnly !== false;
@@ -293,7 +294,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 			async () => {
 				const batch = await events.fetchEventPage(
 					upcomingOnly ? { ...params, startDateTime: formatTicketmasterDateTime(now()) } : params,
-					options?.priority,
+					options,
 				);
 				return {
 					fetchedAt: now(),
@@ -304,9 +305,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 					),
 					// ONE page is read. A full page, or a total beyond it, means the search had
 					// more hits than were looked at.
-					truncated:
-						batch.items.length >= KEYWORD_FALLBACK_PAGE_SIZE ||
-						(batch.total ?? 0) > KEYWORD_FALLBACK_PAGE_SIZE,
+					truncated: batch.items.length >= pageSize || (batch.total ?? 0) > pageSize,
 				};
 			},
 			{
@@ -357,7 +356,10 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		// re-reading it would cost one more request per artist. The resolve is therefore a plain
 		// read here, stored copy and stale answer included; `resolveAttraction` is the method
 		// that takes `refresh` for the candidates.
-		const { match, genres: askedGenres } = await resolve(artist, { priority: options?.priority });
+		const { match, genres: askedGenres } = await resolve(artist, {
+			priority: options?.priority,
+			retry: options?.retry,
+		});
 		if (match !== null) {
 			const list = await events.getEventsByAttraction(match.attraction.id, options);
 			return { match, source: 'attraction', events: list.events, truncated: list.truncated };

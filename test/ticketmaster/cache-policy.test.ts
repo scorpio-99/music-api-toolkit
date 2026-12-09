@@ -500,7 +500,7 @@ describe('a failed refresh', () => {
 });
 
 function storeOptions(maxStaleMs: number): TicketmasterStoreOptions {
-	return { maxStaleMs, now: Date.now, keep: true, ownsCache: true };
+	return { maxStaleMs, staleOnError: 'reads', now: Date.now, keep: true, ownsCache: true };
 }
 
 describe('a stored miss', () => {

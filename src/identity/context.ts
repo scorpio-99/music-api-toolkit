@@ -1,4 +1,4 @@
-import { MusicApiError, type Cache, type Logger } from '../core/index';
+import { MusicApiError, type Cache, type Logger, type StaleOnError } from '../core/index';
 import type { MusicBrainzClient } from '../musicbrainz/index';
 import type { WikidataClient, WikidataReadOptions } from '../wikidata/index';
 import type { IdentityArtistLinks, IdentityArtistLinksResult, IdentityReadOptions } from './types';
@@ -22,6 +22,8 @@ export interface IdentityContext {
 	nameMatchTtlMs: number;
 	/** Oldest stored copy that may answer a failure as `stale`; 0 = none. */
 	maxStaleMs: number;
+	/** Which failed lookups a stored complete copy may answer. */
+	staleOnError: StaleOnError;
 	configTag: string;
 	storefrontTag: string;
 }

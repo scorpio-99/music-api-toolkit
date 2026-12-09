@@ -1,5 +1,5 @@
 import type { WikimediaRequestPriority } from '../wikimedia/index';
-import { WIKIDATA_HOST, wrapOptions, type WikidataContext } from './context';
+import { WIKIDATA_HOST, cachedRead, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { editionOfSiteId, siteIdOfEdition } from './editions';
 import { assertLanguage, assertQid, isWikidataQid } from './ids';
@@ -97,16 +97,11 @@ async function readPerItem<V>(
 		}
 		for (const id of chunk) {
 			reads.push(
-				context.cache
-					.wrap(
-						keyOf(id),
-						context.ttlMs,
-						async () => (await load()).get(id) as V,
-						wrapOptions<V>(options),
-					)
-					.then((value) => {
+				cachedRead<V>(context, keyOf(id), async () => (await load()).get(id) as V, options).then(
+					(value) => {
 						result[id] = value;
-					}),
+					},
+				),
 			);
 		}
 	}

@@ -47,23 +47,27 @@ if (match !== null) {
 
 `createWikidataClient(config)` takes a `WikidataClientConfig`:
 
-| Option        | Default             | Meaning                                                                                                                           |
-| ------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `wikimedia`   | required            | The shared `WikimediaClient`. Pass the same instance to every module that reads from Wikimedia.                                   |
-| `cache`       | own in-memory cache | A `Cache`, or `false` to store nothing (concurrent identical reads are still joined).                                             |
-| `logger`      | silent              | A `Logger` (`{ debug, warn }`). A logger that throws or rejects never fails a read.                                               |
-| `ttl.readsMs` | 7 days              | Lifetime of every cached read here, hits and definitive misses alike. A positive number. `ttl` is a `Partial<WikidataTtlConfig>`. |
+| Option           | Default             | Meaning                                                                                                                                                                                                                                                   |
+| ---------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wikimedia`      | required            | The shared `WikimediaClient`. Pass the same instance to every module that reads from Wikimedia.                                                                                                                                                           |
+| `cache`          | own in-memory cache | A `Cache`, or `false` to store nothing (concurrent identical reads are still joined).                                                                                                                                                                     |
+| `logger`         | silent              | A `Logger` (`{ debug, warn }`). A logger that throws or rejects never fails a read.                                                                                                                                                                       |
+| `ttl.readsMs`    | 7 days              | Lifetime of every cached read here, hits and definitive misses alike. A positive number. `ttl` is a `Partial<WikidataTtlConfig>`.                                                                                                                         |
+| `ttl.maxStaleMs` | 30 days             | How old a stored copy may be to answer a failed read; read only when `staleOnError` is not `'never'`. A non-negative number; `0`: never.                                                                                                                  |
+| `staleOnError`   | `'never'`           | `'never' \| 'reads' \| 'reads-and-refresh'` (`StaleOnError`): whether a cached read whose request failed may be answered from an older stored copy. See [the `staleOnError` rule](core.md#staleonerror-may-a-failed-read-be-answered-from-an-older-copy). |
+| `onStale`        | none                | `(event: StaleAnswerEvent) => unknown`, called every time a read is answered from an older copy because its request failed. What it throws or rejects with is dropped.                                                                                    |
 
-A missing `wikimedia` client, a `ttl.readsMs` that is not a positive number, or an unknown option
-(at the top level or inside `ttl`) throws `ConfigError` (`provider: 'wikidata'`).
+A missing `wikimedia` client, a `ttl.readsMs` that is not a positive number, a negative
+`ttl.maxStaleMs`, an unknown `staleOnError`, an `onStale` that is no function, or an unknown
+option (at the top level or inside `ttl`) throws `ConfigError` (`provider: 'wikidata'`).
 
 Every method takes the `WikidataReadOptions`; where a method needs more (`languages`, `language`,
 `limit`), those fields sit in the same options object:
 
-| Option     | Default    | Meaning                                                                                                                                                                          |
-| ---------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `priority` | `'normal'` | `'high' \| 'normal' \| 'low'` (`WikimediaRequestPriority`), passed to the Wikimedia gate.                                                                                        |
-| `refresh`  | `false`    | `true`: skip the stored answer and ask the network; the answer replaces the stored one. A failure rejects, as on every read. No effect on `searchEntities`, which is not cached. |
+| Option     | Default    | Meaning                                                                                                                                                                                                                     |
+| ---------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `priority` | `'normal'` | `'high' \| 'normal' \| 'low'` (`WikimediaRequestPriority`), passed to the Wikimedia gate.                                                                                                                                   |
+| `refresh`  | `false`    | `true`: skip the stored answer and ask the network; the answer replaces the stored one. A failure rejects, unless the client's `staleOnError` is `'reads-and-refresh'`. No effect on `searchEntities`, which is not cached. |
 
 There is no per-call timeout here: the Wikimedia client's `timeoutMs` applies.
 
@@ -126,11 +130,19 @@ they differ. This module holds the one table; `wikipedia` and `identity` read it
   for `ttl.readsMs`, as long as a hit: an item that gains a statement is seen once the entry has
   expired, or at once with `refresh`. A search that was cut short, an entity read that does not
   mention the asked id and every transport failure reject and store nothing.
-- **A failed read always rejects.** A read that reaches the network and fails is never answered
-  from a stored copy, whatever the copy's age and with or without `refresh`: an expired `[]` or
-  title list is no evidence once the source cannot be asked. Within its lifetime a stored answer
-  is returned without a request. In a batched read (`getSitelinks`, `getLabels`) one failed batch
-  rejects the whole call.
+- **A failed read rejects by default.** With the default `staleOnError: 'never'` a read that
+  reaches the network and fails is never answered from a stored copy, whatever the copy's age and
+  with or without `refresh`: the callers of these reads (a guard, an assembled result) must see
+  the failure. Within its lifetime a stored answer is returned without a request. In a batched
+  read (`getSitelinks`, `getLabels`) one failed batch rejects the whole call.
+- **`staleOnError` lets an older copy answer.** `'reads'` answers a failed read without `refresh`
+  from the stored copy, `'reads-and-refresh'` a failed `refresh` too, each at most
+  `ttl.maxStaleMs` old and reported to `onStale`. A stored miss never answers, whatever the mode:
+  no item, an empty claims or genre list, no label, an item without titles. An expired `[]` is no
+  evidence once the source cannot be asked. The setting is the package-wide one:
+  [the `staleOnError` rule](core.md#staleonerror-may-a-failed-read-be-answered-from-an-older-copy). The
+  [identity](identity.md) bridge builds its guards on these reads; leave the default in place for
+  a client it uses unless a stale item id is acceptable there.
 - **A busy search backend is asked again.** The search backend sometimes answers
   `cirrussearch-too-busy-error` in bursts; that code alone is retried, at most twice, after a
   random pause of 300 to 900 ms.
@@ -199,8 +211,8 @@ Everything `music-api-toolkit/wikidata` exports (the root entry re-exports the s
 
 ### Config and option types
 
-- `WikidataClientConfig`: the factory's options (`wikimedia`, `cache`, `logger`, `ttl`).
-- `WikidataTtlConfig`: the `ttl` object: `readsMs`.
+- `WikidataClientConfig`: the factory's options (`wikimedia`, `cache`, `logger`, `ttl`, `staleOnError`, `onStale`).
+- `WikidataTtlConfig`: the `ttl` object: `readsMs`, `maxStaleMs`.
 - `WikidataReadOptions`: per-call options: `priority`, `refresh`.
 
 ### Result types

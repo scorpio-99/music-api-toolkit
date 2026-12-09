@@ -52,6 +52,7 @@ export type {
 	TicketmasterQuotaSnapshot,
 	TicketmasterRateLimitEvent,
 	TicketmasterRequestPriority,
+	TicketmasterRetryOverride,
 	TicketmasterStaleEvent,
 	TicketmasterStaleKind,
 	TicketmasterVenue,

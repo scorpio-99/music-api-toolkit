@@ -48,6 +48,14 @@ export {
 } from './request';
 export { neverStale, type Cache, type CachePeek, type CacheWrapOptions } from './cache';
 export { createMemoryCache, resolveCache, type MemoryCacheOptions } from './memory-cache';
+export {
+	resolveStaleOnError,
+	staleOnErrorCovers,
+	wrapWithStaleOnError,
+	type StaleAnswerEvent,
+	type StaleOnError,
+	type StaleOnErrorWrapOptions,
+} from './stale';
 export { createSemaphore, type Semaphore } from './semaphore';
 export {
 	DEFAULT_RATE_MARGIN_MS,

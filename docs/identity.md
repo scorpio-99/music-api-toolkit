@@ -151,13 +151,14 @@ rejects for a provider failure. Every message the bridge throws starts with `ide
 | `ttl.linksMs`       | 7 days                                  | Identifier results, hits and definitive misses alike, and the MusicBrainz lookups behind them. `ttl` is a `Partial<IdentityTtlConfig>`.                                                                                                                                                                 |
 | `ttl.nameMatchMs`   | 24 hours                                | Name-match verdicts (a match, or "no acceptable item"), each stored for the name it was reached with. Short, because a match is a guess.                                                                                                                                                                |
 | `ttl.maxStaleMs`    | 30 days                                 | How old a stored complete result may be to answer a failed lookup as [`stale`](#stale), measured from when it was stored. 30 days is also the oldest copy the default in-memory cache keeps; the bound matters for a persistent cache that keeps entries for good. `0`: never.                          |
+| `staleOnError`      | `'reads'`                               | `'never' \| 'reads' \| 'reads-and-refresh'` (`StaleOnError`, from `music-api-toolkit/core`): which failed lookups a stored complete result answers as [`stale`](#stale). `'reads'`: one without `refresh`. `'reads-and-refresh'`: a failed `refresh` too. `'never'`: none.                              |
 
 An invalid option throws `ConfigError` (`provider: 'identity'`) when the bridge is created: an
 unknown option (at the top level or inside `ttl`), a missing `wikidata` client, a
 `languages` or `appleStorefronts` list that is empty or holds anything but edition codes or
 two-letter storefront codes, a `homeWikiByCountry` entry that is not item id → edition code, a
 `ttl.linksMs` or `ttl.nameMatchMs` that is not a positive number, a `ttl.maxStaleMs` that is
-negative or not finite.
+negative or not finite, a `staleOnError` that is not one of its three values.
 
 `languages` and the home-edition table name editions by subdomain, and a result is keyed by the
 real subdomain, so `wikipediaArticleUrl(key, title)` always builds a valid URL. Two other spellings are
@@ -181,7 +182,9 @@ Every method takes the `IdentityReadOptions`:
 | `refresh`  | `false`    | `true`: go to the network; a failure surfaces. See [`refresh`](#refresh).                                                                                                                        |
 
 `getArticleTitles` also takes `knownQid` (an item id you hold: the search is skipped; a value that
-is not an item id is ignored). `disambiguateSameName` also takes the `IdentitySameNameOptions`
+is not an item id is ignored). With the item held no Apple id is needed: call
+`getArticleTitles(null, { knownQid })`. Without an Apple id `knownQid` must be an item id
+(`TypeError` otherwise); an Apple id that is given is validated either way. `disambiguateSameName` also takes the `IdentitySameNameOptions`
 (`dropUnresolved`, see [Same-name search results](#same-name-search-results)); its `priority` and
 `refresh` apply to its Apple id searches. `resolveArtistLinks` takes the `IdentityResolveOptions`,
 which add:
@@ -240,7 +243,9 @@ place in the bridge and in the Wikidata reads below it where a read may be answe
 copy after a failure. (The [ticketmaster](ticketmaster.md) client has a fallback of its own,
 described on its page.) The conditions:
 
-- the call did not ask for `refresh`;
+- the bridge's `staleOnError` covers the call: with the default `'reads'` the call did not ask for
+  `refresh`; with `'reads-and-refresh'` a failed `refresh` is answered this way too; with `'never'`
+  no call is ([the `staleOnError` rule](core.md#staleonerror-may-a-failed-read-be-answered-from-an-older-copy));
 - the copy is the bridge's own entry for exactly this call (the Wikidata-only resolve, the
   MusicBrainz-enabled resolve and `resolveEntityLinks` each have their own) and the cache still
   holds it: the default in-memory cache keeps a copy for up to 30 days from the moment it was
@@ -260,8 +265,9 @@ not as a fresh confirmation: do not overwrite stored ids from it.
 
 `refresh: true` on any read skips every stored answer on the way (the bridge's own entries, and
 the Wikidata and MusicBrainz reads below them) and replaces them with what comes back. A failure
-surfaces: `resolveArtistLinks` and `resolveEntityLinks` answer `failed` or `partial`, never
-`stale`; `getArticleTitles` and `findEntityByAppleId` reject. A stored name match does not stand
+surfaces: `resolveArtistLinks` and `resolveEntityLinks` answer `failed` or `partial`, and not
+`stale` unless the bridge was created with `staleOnError: 'reads-and-refresh'`; `getArticleTitles`
+and `findEntityByAppleId` reject. A stored name match does not stand
 in for MusicBrainz on a refresh, and the name-match verdict itself is asked again.
 
 ### `links`
@@ -514,12 +520,14 @@ takes the `IdentitySameNameOptions` only. A lookup that rejects counts as uniden
 One lifetime for hits and misses, so a real miss is not pinned longer than a hit. The key shapes
 (`identity:<scope>:v1:…`) are internal and may change between releases.
 
-The failure rule in one place: `refresh` goes to the network and a failure surfaces. Without it,
-a stored answer within its lifetime is returned without a request, and after a failure the only
-older copy that ever answers is a complete `found` result of `resolveArtistLinks` or
-`resolveEntityLinks`, flagged [`stale`](#stale). The cache's own stale fallback is switched off
-for every entry of the bridge and of the wikidata client (`neverStale` from
-`music-api-toolkit/core`), because it cannot tell a stored item from a stored miss. With
+The failure rule in one place: `refresh` goes to the network and, with the default
+`staleOnError: 'reads'`, a failure surfaces. Without it, a stored answer within its lifetime is
+returned without a request, and after a failure the only older copy that ever answers is a
+complete `found` result of `resolveArtistLinks` or `resolveEntityLinks`, flagged
+[`stale`](#stale). The cache's own stale fallback is switched off for every entry of the bridge
+(`neverStale` from `music-api-toolkit/core`), because it cannot tell a stored item from a stored
+miss, and by default for the wikidata client, which has a `staleOnError` of its own: the bridge's
+setting governs the bridge's results only. With
 `cache: false` nothing is stored, so nothing is ever stale.
 
 The underlying Wikidata reads have their own cache in the wikidata client (`ttl.readsMs`, 7 days
@@ -641,7 +649,7 @@ same names).
 
 ### Config and option types
 
-- `IdentityBridgeConfig`: the factory's config: `wikidata`, `musicbrainz`, `cache`, `logger`, `languages`, `homeWikiByCountry`, `appleStorefronts`, `ttl`.
+- `IdentityBridgeConfig`: the factory's config: `wikidata`, `musicbrainz`, `cache`, `logger`, `languages`, `homeWikiByCountry`, `appleStorefronts`, `ttl`, `staleOnError`.
 - `IdentityTtlConfig`: `{ linksMs, nameMatchMs, maxStaleMs }`, all in milliseconds; the config takes a `Partial` of it.
 - `IdentityReadOptions`: `{ priority?, refresh? }`, accepted by every method.
 - `IdentityResolveOptions`: the read options plus `musicBrainz`, `knownQid`, `allowNameMatch`, `artistName`, for `resolveArtistLinks`.

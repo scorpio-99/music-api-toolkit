@@ -1,4 +1,4 @@
-import { neverStale } from '../core/index';
+import { neverStale, staleOnErrorCovers } from '../core/index';
 import { isMusicBrainzId, wikidataIdFromMusicBrainzRelations } from '../musicbrainz/index';
 import { isWikidataQid, type WikidataReadOptions } from '../wikidata/index';
 import { appleArtistUrls, assertAppleArtistId } from './apple-urls';
@@ -85,7 +85,8 @@ async function storedFoundCopy(
  * lifetime but no older than `ttl.maxStaleMs`, and the result says so (`stale`, `staleAgeMs`). This is the ONE place of the bridge and of the
  * Wikidata reads below it where an old copy answers a failure: the cache's own fallback is
  * off everywhere (`neverStale`), because it cannot tell a stored item from a stored miss.
- * With `refresh` not even this copy answers: the failure or the partial result surfaces.
+ * Which lookups it answers is the bridge's `staleOnError`: by default not one made with
+ * `refresh`, whose failure or partial result surfaces.
  */
 async function cachedLinks(
 	context: IdentityContext,
@@ -114,7 +115,7 @@ async function cachedLinks(
 			`identity: ${partial === null ? 'the lookup' : 'an optional read'} for ${subject} got no answer from ${host}: ${messageOfError(reason)}`,
 			{ subject, host, error: reason },
 		);
-		if (!refresh) {
+		if (staleOnErrorCovers(context.staleOnError, refresh)) {
 			const stored = await storedFoundCopy(context, key, partial?.links.wikidataQid ?? null);
 			if (stored !== null) return staleResult(stored.links, stored.ageMs, reason);
 		}

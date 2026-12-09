@@ -275,6 +275,8 @@ export async function collectPages<T extends { type: string }>(
 		path: request.path,
 		query: firstQuery,
 	});
+	// `null` is the transport's word for a 404 other than code 40403: no such parent here.
+	if (first === null) return { data: [], missing: true };
 	return followPages<T>(
 		transport,
 		{
@@ -320,6 +322,7 @@ export async function collectTracks(
 	// Before the album or playlist is asked for: a call that cannot be answered costs nothing.
 	assertMaxPages(maxPages);
 	const resource = await load();
+	if (resource === null) return { data: [], truncated: false, missing: true };
 	const page = await followPages<AppleMusicTrackResource>(
 		transport,
 		{
@@ -328,7 +331,7 @@ export async function collectTracks(
 			maxPages,
 			entriesOf: (data) => keepTracks(data, transport.logger),
 		},
-		resource?.relationships?.tracks ?? null,
+		resource.relationships?.tracks ?? null,
 	);
 	// A `next` left over is the cap's doing, a page that came back empty or a `next` the walk
 	// refused: either way the list is not known to be whole.

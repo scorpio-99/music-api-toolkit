@@ -1,10 +1,10 @@
-import { neverStale } from '../core/index';
+import { wrapWithStaleOnError } from '../core/index';
 import { articleId, normalizeArticle, pageviewTitleSegment } from './article';
 import type { WikipediaContext } from './context';
 import { WikipediaResponseError } from './errors';
-import { pageviewsKey } from './keys';
+import { pageviewTotalKey, pageviewsKey } from './keys';
 import { resolveWikipediaPageviewWindow } from './pageview-window';
-import { SPIKE_LEAD_IN_DAYS, measureWikipediaPageviewSpike, resolveSpikeOptions } from './spike';
+import { measureWikipediaPageviewSpike, resolveSpikeLeadInDays, resolveSpikeOptions } from './spike';
 import type {
 	WikipediaArticle,
 	WikipediaPageviewAccess,
@@ -41,6 +41,26 @@ export function assertAgent(agent: string): WikipediaPageviewAgent {
 	return agent as WikipediaPageviewAgent;
 }
 
+const TOTAL_STORES: readonly string[] = ['series', 'total'];
+
+export function assertTotalStore(store: string): 'series' | 'total' {
+	if (!TOTAL_STORES.includes(store)) {
+		throw new TypeError(
+			`wikipedia: unknown \`totalStore\` ${JSON.stringify(store)}: one of ${TOTAL_STORES.join(', ')}.`,
+		);
+	}
+	return store as 'series' | 'total';
+}
+
+/** The instant a call's window is resolved from: the call's own, else the client's clock. */
+function instantOf(context: WikipediaContext, now: number | undefined): number {
+	if (now === undefined) return context.now();
+	if (typeof now !== 'number' || !Number.isFinite(now)) {
+		throw new RangeError(`wikipedia: \`now\` must be a finite number of epoch ms, got ${String(now)}.`);
+	}
+	return now;
+}
+
 /** What one read asks for, fixed before its first request. */
 interface PageviewRead {
 	window: WikipediaResolvedPageviewWindow;
@@ -53,10 +73,14 @@ interface PageviewRead {
 function resolveRead(context: WikipediaContext, options: WikipediaPageviewOptions | undefined): PageviewRead {
 	const defaults = context.pageviews;
 	return {
-		window: resolveWikipediaPageviewWindow(options?.window ?? defaults.window, context.now(), {
-			monthPublishLagDays: options?.monthPublishLagDays ?? defaults.monthPublishLagDays,
-			dayPublishLagDays: options?.dayPublishLagDays ?? defaults.dayPublishLagDays,
-		}),
+		window: resolveWikipediaPageviewWindow(
+			options?.window ?? defaults.window,
+			instantOf(context, options?.now),
+			{
+				monthPublishLagDays: options?.monthPublishLagDays ?? defaults.monthPublishLagDays,
+				dayPublishLagDays: options?.dayPublishLagDays ?? defaults.dayPublishLagDays,
+			},
+		),
 		access: assertAccess(options?.access ?? defaults.access),
 		agent: assertAgent(options?.agent ?? defaults.agent),
 	};
@@ -112,7 +136,8 @@ async function readSeries(
 	options: WikipediaReadOptions | undefined,
 ): Promise<WikipediaPageviewSeries> {
 	const { window, access, agent } = read;
-	const series = await context.cache.wrap<WikipediaPageviewSeries>(
+	const series = await wrapWithStaleOnError<WikipediaPageviewSeries>(
+		context.cache,
 		pageviewsKey(
 			article.lang,
 			article.title,
@@ -126,9 +151,16 @@ async function readSeries(
 		// time after they appear.
 		window.granularity === 'monthly' ? context.ttl.pageviewsMonthlyMs : context.ttl.pageviewsDailyMs,
 		() => fetchSeries(context, article, read, options),
-		// A failed read rejects, with or without `refresh`: an old series in place of the
-		// failure would enter a sum as if it were the figure asked for.
-		{ refresh: options?.refresh === true, staleIfError: neverStale },
+		// By default a failed read rejects, with or without `refresh`: an old series in place
+		// of the failure would enter a sum as if it were the figure asked for.
+		{
+			refresh: options?.refresh === true,
+			staleOnError: context.staleOnError,
+			maxStaleMs: context.ttl.maxStaleMs,
+			// "No data for this title" is no evidence once the source cannot be asked.
+			isMiss: (stored) => stored.points.length === 0,
+			onStale: context.onStale,
+		},
 	);
 	// A cache may hand every caller the same object; the caller gets one of its own.
 	return {
@@ -137,6 +169,38 @@ async function readSeries(
 		window: { ...series.window },
 		points: series.points.map((point) => ({ ...point })),
 	};
+}
+
+/** One article's summed views, stored as the number alone (`totalStore: 'total'`): the series
+ *  is fetched and dropped, and nothing here reads or writes the series entries. */
+function readTotal(
+	context: WikipediaContext,
+	article: WikipediaArticle,
+	read: PageviewRead,
+	options: WikipediaReadOptions | undefined,
+): Promise<number> {
+	const { window, access, agent } = read;
+	return wrapWithStaleOnError<number>(
+		context.cache,
+		pageviewTotalKey(
+			article.lang,
+			article.title,
+			access,
+			agent,
+			window.granularity,
+			window.start,
+			window.end,
+		),
+		window.granularity === 'monthly' ? context.ttl.pageviewsMonthlyMs : context.ttl.pageviewsDailyMs,
+		async () => (await fetchSeries(context, article, read, options)).total,
+		{
+			refresh: options?.refresh === true,
+			staleOnError: context.staleOnError,
+			maxStaleMs: context.ttl.maxStaleMs,
+			isMiss: (stored) => stored === 0,
+			onStale: context.onStale,
+		},
+	);
 }
 
 /** The distinct articles in input order, each validated before any request is sent. The same
@@ -190,15 +254,25 @@ export async function getPageviewTotal(
 ): Promise<WikipediaPageviewTotal> {
 	const list = distinct(articles);
 	const read = resolveRead(context, options);
-	// No partial sum: it would understate the figure and look like a real one.
-	const all = await readEach(context, list, read, options);
+	const store = assertTotalStore(options?.totalStore ?? context.pageviews.totalStore);
+	// No partial sum: it would understate the figure and look like a real one. One edition
+	// after the other, like every read of the metrics endpoints; the first failure ends it.
+	const editions: WikipediaPageviewTotal['editions'] = [];
+	if (store === 'total') {
+		for (const article of list) {
+			editions.push({
+				article: { ...article },
+				total: await readTotal(context, article, read, options),
+			});
+		}
+	} else {
+		for (const series of await readEach(context, list, read, options)) {
+			editions.push({ article: series.article, total: series.total });
+		}
+	}
 	let total = 0;
-	for (const series of all) total += series.total;
-	return {
-		total,
-		window: { ...read.window },
-		editions: all.map((series) => ({ article: series.article, total: series.total })),
-	};
+	for (const edition of editions) total += edition.total;
+	return { total, window: { ...read.window }, editions };
 }
 
 export async function getPageviewSpike(
@@ -207,6 +281,7 @@ export async function getPageviewSpike(
 	options?: WikipediaPageviewSpikeReadOptions,
 ): Promise<WikipediaPageviewSpike | null> {
 	const { recentDays, baselineDays } = resolveSpikeOptions(options);
+	const leadInDays = resolveSpikeLeadInDays(options?.leadInDays);
 	const list = distinct(articles);
 	if (list.length === 0) return null;
 	// The window is the measure's own: both periods and, in front of them, the days that show
@@ -214,9 +289,10 @@ export async function getPageviewSpike(
 	// baseline's start would read as "too young". Which traffic is counted is the caller's
 	// choice, and it is part of each series' cache key.
 	const read = resolveRead(context, {
-		window: { kind: 'days', count: recentDays + baselineDays + SPIKE_LEAD_IN_DAYS },
+		window: { kind: 'days', count: recentDays + baselineDays + leadInDays },
 		access: options?.access,
 		agent: options?.agent,
+		now: options?.now,
 	});
 	return measureWikipediaPageviewSpike(await readEach(context, list, read, options), options);
 }

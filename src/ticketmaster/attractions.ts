@@ -52,6 +52,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 			async () => {
 				const data = (await transport.get('/attractions.json', params, {
 					priority: options?.priority,
+					retry: options?.retry,
 				})) as TicketmasterRawCollection<'attractions', TicketmasterRawAttraction> | null | undefined;
 				const raw = Array.isArray(data?._embedded?.attractions) ? data._embedded.attractions : [];
 				const items = raw
@@ -76,7 +77,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 				const data = (await transport.get(
 					`/attractions/${encodeURIComponent(id)}.json`,
 					{ locale: config.locale },
-					{ priority: options?.priority, goneIsNull: true },
+					{ priority: options?.priority, retry: options?.retry, goneIsNull: true },
 				)) as TicketmasterRawAttraction | null;
 				if (data === null) return null;
 				return toTicketmasterAttraction(data, { images: config.images });

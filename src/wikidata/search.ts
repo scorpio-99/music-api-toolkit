@@ -1,6 +1,6 @@
 import { sleep } from '../core/index';
 import { WikimediaApiError, type WikimediaRequestPriority } from '../wikimedia/index';
-import { WIKIDATA_HOST, wrapOptions, type WikidataContext } from './context';
+import { WIKIDATA_HOST, cachedRead, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { assertExternalIdValue, assertLanguage, assertProperty, isWikidataQid } from './ids';
 import { externalIdKey } from './keys';
@@ -84,9 +84,9 @@ export async function findEntityByExternalId(
 ): Promise<WikidataExternalIdMatch | null> {
 	assertProperty(property);
 	assertExternalIdValue(value);
-	return context.cache.wrap(
+	return cachedRead(
+		context,
 		externalIdKey(property, value),
-		context.ttlMs,
 		async () => {
 			// A generator search with the page prop: item id and sitelink count in one answer
 			// of about a hundred bytes, where an entity read would be a second request.
@@ -105,7 +105,7 @@ export async function findEntityByExternalId(
 			);
 			return parseStatementSearch(data);
 		},
-		wrapOptions(options),
+		options,
 	);
 }
 

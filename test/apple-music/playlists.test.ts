@@ -111,7 +111,11 @@ describe('apple-music playlists', () => {
 		// The entry of getPlaylist(id, { include: ['tracks'] }) is shared.
 		await client.getPlaylist('pl.test0001', { include: ['tracks'] });
 		expect(fake.paths()).toEqual(['/us/playlists/pl.test0001?include=tracks']);
-		await expect(client.getPlaylistTracks('pl.none')).resolves.toEqual({ data: [], truncated: false });
+		await expect(client.getPlaylistTracks('pl.none')).resolves.toEqual({
+			data: [],
+			truncated: false,
+			missing: true,
+		});
 	});
 
 	it('getPlaylistTracks follows the next of the tracks relationship up to maxPages', async () => {

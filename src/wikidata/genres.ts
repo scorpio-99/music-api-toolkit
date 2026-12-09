@@ -1,4 +1,4 @@
-import { wrapOptions, type WikidataContext } from './context';
+import { cachedRead, type WikidataContext } from './context';
 import { getClaims, wikidataItemIdOf } from './claims';
 import { getLabels } from './entities';
 import { assertLanguage, assertQid } from './ids';
@@ -26,9 +26,9 @@ export async function getGenres(
 	// The labels of the genre items stay cached reads; a label is not what a refresh is after.
 	const { priority, refresh } = options;
 
-	return context.cache.wrap(
+	return cachedRead(
+		context,
 		genresKey(languages, limit, qid),
-		context.ttlMs,
 		async () => {
 			const claims = await getClaims(context, qid, GENRE_PROPERTY, { priority, refresh });
 			const genreIds: string[] = [];
@@ -46,6 +46,6 @@ export async function getGenres(
 			}
 			return genres;
 		},
-		wrapOptions(options),
+		options,
 	);
 }
