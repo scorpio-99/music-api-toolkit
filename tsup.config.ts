@@ -17,7 +17,8 @@ export default defineConfig({
 	platform: 'neutral',
 	// The declaration build sets `baseUrl` itself, which TypeScript 6 reports as deprecated.
 	dts: { compilerOptions: { ignoreDeprecations: '6.0' } },
-	sourcemap: true,
+	// No source maps: `src/` is not in the package, so a map would point at files that do not ship.
+	sourcemap: false,
 	clean: true,
 	treeshake: true,
 	// Shared chunks in BOTH formats: with a private copy of core in every entry, an error thrown
