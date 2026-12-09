@@ -12,6 +12,7 @@ export interface WikimediaTarget {
 }
 
 const HOST_PATTERN = /^(?:[a-z0-9-]+\.)*(?:wikidata|wikipedia|wikimedia)\.org$/i;
+const ACTION_PATH_PATTERN = /^\/+w\/api\.php(?:\/|$)/;
 const URL_PATTERN = /^https:\/\/([a-z0-9.-]+)(\/[^?#]*)?(?:[?#].*)?$/i;
 
 /** Whether `host` is wikidata.org, wikipedia.org, wikimedia.org or a subdomain of one. */
@@ -33,7 +34,9 @@ export function parseWikimediaUrl(url: string): WikimediaTarget | null {
 	if (host === undefined || !isWikimediaHost(host)) return null;
 	const path = match?.[2] ?? '/';
 	let lane: WikimediaLane = 'rest';
-	if (path === '/w/api.php') lane = 'action';
+	// By pattern, not by equality: `//w/api.php` and `/w/api.php/x` reach the same endpoint,
+	// and on the REST lane they would run three at once with their error bodies unread.
+	if (ACTION_PATH_PATTERN.test(path)) lane = 'action';
 	else if (host === 'wikimedia.org' && path.startsWith('/api/rest_v1/metrics/')) lane = 'metrics';
 	return { url, host, lane };
 }
@@ -71,7 +74,19 @@ export function classifyWikimediaResponse(target: WikimediaTarget, response: Jso
 		const error = toHttpError(request, response);
 		if (status === 404) return { kind: 'missing', error };
 		if (status === 429 || status === 503) {
-			return { kind: 'throttled', error, retryAfterMs: error.retryAfterMs };
+			// 503 is Wikimedia's other way of saying "slow down" and pauses the gate like a
+			// 429, so it carries the same class: a caller branches on one thing.
+			const throttle =
+				error instanceof RateLimitError
+					? error
+					: new RateLimitError(error.message, {
+							provider: WIKIMEDIA_PROVIDER,
+							status,
+							url: target.url,
+							code: error.code,
+							retryAfterMs: error.retryAfterMs,
+						});
+			return { kind: 'throttled', error: throttle, retryAfterMs: error.retryAfterMs };
 		}
 		if (status === 403) {
 			return {

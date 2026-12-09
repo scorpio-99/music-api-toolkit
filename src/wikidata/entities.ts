@@ -1,5 +1,5 @@
 import type { WikimediaRequestPriority } from '../wikimedia/index';
-import { WIKIDATA_HOST, type WikidataContext } from './context';
+import { WIKIDATA_HOST, wrapOptions, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { assertLanguage, assertQid, editionOfSiteId, isQid, siteIdOfEdition } from './ids';
 import { labelKey, sitelinksKey } from './keys';
@@ -57,26 +57,33 @@ function entitiesByAskedId(data: unknown): Map<string, EntityRecord> {
 
 /**
  * Per-item cached reads behind batched requests: only the ids without a fresh entry are
- * asked for, in chunks of 50, and every answered id is stored under its own key.
- * `readChunk` returns a value for EVERY id of its chunk or throws; a throw stores nothing.
+ * asked for (all of them on a refresh), in chunks of 50, and every answered id is stored
+ * under its own key. `readChunk` returns a value for EVERY id of its chunk or throws; a throw
+ * stores nothing and rejects the call, also for the ids a stored copy past its lifetime exists
+ * for.
  */
 async function readPerItem<V>(
 	context: WikidataContext,
 	ids: readonly string[],
 	keyOf: (id: string) => string,
+	options: WikidataReadOptions | undefined,
 	readChunk: (chunk: readonly string[]) => Promise<Map<string, V>>,
 ): Promise<Record<string, V>> {
 	const result: Record<string, V> = {};
-	const lacking: string[] = [];
-	await Promise.all(
-		ids.map(async (id) => {
-			const stored = await context.cache.peek<V>(keyOf(id));
-			if (stored !== null && stored.ageMs < context.ttlMs) result[id] = stored.value;
-			else lacking.push(id);
-		}),
-	);
-	// `peek` answers in any order; the requests keep the caller's.
-	lacking.sort((a, b) => ids.indexOf(a) - ids.indexOf(b));
+	let lacking: string[] = [];
+	if (options?.refresh === true) {
+		lacking = [...ids];
+	} else {
+		await Promise.all(
+			ids.map(async (id) => {
+				const stored = await context.cache.peek<V>(keyOf(id));
+				if (stored !== null && stored.ageMs < context.ttlMs) result[id] = stored.value;
+				else lacking.push(id);
+			}),
+		);
+		// `peek` answers in any order; the requests keep the caller's.
+		lacking.sort((a, b) => ids.indexOf(a) - ids.indexOf(b));
+	}
 
 	const reads: Promise<void>[] = [];
 	for (const chunk of chunksOf(lacking, ENTITY_BATCH_SIZE)) {
@@ -90,7 +97,12 @@ async function readPerItem<V>(
 		for (const id of chunk) {
 			reads.push(
 				context.cache
-					.wrap(keyOf(id), context.ttlMs, async () => (await load()).get(id) as V)
+					.wrap(
+						keyOf(id),
+						context.ttlMs,
+						async () => (await load()).get(id) as V,
+						wrapOptions<V>(options),
+					)
 					.then((value) => {
 						result[id] = value;
 					}),
@@ -140,6 +152,7 @@ export async function getSitelinks(
 		context,
 		ids,
 		(qid) => sitelinksKey(editions, qid),
+		options,
 		async (chunk) => {
 			const params: Record<string, string> = {
 				action: 'wbgetentities',
@@ -182,6 +195,7 @@ export async function getLabels(
 		context,
 		ids,
 		(qid) => labelKey(order, qid),
+		options,
 		async (chunk) => {
 			const byId = entitiesByAskedId(
 				await context.wikimedia.action<unknown>(

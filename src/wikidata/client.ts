@@ -6,17 +6,21 @@ import { getGenres } from './genres';
 import { findEntityByExternalId, searchEntities } from './search';
 import type { WikidataClient, WikidataClientConfig } from './types';
 
-const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_READS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** The Wikidata readers over one shared Wikimedia client and one cache. */
 export function createWikidataClient(config: WikidataClientConfig): WikidataClient {
 	const wikimedia = config?.wikimedia;
 	if (typeof wikimedia?.action !== 'function') {
-		throw new ConfigError('`wikimedia` is required: pass the client from `createWikimediaClient`.');
+		throw new ConfigError('`wikimedia` is required: pass the client from `createWikimediaClient`.', {
+			provider: 'wikidata',
+		});
 	}
-	const ttlMs = config.ttlMs ?? DEFAULT_TTL_MS;
+	const ttlMs = config.ttl?.readsMs ?? DEFAULT_READS_TTL_MS;
 	if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
-		throw new ConfigError(`\`ttlMs\` must be a positive number, got ${String(ttlMs)}.`);
+		throw new ConfigError(`\`ttl.readsMs\` must be a positive number, got ${String(ttlMs)}.`, {
+			provider: 'wikidata',
+		});
 	}
 	const context: WikidataContext = {
 		wikimedia,

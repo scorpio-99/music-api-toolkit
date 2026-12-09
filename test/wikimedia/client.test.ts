@@ -28,7 +28,7 @@ function clientWith(answer: Parameters<typeof recordingFetch>[0]) {
 	const client = createWikimediaClient({
 		userAgent: TEST_USER_AGENT,
 		fetch: recorded.fetch,
-		limits: { minIntervalMs: 0 },
+		limits: { minIntervalMs: 0, requestsPerSecond: 1_000 },
 	});
 	return { client, calls: recorded.calls };
 }
@@ -50,7 +50,8 @@ describe('statuses', () => {
 			expect(error).toBeInstanceOf(HttpError);
 			expect(error).toMatchObject({ status, provider: 'wikimedia' });
 			expect((error as HttpError).message).toContain('en.wikipedia.org');
-			expect(error instanceof RateLimitError).toBe(status === 429);
+			// 503 is a throttle answer like 429: it pauses the gate and carries the same class.
+			expect(error instanceof RateLimitError).toBe(status === 429 || status === 503);
 		},
 	);
 
@@ -201,10 +202,82 @@ describe('headers', () => {
 		expect(() => createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, timeoutMs: 0 })).toThrow(
 			ConfigError,
 		);
+		for (const requestsPerSecond of [0, 2.5, -1, Number.NaN]) {
+			expect(() =>
+				createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, limits: { requestsPerSecond } }),
+			).toThrow(ConfigError);
+		}
+		expect(() => createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, maxCooldownMs: -1 })).toThrow(
+			ConfigError,
+		);
+	});
+
+	it('names the module on a configuration error', () => {
+		const fetch = recordingFetch().fetch;
+		for (const config of [
+			{ limits: { actionConcurrency: 0 } },
+			{ limits: { requestsPerMinute: 0 } },
+			{ limits: { minIntervalMs: -1 } },
+			{ timeoutMs: 0 },
+			{ slowRequest: { pauseMs: -1 } },
+		]) {
+			let error: unknown;
+			try {
+				createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, ...config });
+			} catch (caught) {
+				error = caught;
+			}
+			expect(error).toBeInstanceOf(ConfigError);
+			expect(error).toMatchObject({ provider: 'wikimedia' });
+		}
+	});
+});
+
+describe('call arguments', () => {
+	it('rejects an unknown priority with TypeError and a bad per-request timeout with RangeError, without a request', async () => {
+		const { client, calls } = clientWith(() => ({ body: {} }));
+		expect(await rejectionOf(client.getJson(REST_URL, { priority: 'urgent' as never }))).toBeInstanceOf(
+			TypeError,
+		);
+		expect(await rejectionOf(client.getJson(REST_URL, { priority: 'toString' as never }))).toBeInstanceOf(
+			TypeError,
+		);
+		const badTimeout = await rejectionOf(client.action('www.wikidata.org', {}, { timeoutMs: 0 }));
+		expect(badTimeout).toBeInstanceOf(RangeError);
+		expect(badTimeout).not.toBeInstanceOf(ConfigError);
+		expect(calls).toHaveLength(0);
+	});
+
+	it('accepts the three priorities', async () => {
+		const { client, calls } = clientWith(() => ({ body: {} }));
+		for (const priority of ['high', 'normal', 'low'] as const)
+			await client.getJson(REST_URL, { priority });
+		expect(calls).toHaveLength(3);
 	});
 });
 
 describe('targets', () => {
+	it('reads an error body behind a path variant of the Action endpoint, one request at a time', async () => {
+		const held = heldFetch();
+		const client = createWikimediaClient({
+			userAgent: TEST_USER_AGENT,
+			fetch: held.fetch,
+			limits: { minIntervalMs: 0 },
+			slowRequest: false,
+		});
+		const variants = [
+			'https://www.wikidata.org/w/api.php/?action=query',
+			'https://www.wikidata.org//w/api.php?action=query',
+			'https://www.wikidata.org/w/api.php/x?action=query',
+		].map((url) => rejectionOf(client.getJson(url)));
+		for (let index = 0; index < variants.length; index++) {
+			await tick(0);
+			expect(held.calls).toHaveLength(index + 1);
+			held.calls[index]?.respond(fakeResponse({ body: { error: { code: 'badvalue' } } }));
+		}
+		for (const error of await Promise.all(variants)) expect(error).toBeInstanceOf(WikimediaApiError);
+	});
+
 	it.each([
 		'http://en.wikipedia.org/api/rest_v1/page/summary/Example',
 		'https://example.org/api',

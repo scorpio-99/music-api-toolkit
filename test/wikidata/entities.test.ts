@@ -241,7 +241,7 @@ describe('createWikidataClient', () => {
 		expect(() =>
 			createWikidataClient({
 				wikimedia: { action: async () => ({}) as never, getJson: async () => null },
-				ttlMs: 0,
+				ttl: { readsMs: 0 },
 			}),
 		).toThrow(ConfigError);
 	});

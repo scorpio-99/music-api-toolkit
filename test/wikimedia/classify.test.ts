@@ -52,6 +52,23 @@ describe('parseWikimediaUrl', () => {
 	});
 
 	it.each([
+		'https://www.wikidata.org//w/api.php?action=query',
+		'https://www.wikidata.org/w/api.php/?action=query',
+		'https://www.wikidata.org/w/api.php/x?action=query',
+		'https://www.wikidata.org///w/api.php',
+	])('puts the path variant %s on the Action lane', (url) => {
+		expect(parseWikimediaUrl(url)).toMatchObject({ host: 'www.wikidata.org', lane: 'action' });
+	});
+
+	it.each([
+		'https://www.wikidata.org/w/api.phpx',
+		'https://www.wikidata.org/x/w/api.php',
+		'https://www.wikidata.org/w/index.php',
+	])('leaves %s on the REST lane', (url) => {
+		expect(parseWikimediaUrl(url)).toMatchObject({ lane: 'rest' });
+	});
+
+	it.each([
 		'http://en.wikipedia.org/w/api.php',
 		'https://example.org/w/api.php',
 		'https://wikipedia.org.example.org/',

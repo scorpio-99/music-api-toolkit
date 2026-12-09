@@ -26,9 +26,12 @@ function resolveUserAgent(userAgent: string | UserAgentParts): string {
 	return assertUserAgent(userAgent);
 }
 
-function assertTimeout(name: string, value: number): void {
+const PRIORITIES: ReadonlySet<unknown> = new Set(['high', 'normal', 'low']);
+
+/** A per-request value: a call argument, so a wrong one is a `RangeError`. */
+function assertRequestTimeout(value: number): void {
 	if (!Number.isFinite(value) || value <= 0) {
-		throw new ConfigError(`\`${name}\` must be a positive number, got ${String(value)}.`);
+		throw new RangeError(`\`timeoutMs\` must be a positive number, got ${String(value)}.`);
 	}
 }
 
@@ -48,16 +51,24 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 	const fetch = resolveFetch(config.fetch);
 	const logger = config.logger ?? silentLogger;
 	const defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-	assertTimeout('timeoutMs', defaultTimeoutMs);
+	if (!Number.isFinite(defaultTimeoutMs) || defaultTimeoutMs <= 0) {
+		throw new ConfigError(`\`timeoutMs\` must be a positive number, got ${String(defaultTimeoutMs)}.`, {
+			provider: WIKIMEDIA_PROVIDER,
+		});
+	}
 
 	const slowThresholdMs =
 		config.slowRequest === false ? undefined : (config.slowRequest?.thresholdMs ?? 1_000);
 	const slowPauseMs = config.slowRequest === false ? 0 : (config.slowRequest?.pauseMs ?? 5_000);
 	if (slowThresholdMs !== undefined && (!Number.isFinite(slowThresholdMs) || slowThresholdMs < 0)) {
-		throw new ConfigError(`\`slowRequest.thresholdMs\` must be a non-negative number.`);
+		throw new ConfigError(`\`slowRequest.thresholdMs\` must be a non-negative number.`, {
+			provider: WIKIMEDIA_PROVIDER,
+		});
 	}
 	if (!Number.isFinite(slowPauseMs) || slowPauseMs < 0) {
-		throw new ConfigError(`\`slowRequest.pauseMs\` must be a non-negative number.`);
+		throw new ConfigError(`\`slowRequest.pauseMs\` must be a non-negative number.`, {
+			provider: WIKIMEDIA_PROVIDER,
+		});
 	}
 
 	const gate = createWikimediaGate({
@@ -65,10 +76,12 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		restConcurrency: config.limits?.restConcurrency ?? 3,
 		metricsConcurrency: config.limits?.metricsConcurrency ?? 1,
 		minIntervalMs: config.limits?.minIntervalMs ?? 250,
+		requestsPerSecond: config.limits?.requestsPerSecond ?? 4,
 		requestsPerMinute: config.limits?.requestsPerMinute ?? 180,
 		backoffBaseMs: config.backoff?.baseMs ?? 5_000,
 		backoffMaxMs: config.backoff?.maxMs ?? 60_000,
 		maxCooldownWaitMs: config.maxCooldownWaitMs ?? 10_000,
+		maxCooldownMs: config.maxCooldownMs ?? 300_000,
 	});
 
 	// Both names carry it: a browser drops `User-Agent` from a request without a word, and
@@ -83,9 +96,8 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 
 	async function send(target: WikimediaTarget, timeoutMs: number): Promise<JsonResponse> {
 		const startedAt = Date.now();
-		let response: JsonResponse;
 		try {
-			response = await requestJson(fetch, {
+			return await requestJson(fetch, {
 				provider: WIKIMEDIA_PROVIDER,
 				url: target.url,
 				headers,
@@ -101,19 +113,25 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 				);
 			}
 			throw error;
-		}
-		if (target.lane === 'action' && slowThresholdMs !== undefined && slowPauseMs > 0) {
-			const tookMs = Date.now() - startedAt;
-			if (tookMs > slowThresholdMs) {
-				gate.pauseLane('action', slowPauseMs);
-				logger.debug(`${WIKIMEDIA_PROVIDER}: slow answer from ${target.host}, Action lane paused`, {
-					host: target.host,
-					tookMs,
-					pauseMs: slowPauseMs,
-				});
+		} finally {
+			// Measured however the request ended: one that timed out or lost its connection
+			// after the threshold is the slowest kind, and the rule is about what the request
+			// cost the server, not about whether an answer arrived.
+			if (target.lane === 'action' && slowThresholdMs !== undefined && slowPauseMs > 0) {
+				const tookMs = Date.now() - startedAt;
+				if (tookMs > slowThresholdMs) {
+					gate.pauseLane('action', slowPauseMs);
+					logger.debug(
+						`${WIKIMEDIA_PROVIDER}: slow request to ${target.host}, Action lane paused`,
+						{
+							host: target.host,
+							tookMs,
+							pauseMs: slowPauseMs,
+						},
+					);
+				}
 			}
 		}
-		return response;
 	}
 
 	/** One attempt. Resolves `null` for a 404 unless `missingIsError`. */
@@ -123,7 +141,11 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		missingIsError: boolean,
 	): Promise<unknown> {
 		const timeoutMs = options?.timeoutMs ?? defaultTimeoutMs;
-		assertTimeout('timeoutMs', timeoutMs);
+		assertRequestTimeout(timeoutMs);
+		const priority = options?.priority ?? 'normal';
+		if (!PRIORITIES.has(priority)) {
+			throw new TypeError('`priority` must be "high", "normal" or "low".');
+		}
 
 		function refuse(remainingMs: number): Error {
 			return new RateLimitError(
@@ -142,7 +164,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		// its deadline): a response whose body is still arriving is still a connection.
 		return gate.run(
 			target.lane,
-			options?.priority ?? 'normal',
+			priority,
 			async () => {
 				const response = await send(target, timeoutMs);
 				const verdict = classifyWikimediaResponse(target, response);

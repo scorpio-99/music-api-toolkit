@@ -177,7 +177,7 @@ describe('findEntityByExternalId', () => {
 
 	it('asks again after the lifetime of the entry', async () => {
 		vi.useFakeTimers();
-		const harness = createHarness(() => searchNone(), { ttlMs: 1_000 });
+		const harness = createHarness(() => searchNone(), { ttl: { readsMs: 1_000 } });
 		await harness.wikidata.findEntityByExternalId('P2850', APPLE_ID);
 		await vi.advanceTimersByTimeAsync(1_001);
 		await harness.wikidata.findEntityByExternalId('P2850', APPLE_ID);

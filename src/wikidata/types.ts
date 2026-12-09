@@ -10,12 +10,30 @@ export interface WikidataClientConfig {
 	cache?: Cache | false;
 	/** Default: silent. */
 	logger?: Logger;
-	/** Lifetime of every cached read here, hits and definitive misses alike. Default 7 days. */
-	ttlMs?: number;
+	/** Lifetimes of the cached reads; every field is optional. */
+	ttl?: Partial<WikidataTtlConfig>;
 }
 
+export interface WikidataTtlConfig {
+	/** Lifetime of every cached read (external-id search, sitelinks, labels, claims, genres),
+	 *  hits and definitive misses alike. Default 7 days. A miss lives as long as a hit: an item
+	 *  that gains a statement is seen once the entry has expired, or at once with `refresh`. */
+	readsMs: number;
+}
+
+/**
+ * The failure rule of every cached read of this module: a read that reaches the network and
+ * fails REJECTS. It is never answered from a stored copy, whatever the copy's age — an empty
+ * claims list or a remembered miss is no evidence once the source cannot be asked, and a caller
+ * that builds on these reads (a guard, an assembled result) must see the failure to decide for
+ * itself. Within its lifetime a stored answer is returned without a request.
+ */
 export interface WikidataReadOptions {
+	/** Default `normal`. */
 	priority?: WikimediaRequestPriority;
+	/** `true`: skip the stored answer and ask the network; the answer replaces the stored one.
+	 *  A failure rejects, as on every read. No effect on `searchEntities`, which is not cached. */
+	refresh?: boolean;
 }
 
 /** An item that carries an external-id statement, and its TOTAL sitelink count: every

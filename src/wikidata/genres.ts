@@ -1,4 +1,4 @@
-import type { WikidataContext } from './context';
+import { wrapOptions, type WikidataContext } from './context';
 import { getClaims, itemIdOf } from './claims';
 import { getLabels } from './entities';
 import { assertLanguage, assertQid } from './ids';
@@ -21,23 +21,30 @@ export async function getGenres(
 	const languages = options.languages as readonly string[];
 	const limit = options.limit ?? DEFAULT_GENRE_LIMIT;
 	if (!Number.isInteger(limit) || limit < 1) throw new RangeError('`limit` must be a positive integer.');
-	const { priority } = options;
+	// A refresh reaches the claims: the assembled list is only as new as what it is built from.
+	// The labels of the genre items stay cached reads; a label is not what a refresh is after.
+	const { priority, refresh } = options;
 
-	return context.cache.wrap(genresKey(languages, limit, qid), context.ttlMs, async () => {
-		const claims = await getClaims(context, qid, GENRE_PROPERTY, { priority });
-		const genreIds: string[] = [];
-		for (const claim of claims) {
-			const id = itemIdOf(claim.value);
-			if (id !== null && !genreIds.includes(id)) genreIds.push(id);
-		}
-		const kept = genreIds.slice(0, limit);
-		if (kept.length === 0) return [];
-		const labels = await getLabels(context, kept, { languages, priority });
-		const genres: WikidataEntityLabel[] = [];
-		for (const id of kept) {
-			const label = labels[id];
-			if (typeof label === 'string') genres.push({ qid: id, label });
-		}
-		return genres;
-	});
+	return context.cache.wrap(
+		genresKey(languages, limit, qid),
+		context.ttlMs,
+		async () => {
+			const claims = await getClaims(context, qid, GENRE_PROPERTY, { priority, refresh });
+			const genreIds: string[] = [];
+			for (const claim of claims) {
+				const id = itemIdOf(claim.value);
+				if (id !== null && !genreIds.includes(id)) genreIds.push(id);
+			}
+			const kept = genreIds.slice(0, limit);
+			if (kept.length === 0) return [];
+			const labels = await getLabels(context, kept, { languages, priority });
+			const genres: WikidataEntityLabel[] = [];
+			for (const id of kept) {
+				const label = labels[id];
+				if (typeof label === 'string') genres.push({ qid: id, label });
+			}
+			return genres;
+		},
+		wrapOptions(options),
+	);
 }
