@@ -51,7 +51,7 @@ export function createPreviewMethods(transport: Transport): PreviewMethods {
 		const song = await fetchById<AppleMusicSongResource>(transport, id, {
 			resource: 'songs',
 			options,
-			ttlMs: transport.ttl.song,
+			ttlMs: transport.ttl.songMs,
 		});
 		return toPreview(song);
 	}
@@ -63,7 +63,7 @@ export function createPreviewMethods(transport: Transport): PreviewMethods {
 		const video = await fetchById<AppleMusicMusicVideoResource>(transport, id, {
 			resource: 'music-videos',
 			options,
-			ttlMs: transport.ttl.musicVideo,
+			ttlMs: transport.ttl.musicVideoMs,
 		});
 		return toPreview(video);
 	}

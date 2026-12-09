@@ -1,9 +1,11 @@
 import {
 	backoffDelay,
+	neverStale,
 	parseRetryAfter,
 	RateLimitError,
 	redactUrl,
 	requestJson,
+	retryAfterExceeds,
 	sleep,
 	type Cache,
 	type FetchLike,
@@ -27,7 +29,11 @@ import type { TokenState } from './token-state';
 /** Bumped only when the library changes WHAT it stores under a key. */
 const KEY_PREFIX = 'apple-music:v1';
 
-const PRIORITY_RANK: Readonly<Record<AppleMusicPriority, number>> = { high: 0, normal: 1, low: 2 };
+const PRIORITY_RANK: ReadonlyMap<unknown, number> = new Map<AppleMusicPriority, number>([
+	['high', 0],
+	['normal', 1],
+	['low', 2],
+]);
 
 const STOREFRONT_PATTERN = /^[a-z]{2}$/;
 const LANGUAGE_PATTERN = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
@@ -46,8 +52,13 @@ export interface TransportRequest {
 	/** `null`: not cached unless the call passes `cache: { ttlMs }`. */
 	ttlMs: number | null;
 	/** Which 404 is an answer rather than a failure. `resource`: any 404 is `null`.
-	 *  `relationship`: 404 with code 40403 is an empty page. Default: every 404 throws. */
+	 *  `relationship`: 404 with code 40403 is the envelope `{ data: [] }`, any other 404 is
+	 *  `null`. A `null` is remembered for `ttl.notFoundMs` only. Default: every 404 throws. */
 	miss?: 'resource' | 'relationship';
+	/** `true` for the escape hatch: the answer is filed under a key of its own, so a caller who
+	 *  asked for Apple's document never reads what a typed method stored in its place (a
+	 *  remembered miss, a synthetic empty page). */
+	raw?: boolean;
 	/** `false` for an ok answer that cannot be true (an empty chart): returned, not stored. */
 	shouldStore?: (envelope: unknown) => boolean;
 	/** `false` keeps a high-cardinality key (a typed search term) out of durable storage. */
@@ -59,7 +70,7 @@ export interface Transport {
 	readonly ttl: Readonly<AppleMusicTtlConfig>;
 	/** The storefront a call with these options goes to. Validates. */
 	storefrontOf(options?: AppleMusicRequestOptions): string;
-	/** The parsed envelope as Apple sent it, or `null` for a `resource` miss. Callers treat it
+	/** The parsed envelope as Apple sent it, or what `miss` names for a 404. Callers treat it
 	 *  as read-only: the cache may hand every caller the same object. */
 	get(request: TransportRequest): Promise<unknown>;
 }
@@ -143,10 +154,6 @@ class Unstored extends Error {
 	}
 }
 
-function neverStale(): boolean {
-	return false;
-}
-
 interface Target {
 	url: string;
 	/** What follows the storefront, query included: for errors and logs. */
@@ -192,21 +199,23 @@ export function createTransport(config: TransportConfig): Transport {
 		const keyed = canonicalQuery(query);
 		const sent = canonicalQuery(language === undefined ? query : { ...query, l: language });
 		const path = sent === '' ? request.path : `${request.path}?${sent}`;
+		const scope = `${request.raw === true ? 'raw:' : ''}${catalog ? storefront : '-'}`;
 		return {
 			url: `${config.baseUrl}/v1${catalog ? `/catalog/${storefront}` : ''}${path}`,
 			path,
 			storefront,
 			// Storefront and language are segments of their own: an answer for one country or
 			// one language must never serve a request for another.
-			key: `${KEY_PREFIX}:${catalog ? storefront : '-'}:${language ?? '-'}:${request.path}?${keyed}`,
+			key: `${KEY_PREFIX}:${scope}:${language ?? '-'}:${request.path}?${keyed}`,
 		};
 	}
 
 	function failure(target: Target, status: number, body: unknown, retryAfterMs: number | undefined): Error {
 		const { code, title, detail } = parseAppleMusicErrorBody(body);
 		const label = `apple-music: HTTP ${status}${code === undefined ? '' : ` (${code})`}`;
-		// Built from the path only: neither the token nor a header ever reaches a message.
-		const message = `${label}${title === undefined ? '' : ` ${title}`} on ${target.path}`;
+		// Built from the path without its query: neither the token nor a header ever reaches a
+		// message, and neither does what a user typed into a search.
+		const message = `${label}${title === undefined ? '' : ` ${title}`} on ${redactUrl(target.path)}`;
 		if (status === 429) {
 			return new RateLimitError(message, {
 				provider: APPLE_MUSIC_PROVIDER,
@@ -240,14 +249,22 @@ export function createTransport(config: TransportConfig): Transport {
 		let attempt = 0;
 
 		for (;;) {
-			let sentToken = '';
+			// Asked for BEFORE the slot: a supplier that is slow to answer, or never does, holds
+			// up its own callers and not the queue behind them.
+			const token = nextToken ?? (await tokens.current());
+			nextToken = undefined;
+			let sentToken = token;
 			// One slot per ATTEMPT: it is given back before a back-off or a renewal starts,
 			// and the repeat queues again at the caller's priority. A sleeping request must
 			// not hold up the others.
-			const response = await semaphore.run(async () => {
+			const response = await semaphore.run(() => {
+				// The wait for the slot may have outlasted the token: the one held by then wins.
+				const latest = tokens.latest(token);
+				// Being renewed right now: the slot goes back at once, and the wait for the new
+				// token happens outside it.
+				if (latest === undefined) return Promise.resolve(null);
 				onStart?.();
-				sentToken = nextToken ?? (await tokens.current());
-				nextToken = undefined;
+				sentToken = latest;
 				return requestJson(fetch, {
 					provider: APPLE_MUSIC_PROVIDER,
 					url: target.url,
@@ -255,6 +272,7 @@ export function createTransport(config: TransportConfig): Transport {
 					timeoutMs: config.timeoutMs,
 				});
 			}, rank);
+			if (response === null) continue;
 			if (response.ok) return response.data;
 
 			const { status } = response;
@@ -268,14 +286,27 @@ export function createTransport(config: TransportConfig): Transport {
 					nextToken = fresh;
 					continue;
 				}
-			} else if (status !== 401 && retryStatuses.has(status) && attempt + 1 < retry.maxAttempts) {
+			} else if (
+				status !== 401 &&
+				retryStatuses.has(status) &&
+				attempt + 1 < retry.maxAttempts &&
+				// Told to stay away for longer than this client is willing to wait: a repeat after
+				// the capped delay is one more request the server has said it will refuse. The
+				// failure surfaces with its `retryAfterMs` instead.
+				!retryAfterExceeds(retryAfterMs, retry.maxDelayMs)
+			) {
 				const delay = backoffDelay(attempt, {
 					baseMs: retry.baseDelayMs,
 					maxMs: retry.maxDelayMs,
 					jitterMs: retry.jitterMs,
 					retryAfterMs,
 				});
-				logger.debug('apple-music: retrying', { status, path: target.path, attempt, delayMs: delay });
+				logger.debug('apple-music: retrying', {
+					status,
+					path: redactUrl(target.path),
+					attempt,
+					delayMs: delay,
+				});
 				attempt++;
 				await sleep(delay);
 				continue;
@@ -284,8 +315,13 @@ export function createTransport(config: TransportConfig): Transport {
 			const { code } = parseAppleMusicErrorBody(response.data);
 			if (status === 404 && miss === 'resource') return null;
 			if (miss === 'relationship' && isEmptyRelationshipAnswer(status, code)) return { data: [] };
+			// Any other 404 of a relationship route (an artist id this storefront does not carry)
+			// is "none" as well. Thrown, it would never be remembered and a sweep over many
+			// artists would ask again for each of them every time.
+			if (status === 404 && miss === 'relationship') return null;
 
-			const context = { status, code, path: target.path };
+			// Without the query: a search term is not for a log line.
+			const context = { status, code, path: redactUrl(target.path) };
 			// 404 + 40403 is an expected answer wherever it appears, not a fault worth a warning.
 			if (isEmptyRelationshipAnswer(status, code))
 				logger.debug('apple-music: empty relationship', context);
@@ -297,7 +333,7 @@ export function createTransport(config: TransportConfig): Transport {
 	async function get(request: TransportRequest): Promise<unknown> {
 		const target = resolve(request);
 		const options = request.options;
-		const rank = PRIORITY_RANK[options?.priority ?? 'normal'];
+		const rank = PRIORITY_RANK.get(options?.priority ?? 'normal');
 		if (rank === undefined) {
 			throw new TypeError(`apple-music: unknown priority ${JSON.stringify(options?.priority)}.`);
 		}
@@ -305,11 +341,20 @@ export function createTransport(config: TransportConfig): Transport {
 		const ttlMs = perCall === undefined || perCall === false ? request.ttlMs : perCall.ttlMs;
 		if (perCall === false || ttlMs === null) return execute(target, rank, request.miss);
 
+		const missTtlMs = perCall === undefined ? Math.min(ttl.notFoundMs, ttlMs) : ttlMs;
 		const owner = flights.get(target.key);
 		// Joining would hand this caller the owner's place in the queue. The semaphore cannot
 		// promote a waiter, so a caller that outranks an owner still waiting for its slot
 		// sends its own request instead. The owner stores the answer; this one does not.
 		if (owner !== undefined && owner.state === 'queued' && rank < owner.rank) {
+			// The queued owner may be a `refresh` of an entry that is still fresh. That entry
+			// answers a reader; only a reader that asked for the network itself goes there.
+			if (options?.refresh !== true) {
+				const stored = await cache.peek<unknown>(target.key).catch(() => null);
+				if (stored !== null && stored.ageMs < (stored.value === null ? missTtlMs : ttlMs)) {
+					return stored.value;
+				}
+			}
 			return execute(target, rank, request.miss);
 		}
 		let flight: Flight | undefined;
@@ -318,7 +363,6 @@ export function createTransport(config: TransportConfig): Transport {
 			flights.set(target.key, flight);
 		}
 
-		const missTtlMs = perCall === undefined ? Math.min(ttl.notFound, ttlMs) : ttlMs;
 		try {
 			return await cache.wrap<unknown>(
 				target.key,

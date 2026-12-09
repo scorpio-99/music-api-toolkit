@@ -6,6 +6,10 @@ export interface AppleMusicArtworkSize {
 	height?: number;
 	/** Fills `{f}` where a template has it. Default `'jpg'`. */
 	format?: 'jpg' | 'png' | 'webp';
+	/** Fills `{c}`, the crop code, where a template has it: letters and digits. Default
+	 *  `'bb'`, the code Apple's own templates carry in that place (the image fitted into the
+	 *  box, uncropped). Other codes are not documented by Apple. */
+	crop?: string;
 }
 
 function pixels(name: string, value: number): string {
@@ -18,8 +22,8 @@ function pixels(name: string, value: number): string {
 }
 
 /**
- * Fills an Apple artwork template (`…/{w}x{h}bb.jpg`, some `…/{w}x{h}bb.{f}`). A number is a
- * square. Returns `undefined` for a missing template, so
+ * Fills an Apple artwork template (`…/{w}x{h}bb.jpg`, some `…/{w}x{h}{c}.{f}`): the
+ * placeholders `{w}`, `{h}`, `{c}` and `{f}`. A number is a square. Returns `undefined` for a missing template, so
  * `artworkUrl(resource.attributes.artwork, 300)` chains without a guard.
  *
  * Ask for the size of the slot in device pixels. Nothing is clamped to the artwork's native
@@ -36,6 +40,16 @@ export function artworkUrl(
 	const width = pixels('width', options?.width);
 	const height = pixels('height', options.height ?? options.width);
 	const format = options.format ?? 'jpg';
+	const crop = options.crop ?? 'bb';
+	if (typeof crop !== 'string' || !/^[A-Za-z0-9]+$/.test(crop)) {
+		throw new TypeError(
+			`apple-music: artwork crop must be letters and digits, got ${JSON.stringify(crop)}.`,
+		);
+	}
 	// Every occurrence: a template may name a placeholder more than once.
-	return template.replace(/\{w\}/g, width).replace(/\{h\}/g, height).replace(/\{f\}/g, format);
+	return template
+		.replace(/\{w\}/g, width)
+		.replace(/\{h\}/g, height)
+		.replace(/\{c\}/g, crop)
+		.replace(/\{f\}/g, format);
 }

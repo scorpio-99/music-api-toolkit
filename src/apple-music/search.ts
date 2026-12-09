@@ -80,7 +80,7 @@ export function createSearchMethods(transport: Transport): SearchMethods {
 				offset: options?.offset,
 			},
 			options,
-			ttlMs: transport.ttl.search,
+			ttlMs: transport.ttl.searchMs,
 			persist: false,
 		});
 		const results = (envelope as { results?: Record<string, unknown> } | null)?.results;
@@ -116,7 +116,7 @@ export function createSearchMethods(transport: Transport): SearchMethods {
 				limit,
 			},
 			options,
-			ttlMs: transport.ttl.search,
+			ttlMs: transport.ttl.searchMs,
 			persist: false,
 		});
 		const entries = (envelope as { results?: { suggestions?: unknown } } | null)?.results?.suggestions;

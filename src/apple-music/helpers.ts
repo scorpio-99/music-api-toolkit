@@ -1,7 +1,7 @@
 import { decodeHtmlEntities } from '../core/index';
 import type {
 	AppleMusicArtwork,
-	AppleMusicMusicVideoResource,
+	AppleMusicNested,
 	AppleMusicPreviewAsset,
 	AppleMusicSongResource,
 	AppleMusicTrackResource,
@@ -31,9 +31,10 @@ export interface AppleMusicSongSummary {
 }
 
 /** The first usable preview of a song or a music video; `undefined` when the storefront has
- *  none (also the case before release). On a music video it is a VIDEO file. */
+ *  none (also the case before release). On a music video it is a VIDEO file. Takes a nested
+ *  entry as well. */
 export function previewOf(
-	resource: AppleMusicSongResource | AppleMusicMusicVideoResource | null | undefined,
+	resource: AppleMusicTrackResource | AppleMusicNested<AppleMusicTrackResource> | null | undefined,
 ): AppleMusicPreviewAsset | undefined {
 	return resource?.attributes?.previews?.find(
 		(preview) => typeof preview?.url === 'string' && preview.url !== '',
@@ -41,8 +42,10 @@ export function previewOf(
 }
 
 /** Whether an entry of a mixed `tracks` array is a music video. Its preview is a video file:
- *  it must not reach an audio player. */
-export function isMusicVideoTrack(track: AppleMusicTrackResource): track is AppleMusicMusicVideoResource {
+ *  it must not reach an audio player. Takes a nested entry as well. */
+export function isMusicVideoTrack<T extends { type?: string }>(
+	track: T,
+): track is Extract<T, { type?: 'music-videos' }> {
 	return track?.type === 'music-videos';
 }
 

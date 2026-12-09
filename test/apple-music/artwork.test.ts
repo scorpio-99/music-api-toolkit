@@ -25,6 +25,19 @@ describe('artworkUrl', () => {
 		);
 	});
 
+	it('fills {c} with bb by default and with the crop asked for, every occurrence', () => {
+		const template = 'https://img.example.test/a/{w}x{h}{c}.{f}';
+		expect(artworkUrl(template, 300)).toBe('https://img.example.test/a/300x300bb.jpg');
+		expect(artworkUrl(template, { width: 300, height: 150, crop: 'sr', format: 'png' })).toBe(
+			'https://img.example.test/a/300x150sr.png',
+		);
+		expect(artworkUrl('https://img.example.test/{c}/{w}x{h}{c}.jpg', 10)).toBe(
+			'https://img.example.test/bb/10x10bb.jpg',
+		);
+		expect(() => artworkUrl(template, { width: 300, crop: '../x' })).toThrow(TypeError);
+		expect(() => artworkUrl(template, { width: 300, crop: '' })).toThrow(TypeError);
+	});
+
 	it('accepts an artwork object or a template string, and chains over a missing one', () => {
 		expect(artworkUrl(ARTWORK.url, 10)).toBe(artworkUrl(ARTWORK, 10));
 		expect(artworkUrl(undefined, 300)).toBeUndefined();

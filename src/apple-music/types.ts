@@ -2,12 +2,17 @@
 // optional because the catalog really omits it (a pre-release track has no duration, a
 // storefront may have no preview). Ids are strings everywhere: song, album and artist ids are
 // numeric strings today, playlist ids are `pl.…`, and nothing guarantees the rest.
+//
+// Two levels of promise. An entry a client method returns at the TOP level of its result is
+// checked: it has `attributes.name`, and `type` is set. An entry NESTED inside such a resource
+// (a view bucket, a `tracks` relationship) is passed through as Apple sent it and is typed
+// `AppleMusicNested`: nothing about it is promised beyond its `id`.
 
 /** An id as a caller may pass it. Results always carry strings. */
 export type AppleMusicId = string | number;
 
 export interface AppleMusicArtwork {
-	/** A template with `{w}` and `{h}` (some carry `{f}`): fill it with `artworkUrl`. */
+	/** A template with `{w}` and `{h}` (some carry `{c}` and `{f}`): fill it with `artworkUrl`. */
 	url: string;
 	width?: number;
 	height?: number;
@@ -52,6 +57,18 @@ export type AppleMusicRelated<R extends { id: string; attributes: unknown }> = {
 	type?: string;
 	href?: string;
 } & Partial<Pick<R, 'attributes'>>;
+
+/**
+ * A resource as it arrives NESTED inside another one: an entry of a view bucket of
+ * `getArtist(id, { views })` or of a `tracks` relationship. The client does not check these
+ * entries. The wire leaves `type` out inside views, and a record without `attributes`, or
+ * with attributes but no `name`, does occur in the catalog. Read them defensively, or use the
+ * route that returns the same entries checked: `getArtistView`, `getAlbumTracks`,
+ * `getPlaylistTracks`.
+ */
+export type AppleMusicNested<R extends { type: string; attributes: object }> = R extends unknown
+	? Omit<R, 'type' | 'attributes'> & { type?: R['type']; attributes?: Partial<R['attributes']> }
+	: never;
 
 export interface AppleMusicRelationship<T> {
 	data: T[];
@@ -120,32 +137,40 @@ export interface AppleMusicArtistAttributes {
 	url?: string;
 }
 
-/** `full-albums` and `singles` are editorial: one representative edition per era, not the
- *  discography. `top-music-videos` is ordered by popularity and buries fresh releases. */
-export interface AppleMusicArtistViews {
-	'top-songs'?: AppleMusicPage<AppleMusicSongResource>;
-	'similar-artists'?: AppleMusicPage<AppleMusicArtistResource>;
-	'full-albums'?: AppleMusicPage<AppleMusicAlbumResource>;
-	singles?: AppleMusicPage<AppleMusicAlbumResource>;
-	'latest-release'?: AppleMusicPage<AppleMusicAlbumResource>;
-	'featured-playlists'?: AppleMusicPage<AppleMusicPlaylistResource>;
-	'top-music-videos'?: AppleMusicPage<AppleMusicMusicVideoResource>;
+/** The resource each artist view lists. `full-albums` and `singles` are editorial: one
+ *  representative edition per era, not the discography. `top-music-videos` is ordered by
+ *  popularity and buries fresh releases. */
+export interface AppleMusicArtistViewResources {
+	'top-songs': AppleMusicSongResource;
+	'similar-artists': AppleMusicArtistResource;
+	'full-albums': AppleMusicAlbumResource;
+	singles: AppleMusicAlbumResource;
+	'latest-release': AppleMusicAlbumResource;
+	'featured-playlists': AppleMusicPlaylistResource;
+	'top-music-videos': AppleMusicMusicVideoResource;
 	/** Per Apple documentation. */
-	'appears-on-albums'?: AppleMusicPage<AppleMusicAlbumResource>;
+	'appears-on-albums': AppleMusicAlbumResource;
 	/** Per Apple documentation. */
-	'compilation-albums'?: AppleMusicPage<AppleMusicAlbumResource>;
+	'compilation-albums': AppleMusicAlbumResource;
 	/** Per Apple documentation. */
-	'live-albums'?: AppleMusicPage<AppleMusicAlbumResource>;
+	'live-albums': AppleMusicAlbumResource;
 	/** Per Apple documentation. */
-	'featured-albums'?: AppleMusicPage<AppleMusicAlbumResource>;
+	'featured-albums': AppleMusicAlbumResource;
 }
 
-/** The last four names are per Apple documentation. */
-export type AppleMusicArtistViewName = keyof AppleMusicArtistViews;
+/** The `views` bucket of a single-artist fetch. Its entries are nested, hence unchecked (see
+ *  `AppleMusicNested`); `getArtistView` returns one view with checked entries. */
+export type AppleMusicArtistViews = {
+	[V in keyof AppleMusicArtistViewResources]?: AppleMusicPage<
+		AppleMusicNested<AppleMusicArtistViewResources[V]>
+	>;
+};
 
-/** The resource a view lists, from the view's name. */
-export type AppleMusicArtistViewItem<V extends AppleMusicArtistViewName> =
-	NonNullable<AppleMusicArtistViews[V]> extends AppleMusicPage<infer T> ? T : never;
+/** The last four names are per Apple documentation. */
+export type AppleMusicArtistViewName = keyof AppleMusicArtistViewResources;
+
+/** The resource a view lists, from the view's name: what `getArtistView` returns. */
+export type AppleMusicArtistViewItem<V extends AppleMusicArtistViewName> = AppleMusicArtistViewResources[V];
 
 export interface AppleMusicArtistResource {
 	id: string;
@@ -196,7 +221,8 @@ export interface AppleMusicAlbumResource {
 	href?: string;
 	attributes: AppleMusicAlbumAttributes;
 	relationships?: {
-		tracks?: AppleMusicRelationship<AppleMusicTrackResource>;
+		/** Unchecked entries; `getAlbumTracks` returns them checked. */
+		tracks?: AppleMusicRelationship<AppleMusicNested<AppleMusicTrackResource>>;
 		artists?: AppleMusicRelationship<AppleMusicRelated<AppleMusicArtistResource>>;
 		/** Per Apple documentation. */
 		genres?: AppleMusicRelationship<AppleMusicRelated<AppleMusicGenreResource>>;
@@ -228,7 +254,8 @@ export interface AppleMusicPlaylistResource {
 	href?: string;
 	attributes: AppleMusicPlaylistAttributes;
 	relationships?: {
-		tracks?: AppleMusicRelationship<AppleMusicTrackResource>;
+		/** Unchecked entries; `getPlaylistTracks` returns them checked. */
+		tracks?: AppleMusicRelationship<AppleMusicNested<AppleMusicTrackResource>>;
 		/** Per Apple documentation. */
 		curator?: AppleMusicRelationship<{ id: string; type?: string; href?: string }>;
 	};

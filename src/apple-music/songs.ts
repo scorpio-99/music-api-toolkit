@@ -28,7 +28,7 @@ export function createSongMethods(transport: Transport): SongMethods {
 			resource: 'songs',
 			query: { include: options?.include, extend: options?.extend },
 			options,
-			ttlMs: transport.ttl.song,
+			ttlMs: transport.ttl.songMs,
 		});
 	}
 
@@ -40,7 +40,7 @@ export function createSongMethods(transport: Transport): SongMethods {
 			resource: 'songs',
 			query: { include: options?.include, extend: options?.extend },
 			options,
-			ttlMs: transport.ttl.song,
+			ttlMs: transport.ttl.songMs,
 			chunkSize: options?.chunkSize,
 		});
 	}

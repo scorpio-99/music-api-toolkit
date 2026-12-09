@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { AppleMusicError, isEmptyRelationship } from '../../src/apple-music/index';
 import type {
 	AppleMusicAlbumResource,
@@ -7,6 +7,7 @@ import type {
 	AppleMusicArtistResource,
 	AppleMusicClient,
 	AppleMusicMusicVideoResource,
+	AppleMusicNested,
 	AppleMusicPage,
 	AppleMusicPlaylistResource,
 	AppleMusicSongResource,
@@ -23,6 +24,10 @@ import {
 	testClient,
 	withoutType,
 } from './fixtures';
+
+afterEach(() => {
+	vi.useRealTimers();
+});
 
 describe('apple-music artists', () => {
 	it('sends views, include and extend on the single route', async () => {
@@ -43,6 +48,28 @@ describe('apple-music artists', () => {
 		expect(result?.type).toBe('artists');
 		expect(result?.views?.['top-songs']?.data).toEqual([song()]);
 		expect(result?.views?.['full-albums']?.next).toContain('offset=1');
+	});
+
+	it('types the entries inside views as unchecked and getArtistView entries as checked', async () => {
+		const views = { 'full-albums': page([{ id: '5', attributes: {} }, { id: '6' }]) };
+		const fake = fakeFetch([
+			{ match: '/view/', body: page([withoutType(album()), { id: '6' }]) },
+			{ body: page([{ ...artist(), views }]) },
+		]);
+		const client = testClient(fake.fetch);
+		const result = await client.getArtist('9001', { views: ['full-albums'] });
+		const nested = result?.views?.['full-albums']?.data ?? [];
+		expectTypeOf(nested).toEqualTypeOf<AppleMusicNested<AppleMusicAlbumResource>[]>();
+		expectTypeOf<(typeof nested)[number]['attributes']>().toEqualTypeOf<
+			Partial<AppleMusicAlbumResource['attributes']> | undefined
+		>();
+		expectTypeOf<(typeof nested)[number]['type']>().toEqualTypeOf<'albums' | undefined>();
+		// Passed through as sent: the type says no more than that.
+		expect(nested).toEqual([{ id: '5', attributes: {} }, { id: '6' }]);
+
+		const checked = await client.getArtistView('9001', 'full-albums');
+		expectTypeOf(checked.data).toEqualTypeOf<AppleMusicAlbumResource[]>();
+		expect(checked.data).toEqual([album()]);
 	});
 
 	it('has no views option on the multi-id route', async () => {
@@ -122,17 +149,39 @@ describe('apple-music artists', () => {
 		expect(fake.calls).toHaveLength(2);
 	});
 
-	it('throws for a 404 with any other code on a relationship route', async () => {
+	it('reads a 404 with any other code on a relationship route as an empty page, remembered for ttl.notFoundMs', async () => {
+		vi.useFakeTimers();
+		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const fake = fakeFetch([
+			{ status: 404, body: errorBody('40400', 'Resource Not Found') },
+			{ status: 404, text: 'Not Found' },
+			{ body: page([album()]) },
+		]);
+		const client = testClient(fake.fetch, { logger });
+		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [] });
+		// Remembered: a sweep over many artists must not ask again for each unknown id.
+		vi.setSystemTime(Date.now() + 10 * 60_000 - 1);
+		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [] });
+		expect(fake.calls).toHaveLength(1);
+		expect(logger.warn).not.toHaveBeenCalled();
+		// For the miss lifetime only, not for the three hours of a real page.
+		vi.setSystemTime(Date.now() + 1);
+		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [] });
+		expect(fake.calls).toHaveLength(2);
+		vi.setSystemTime(Date.now() + 10 * 60_000);
+		await expect(client.getArtistAlbums('1')).resolves.toEqual({ data: [album()] });
+	});
+
+	it('still throws for a relationship 404 through request(), whatever the code', async () => {
 		const fake = fakeFetch([
 			{ status: 404, body: errorBody('40400', 'Resource Not Found'), repeat: true },
 		]);
-		const client = testClient(fake.fetch);
-		const failure = await client.getArtistAlbums('1').catch((error: unknown) => error);
+		const failure = await testClient(fake.fetch)
+			.request('/artists/1/albums')
+			.catch((error: unknown) => error);
 		expect(failure).toBeInstanceOf(AppleMusicError);
 		expect(failure).toMatchObject({ status: 404, code: '40400' });
 		expect(isEmptyRelationship(failure)).toBe(false);
-		await expect(client.getArtistAlbums('1')).rejects.toBeInstanceOf(AppleMusicError);
-		expect(fake.calls).toHaveLength(2);
 	});
 
 	it('lets request() callers recognise an empty relationship', async () => {

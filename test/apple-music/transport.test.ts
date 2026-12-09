@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppleMusicError, createAppleMusicClient } from '../../src/apple-music/index';
-import { NetworkError, TimeoutError } from '../../src/core/index';
+import { ConfigError, NetworkError, RateLimitError, TimeoutError } from '../../src/core/index';
 import { fakeResponse, flush, heldFetch } from '../core/helpers';
 import { BASE, album, errorBody, fakeFetch, page, testClient } from './fixtures';
 
@@ -63,17 +63,51 @@ describe('apple-music transport: input hygiene', () => {
 		expect(fake.calls).toHaveLength(0);
 	});
 
-	it('refuses an invalid configuration synchronously', () => {
+	it('refuses an invalid configuration synchronously with ConfigError', () => {
 		const fetch = fakeFetch([]).fetch;
-		expect(() => createAppleMusicClient({ fetch })).toThrow(TypeError);
-		expect(() => createAppleMusicClient({ fetch, token: 'a', getToken: () => 'b' })).toThrow(TypeError);
-		expect(() => createAppleMusicClient({ fetch, token: '' })).toThrow(TypeError);
-		expect(() => createAppleMusicClient({ fetch, token: 'a', storefront: 'US' })).toThrow(TypeError);
-		expect(() => createAppleMusicClient({ fetch, token: 'a', language: 'not a tag' })).toThrow(TypeError);
-		expect(() => createAppleMusicClient({ fetch, token: 'a', concurrency: 0 })).toThrow(RangeError);
-		expect(() => createAppleMusicClient({ fetch, token: 'a', retry: { maxAttempts: 0 } })).toThrow(
-			RangeError,
-		);
+		const invalid: Record<string, unknown>[] = [
+			{},
+			{ token: 'a', getToken: () => 'b' },
+			{ token: '' },
+			{ getToken: 'not a function' },
+			{ token: 'a', storefront: 'US' },
+			{ token: 'a', language: 'not a tag' },
+			{ token: 'a', concurrency: 0 },
+			{ token: 'a', timeoutMs: 0 },
+			{ token: 'a', timeoutMs: Number.NaN },
+			{ token: 'a', tokenTimeoutMs: 0 },
+			{ token: 'a', tokenRefreshMarginSeconds: -1 },
+			{ token: 'a', baseUrl: '' },
+			{ token: 'a', baseUrl: 5 },
+			{ token: 'a', retry: { maxAttempts: 0 } },
+			{ token: 'a', retry: { maxDelayMs: -1 } },
+			{ token: 'a', retry: { retryStatuses: 429 } },
+			{ token: 'a', ttl: { albumMs: -1 } },
+			// The field names end in `Ms`: one without it must not pass as "default kept".
+			{ token: 'a', ttl: { album: 1000 } },
+		];
+		for (const config of invalid) {
+			let failure: unknown;
+			try {
+				createAppleMusicClient({ fetch, ...config });
+			} catch (error) {
+				failure = error;
+			}
+			expect(failure, JSON.stringify(config)).toBeInstanceOf(ConfigError);
+			expect(failure, JSON.stringify(config)).toMatchObject({ provider: 'apple-music' });
+		}
+		expect(() => createAppleMusicClient(null as never)).toThrow(ConfigError);
+	});
+
+	it('rejects a priority outside high, normal and low, inherited names included', async () => {
+		const fake = fakeFetch([]);
+		const client = testClient(fake.fetch);
+		for (const priority of ['urgent', 'toString', 'constructor', 0]) {
+			await expect(client.getAlbum('1', { priority: priority as never })).rejects.toBeInstanceOf(
+				TypeError,
+			);
+		}
+		expect(fake.calls).toHaveLength(0);
 	});
 
 	it('url-encodes an id', async () => {
@@ -138,15 +172,74 @@ describe('apple-music transport: failures', () => {
 		expect(held.calls).toHaveLength(2);
 	});
 
-	it('does not retry a network error and keeps the original as cause', async () => {
-		const original = new TypeError('socket hang up');
+	it('does not retry a network error and keeps a redacted summary of it as cause', async () => {
+		const original = Object.assign(
+			new TypeError(
+				'socket hang up for https://api.music.apple.com/v1/catalog/us/search?term=secret+words',
+			),
+			{
+				code: 'ECONNRESET',
+				input: 'https://api.music.apple.com/v1/catalog/us/search?term=secret+words',
+				headers: { Authorization: 'Bearer token-secret-value' },
+			},
+		);
 		const fake = fakeFetch([{ error: original }]);
-		const failure = await testClient(fake.fetch)
-			.getAlbum('1')
+		const failure = await testClient(fake.fetch, { token: 'token-secret-value' })
+			.search('secret words')
 			.catch((error: unknown) => error);
 		expect(failure).toBeInstanceOf(NetworkError);
-		expect((failure as NetworkError).cause).toBe(original);
+		const cause = (failure as NetworkError).cause as Error & { code?: unknown };
+		// A summary, never the object the fetch implementation threw.
+		expect(cause).not.toBe(original);
+		expect(cause).toBeInstanceOf(Error);
+		expect(cause.name).toBe('TypeError');
+		expect(cause.message).toContain('socket hang up');
+		expect(cause.code).toBe('ECONNRESET');
+		// Nothing else of the original travels along.
+		expect(cause).not.toHaveProperty('input');
+		expect(cause).not.toHaveProperty('headers');
+		const everything = JSON.stringify([
+			(failure as Error).message,
+			(failure as Error).stack,
+			cause.message,
+			cause.stack,
+			{ ...cause },
+			{ ...(failure as object) },
+		]);
+		expect(everything).not.toContain('term=');
+		expect(everything).not.toContain('secret');
+		expect(everything).not.toContain('token-secret-value');
 		expect(fake.calls).toHaveLength(1);
+	});
+
+	it('keeps a search term out of error messages and log lines', async () => {
+		const logger = { debug: vi.fn(), warn: vi.fn() };
+		vi.useFakeTimers();
+		const fake = fakeFetch([
+			{ status: 400, body: errorBody('40005', 'Invalid Parameter Value', 'no', '400') },
+			{ status: 503 },
+			{ status: 429, headers: { 'Retry-After': '3600' } },
+		]);
+		const client = testClient(fake.fetch, { logger, retry: { maxAttempts: 2, baseDelayMs: 1 } });
+		const failure = (await client
+			.search('private words')
+			.catch((error: unknown) => error)) as AppleMusicError;
+		expect(failure).toBeInstanceOf(AppleMusicError);
+		expect(failure.message).toBe('apple-music: HTTP 400 (40005) Invalid Parameter Value on /search');
+		// The field keeps the full path: it is the caller's own request.
+		expect(failure.path).toContain('term=private+words');
+		const limited = client.searchSuggestions('private words').catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(10);
+		const rateLimit = (await limited) as RateLimitError;
+		expect(rateLimit).toBeInstanceOf(RateLimitError);
+		expect(rateLimit.message).toBe('apple-music: HTTP 429 on /search/suggestions');
+		expect(rateLimit.url).not.toContain('private');
+		const lines = JSON.stringify([...logger.warn.mock.calls, ...logger.debug.mock.calls]);
+		expect(logger.warn).toHaveBeenCalledTimes(2);
+		expect(logger.debug).toHaveBeenCalledWith('apple-music: retrying', expect.anything());
+		expect(lines).toContain('/search');
+		expect(lines).not.toContain('private');
+		expect(lines).not.toContain('term');
 	});
 
 	it('maps a non-ok answer to AppleMusicError with status, path and the parsed error body', async () => {
@@ -226,6 +319,22 @@ describe('apple-music transport: request()', () => {
 		await client.request('/stations', { cache: { ttlMs: 1000 } });
 		await client.request('/stations', { cache: { ttlMs: 1000 } });
 		expect(fake.calls).toHaveLength(1);
+	});
+
+	it('sends a path written from the API root as it stands, not under the storefront', async () => {
+		const fake = fakeFetch([{ body: { data: [] }, repeat: true }]);
+		const client = testClient(fake.fetch, { storefront: 'de', language: 'de-DE' });
+		await client.request('/v1/storefronts');
+		await client.request('/v1/storefronts/jp?include=x', { language: null });
+		await client.request('https://api.music.apple.com/v1/me/library/songs', { query: { limit: 5 } });
+		// Without the root it is a catalog path, as documented.
+		await client.request('/storefronts');
+		expect(fake.calls.map((call) => call.url)).toEqual([
+			'https://api.music.apple.com/v1/storefronts?l=de-DE',
+			'https://api.music.apple.com/v1/storefronts/jp?include=x',
+			'https://api.music.apple.com/v1/me/library/songs?l=de-DE&limit=5',
+			'https://api.music.apple.com/v1/catalog/de/storefronts?l=de-DE',
+		]);
 	});
 
 	it('accepts a next href as Apple returns it and refuses one for another storefront', async () => {

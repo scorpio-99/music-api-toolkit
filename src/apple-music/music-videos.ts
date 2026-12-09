@@ -26,7 +26,7 @@ export function createMusicVideoMethods(transport: Transport): MusicVideoMethods
 			resource: 'music-videos',
 			query: { include: options?.include, extend: options?.extend },
 			options,
-			ttlMs: transport.ttl.musicVideo,
+			ttlMs: transport.ttl.musicVideoMs,
 		});
 	}
 
@@ -38,7 +38,7 @@ export function createMusicVideoMethods(transport: Transport): MusicVideoMethods
 			resource: 'music-videos',
 			query: { include: options?.include, extend: options?.extend },
 			options,
-			ttlMs: transport.ttl.musicVideo,
+			ttlMs: transport.ttl.musicVideoMs,
 			chunkSize: options?.chunkSize,
 		});
 	}
