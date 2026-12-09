@@ -156,8 +156,9 @@ function distinct(articles: readonly WikipediaArticle[]): WikipediaArticle[] {
 }
 
 /**
- * One edition after the other, each awaited before the next is sent: the Analytics API asks
- * clients to wait for each answer. The first failure ends the loop — after a throttle answer,
+ * One edition after the other, each awaited before the next is sent: this library reads the
+ * metrics endpoints serially (the Wikimedia client's metrics lane has one slot by default, and
+ * this loop does not queue ahead of it). The first failure ends the loop — after a throttle answer,
  * sending the rest is the wrong move — and the editions already answered stay cached.
  */
 async function readEach(

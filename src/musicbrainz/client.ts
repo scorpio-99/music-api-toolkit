@@ -59,8 +59,9 @@ function isPositive(value: unknown): value is number {
 
 /**
  * The lookups an identity bridge needs, and nothing else: there is no generic request, no
- * search, and no way to ask for tags, ratings, annotations or genres — those sub-resources
- * are not public-domain data.
+ * search, and no way to ask for tags, ratings, annotations or genres — this library reads
+ * artist MBIDs and URL relations, which are part of the CC0 core data, and exposes nothing of
+ * the supplementary data (CC BY-NC-SA 3.0).
  */
 export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicBrainzClient {
 	if (typeof config !== 'object' || config === null) {

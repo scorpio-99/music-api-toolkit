@@ -29,8 +29,8 @@ function toPreview(
 }
 
 export interface PreviewMethods {
-	/** The 30 s audio preview of a song, with the link back to Apple Music that Apple's terms
-	 *  ask for. `null` when the song is unknown or has no preview in this storefront. Shares
+	/** The 30 s audio preview of a song, with the link to the item on Apple Music that a preview
+	 *  needs (App Review guideline 5.2.5). `null` when the song is unknown or has no preview in this storefront. Shares
 	 *  the cache entry of `getSong(id)`. */
 	getSongPreview(id: AppleMusicId, options?: AppleMusicReadOptions): Promise<AppleMusicPreview | null>;
 	/** The video preview of a music video (`hlsUrl` when Apple supplies a stream). Shares the

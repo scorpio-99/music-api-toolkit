@@ -80,8 +80,10 @@ export interface TicketmasterCollapseUpsellOptions {
 }
 
 export interface TicketmasterListOptions extends TicketmasterReadOptions {
-	/** Stop after this many items, rounded up to whole pages. Default: drain to the deep-paging
-	 *  cap. */
+	/** Stop after this many items. A whole number of at least 1; anything else is a
+	 *  `RangeError`. Whole pages are read, so a list can exceed it by less than one page (the
+	 *  keyword fallback of `getEventsForArtist` cuts exactly). Default: drain to the
+	 *  deep-paging cap. */
 	maxItems?: number;
 	/** Default: the client's `collapseUpsells`. */
 	collapseUpsells?: boolean | TicketmasterCollapseUpsellOptions;
@@ -143,7 +145,8 @@ export interface TicketmasterArtistRef {
 }
 
 /** `upcomingOnly` and `maxItems` hold on the keyword fallback as well: it asks for upcoming
- *  events only (default true) and returns at most `maxItems` of them. */
+ *  events only (default true) and returns at most `maxItems` of them. `refresh` re-reads the
+ *  events, never the attraction candidates of the resolve step, which stays a plain read. */
 export interface TicketmasterArtistEventsOptions extends TicketmasterAttractionEventsOptions {
 	/** Run the keyword search when no attraction resolves. Default true. */
 	keywordFallback?: boolean;

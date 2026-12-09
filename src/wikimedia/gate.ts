@@ -80,7 +80,7 @@ function assertCount(name: string, value: number): void {
 /**
  * The limits of ONE client: three lanes, a second budget and a minute budget across them, and
  * one pause mark. All state lives in the returned object; two gates share nothing, so two
- * clients in one process send twice the permitted rate.
+ * clients in one process together send up to twice what one is configured for.
  */
 export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaGate {
 	assertCount('limits.actionConcurrency', settings.actionConcurrency);

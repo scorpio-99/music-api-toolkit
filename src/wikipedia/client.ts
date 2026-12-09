@@ -36,6 +36,63 @@ function nonNegative(name: string, value: number): number {
 	return value;
 }
 
+const CONFIG_FIELDS: readonly string[] = [
+	'wikimedia',
+	'cache',
+	'logger',
+	'languages',
+	'biography',
+	'pageviews',
+	'ttl',
+	'now',
+];
+const BIOGRAPHY_FIELDS: readonly string[] = [
+	'maxChars',
+	'introOnly',
+	'minLength',
+	'preferredLength',
+	'minLengthAfterSentenceTrim',
+	'sentenceTerminators',
+	'cleanup',
+];
+const PAGEVIEW_FIELDS: readonly string[] = [
+	'window',
+	'access',
+	'agent',
+	'monthPublishLagDays',
+	'dayPublishLagDays',
+];
+const TTL_FIELDS: readonly string[] = [
+	'biographyMs',
+	'biographyMissMs',
+	'pageviewsMonthlyMs',
+	'pageviewsDailyMs',
+];
+
+/** An option under a name the client does not read is a mistake the caller cannot see: the
+ *  default would apply without a word. */
+function assertKnownFields(where: string, value: object, known: readonly string[]): void {
+	for (const field of Object.keys(value)) {
+		if (!known.includes(field)) {
+			fail(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
+		}
+	}
+}
+
+/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
+function optionalObject<T extends object>(
+	name: string,
+	value: T | undefined,
+	known: readonly string[],
+): T | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		fail(`\`${name}\` must be an object.`);
+	}
+	assertKnownFields(`${name}.`, value, known);
+	return value;
+}
+
 /** Runs a check that throws `TypeError`/`RangeError` for call arguments and reports it as the
  *  configuration error it is at construction. */
 function configured<T>(name: string, check: () => T): T {
@@ -76,6 +133,8 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	if (typeof wikimedia?.action !== 'function' || typeof wikimedia?.getJson !== 'function') {
 		fail('`wikimedia` is required: pass the client from `createWikimediaClient`.');
 	}
+	assertKnownFields('', config, CONFIG_FIELDS);
+	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
 
 	const configuredLanguages = config.languages ?? DEFAULT_LANGUAGES;
 	if (!Array.isArray(configuredLanguages) || configuredLanguages.length === 0) {
@@ -90,7 +149,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		),
 	];
 
-	const biography = config.biography ?? {};
+	const biography = optionalObject('biography', config.biography, BIOGRAPHY_FIELDS) ?? {};
 	const maxChars = biography.maxChars ?? DEFAULT_MAX_CHARS;
 	if (!Number.isInteger(maxChars) || maxChars < 1) {
 		fail(`\`biography.maxChars\` must be a whole number of at least 1, got ${String(maxChars)}.`);
@@ -100,7 +159,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		fail('`biography.sentenceTerminators` must be non-empty strings.');
 	}
 
-	const pageviews = config.pageviews ?? {};
+	const pageviews = optionalObject('pageviews', config.pageviews, PAGEVIEW_FIELDS) ?? {};
 	const window = pageviews.window ?? { kind: 'all-time' };
 	const monthPublishLagDays = nonNegative(
 		'pageviews.monthPublishLagDays',
@@ -117,7 +176,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		configured('pageviews.window', () => resolveWikipediaPageviewWindow(window, Date.UTC(2020, 0, 15)));
 	}
 
-	const biographyTtlMs = positive('ttl.biographyMs', config.ttl?.biographyMs ?? 7 * DAY_MS);
+	const biographyTtlMs = positive('ttl.biographyMs', ttl?.biographyMs ?? 7 * DAY_MS);
 	const context: WikipediaContext = {
 		wikimedia,
 		cache: resolveCache(config.cache),
@@ -144,12 +203,9 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		},
 		ttl: {
 			biographyMs: biographyTtlMs,
-			biographyMissMs: positive('ttl.biographyMissMs', config.ttl?.biographyMissMs ?? biographyTtlMs),
-			pageviewsMonthlyMs: positive(
-				'ttl.pageviewsMonthlyMs',
-				config.ttl?.pageviewsMonthlyMs ?? 7 * DAY_MS,
-			),
-			pageviewsDailyMs: positive('ttl.pageviewsDailyMs', config.ttl?.pageviewsDailyMs ?? DAY_MS),
+			biographyMissMs: positive('ttl.biographyMissMs', ttl?.biographyMissMs ?? biographyTtlMs),
+			pageviewsMonthlyMs: positive('ttl.pageviewsMonthlyMs', ttl?.pageviewsMonthlyMs ?? 7 * DAY_MS),
+			pageviewsDailyMs: positive('ttl.pageviewsDailyMs', ttl?.pageviewsDailyMs ?? DAY_MS),
 		},
 		now,
 	};

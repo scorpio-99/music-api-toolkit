@@ -188,7 +188,8 @@ export interface ParseErrorOptions extends MusicApiErrorOptions {
 	secrets?: readonly string[];
 }
 
-/** An ok response whose body is not valid JSON. Says nothing about the resource, so it is
+/** An ok response whose body is not valid JSON, or not the JSON value the endpoint answers
+ *  with (a module says where it checks that). Says nothing about the resource, so it is
  *  an error (never cached), not a miss.
  *
  *  `cause` is a summary of what is passed (name, message, code, as for `NetworkError`), never

@@ -177,6 +177,29 @@ describe('the deep-paging cap in the client', () => {
 		expect(list.truncated).toBe(false);
 	});
 
+	it('refuses a maxItems that is not a whole number of at least 1 with RangeError, on every path, without a request', async () => {
+		const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent()])));
+		const circle = { latitude: 52.5, longitude: 13.4, radius: 10 };
+		for (const maxItems of [0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, '5' as unknown as number]) {
+			const reads = [
+				() => client.listEvents({ countryCode: 'DE' }, { maxItems }),
+				() => client.getEventsByAttraction('A1', { maxItems }),
+				() => client.getEventsByVenue('V1', { maxItems }),
+				() => client.getEventsNear(circle, { maxItems }),
+				() => client.getEventsForArtist({ name: 'Nova Lark' }, { maxItems }),
+				() => client.getEventsForArtist({ name: 'Nova Lark', attractionId: 'A1' }, { maxItems }),
+			];
+			for (const read of reads) {
+				const failure: unknown = await settle(read()).catch((error: unknown) => error);
+				expect(failure, String(maxItems)).toBeInstanceOf(RangeError);
+				expect((failure as Error).message).toBe(
+					`ticketmaster: \`maxItems\` must be a whole number of at least 1, got ${String(maxItems)}.`,
+				);
+			}
+		}
+		expect(calls).toHaveLength(0);
+	});
+
 	it('stops at maxItems, rounded up to whole pages, and says so', async () => {
 		const { client, calls } = testClient(({ params }) => {
 			const page = Number(params.get('page') ?? '0');

@@ -16,7 +16,13 @@ import type {
 	TicketmasterVenueEventCounts,
 	TicketmasterVenueEventsOptions,
 } from './model';
-import { assertPageAllowed, clampPageSize, collectPages, ticketmasterMaxPagesFor } from './paging';
+import {
+	assertPageAllowed,
+	clampPageSize,
+	collectPages,
+	maxItemsOf,
+	ticketmasterMaxPagesFor,
+} from './paging';
 import type { PageBatch } from './paging';
 import { chunk, eventParams, uniqueSorted } from './params';
 import type { EventParams, TicketmasterParams } from './params';
@@ -190,8 +196,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		priority: TicketmasterRequestPriority | undefined,
 	): Promise<Omit<StoredEventList, 'fetchedAt'>> {
 		const { params, size } = built;
-		const wanted =
-			maxItems === undefined ? Number.POSITIVE_INFINITY : Math.ceil(Math.max(1, maxItems) / size);
+		const wanted = maxItems === undefined ? Number.POSITIVE_INFINITY : Math.ceil(maxItems / size);
 		const collected = await collectPages(
 			(page) => fetchEventPage(page === 0 ? params : { ...params, page: String(page) }, priority),
 			{
@@ -214,7 +219,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		query: TicketmasterEventQuery,
 		options: TicketmasterListOptions | undefined,
 	): Promise<StoreResult<StoredEventList>> {
-		const maxItems = options?.maxItems;
+		const maxItems = maxItemsOf(options?.maxItems);
 		const size = clampPageSize(query.size, Math.min(maxItems ?? LIST_PAGE_SIZE, LIST_PAGE_SIZE));
 		const built = paramsOf(query, size);
 		const keyParams =
@@ -433,8 +438,9 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 						{ priority: options?.priority, goneIsNull: true },
 					)) as TicketmasterRawEvent | null;
 					// `null` is GONE (404 / 410) and nothing else: a caller marks a saved event as
-					// delisted on it, so no other failure may arrive here as `null`.
-					if (data === null || typeof data !== 'object') return null;
+					// delisted on it, so no other failure may arrive here as `null` (the transport
+					// throws `ParseError` for an ok answer without a JSON object).
+					if (data === null) return null;
 					const fetched = toTicketmasterEvent(data, { images: config.images });
 					indexEvent(fetched, now());
 					return fetched;

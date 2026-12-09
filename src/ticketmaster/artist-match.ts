@@ -15,6 +15,7 @@ import type {
 	TicketmasterReadOptions,
 	TicketmasterEvent,
 } from './model';
+import { maxItemsOf } from './paging';
 import { formatTicketmasterDateTime } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawAttraction, TicketmasterRawCollection } from './raw';
@@ -343,14 +344,19 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		artist: TicketmasterArtistRef,
 		options?: TicketmasterArtistEventsOptions,
 	): Promise<TicketmasterArtistEvents> {
+		// Before the first request: the limit holds on every path, so a wrong one fails them all.
+		const limit = maxItemsOf(options?.maxItems);
 		const knownId = artist.attractionId?.trim();
 		if (knownId !== undefined && knownId !== '') {
 			const list = await events.getEventsByAttraction(knownId, options);
 			return { match: null, source: 'known-id', events: list.events, truncated: list.truncated };
 		}
 
-		// Without `refresh`: which attraction an artist is does not change with a pull, and the
-		// refresh would cost one more request per artist. `resolveAttraction` takes it directly.
+		// `refresh` is NOT handed to the resolve: it re-reads the events of this call, never the
+		// attraction candidates. Which attraction an artist is does not change with a pull, and
+		// re-reading it would cost one more request per artist. The resolve is therefore a plain
+		// read here, stored copy and stale answer included; `resolveAttraction` is the method
+		// that takes `refresh` for the candidates.
 		const { match, genres: askedGenres } = await resolve(artist, { priority: options?.priority });
 		if (match !== null) {
 			const list = await events.getEventsByAttraction(match.attraction.id, options);
@@ -380,13 +386,8 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		const finished = events
 			.finishEvents(found, options, eventOriginOf(loaded))
 			.sort(compareTicketmasterEventsByStart);
-		// `maxItems` as on the attraction path: no more than that many events, and `truncated`
-		// when the list was cut. Cut AFTER the sort, so what stays are the next shows.
-		const maxItems = options?.maxItems;
-		const limit =
-			maxItems === undefined || !Number.isFinite(maxItems)
-				? undefined
-				: Math.max(1, Math.floor(maxItems));
+		// No more than `maxItems` events, and `truncated` when the list was cut. Cut AFTER the
+		// sort, so what stays are the next shows.
 		const cut = limit !== undefined && finished.length > limit;
 		return {
 			match: null,

@@ -164,6 +164,58 @@ describe('signAppleMusicDeveloperToken', () => {
 		).rejects.toBeInstanceOf(TypeError);
 	});
 
+	it('refuses a team id or key id that has not the 10 characters Apple issues, as a call-argument error', async () => {
+		for (const field of ['teamId', 'keyId'] as const) {
+			for (const value of ['TEAM00001', 'TEAM0000011', 'YOUR_TEAM_ID', 'K']) {
+				const failure: unknown = await signAppleMusicDeveloperToken({
+					...options,
+					[field]: value,
+				}).catch((error: unknown) => error);
+				expect(failure, `${field}=${value}`).toBeInstanceOf(TypeError);
+				expect((failure as Error).message).toBe(
+					`apple-music: \`${field}\` must have 10 characters, got ${String(value.length)}.`,
+				);
+			}
+		}
+		// Refused before the key is touched: no WebCrypto call is made.
+		const subtleSpy = { importKey: vi.fn(), sign: vi.fn() };
+		await expect(
+			signAppleMusicDeveloperToken({ ...options, keyId: 'SHORT', subtle: subtleSpy }),
+		).rejects.toBeInstanceOf(TypeError);
+		expect(subtleSpy.importKey).not.toHaveBeenCalled();
+	});
+
+	it('starts every message with the module prefix', async () => {
+		const failing: Partial<Parameters<typeof signAppleMusicDeveloperToken>[0]>[] = [
+			{ teamId: '' },
+			{ keyId: 'KEY 000001' },
+			{ keyId: 'KEY01' },
+			{ expiresInSeconds: 0 },
+			{ issuedAt: -1 },
+			{ origin: [] },
+			{ privateKeyPem: '' },
+			{ privateKeyPem: 'no armour' },
+			{ privateKeyPem: '-----BEGIN PRIVATE KEY-----\n!!!\n-----END PRIVATE KEY-----' },
+			{ subtle: {} as never },
+			{
+				subtle: {
+					importKey: async () => {
+						throw new Error('refused');
+					},
+					sign: async () => new ArrayBuffer(64),
+				},
+			},
+			{ subtle: { importKey: async () => ({}), sign: async () => new ArrayBuffer(8) } },
+		];
+		for (const override of failing) {
+			const failure: unknown = await signAppleMusicDeveloperToken({ ...options, ...override }).catch(
+				(error: unknown) => error,
+			);
+			expect(failure, JSON.stringify(Object.keys(override))).toBeInstanceOf(Error);
+			expect((failure as Error).message).toMatch(/^apple-music: /);
+		}
+	});
+
 	it('signs with every PEM variant a key file ends up as', async () => {
 		const der = await subtle.exportKey('pkcs8', keyPair.privateKey);
 		const variants = {
@@ -231,7 +283,7 @@ describe('signAppleMusicDeveloperToken', () => {
 		const rsaFailure = (await signAppleMusicDeveloperToken({ ...options, privateKeyPem: bad.rsa }).catch(
 			(error: unknown) => error,
 		)) as Error;
-		expect(rsaFailure.message).toBe('privateKeyPem is not a P-256 PKCS#8 key');
+		expect(rsaFailure.message).toBe('apple-music: `privateKeyPem` is not a P-256 PKCS#8 key.');
 		expect(rsaFailure.cause).toBeDefined();
 	});
 
