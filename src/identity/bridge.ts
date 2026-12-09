@@ -1,6 +1,7 @@
 import { ConfigError, resolveCache, silentLogger } from '../core/index';
 import { isQid } from '../wikidata/index';
 import { DEFAULT_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
+import { editionSubdomain, languageOfEdition } from './editions';
 import { getArticleTitles } from './articles';
 import { APPLE_ARTIST_ID_PROPERTY, readOptionsOf, type IdentityContext } from './context';
 import { disambiguateSameNameWith } from './disambiguation';
@@ -12,6 +13,7 @@ import type { IdentityBridge, IdentityBridgeConfig } from './types';
 const DEFAULT_LANGUAGES: readonly string[] = ['en'];
 const DEFAULT_LINKS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_NAME_MATCH_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 
 const EDITION_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const STOREFRONT_PATTERN = /^[a-z]{2}$/;
@@ -31,7 +33,9 @@ function resolveLanguages(languages: readonly string[] | undefined): readonly st
 			'`languages` must be a non-empty array of Wikipedia edition codes such as "en" or "zh-min-nan".',
 		);
 	}
-	return [...new Set(languages as readonly string[])];
+	// By subdomain: a title is keyed by it and a URL is built from it, whatever older or
+	// language-code name the caller wrote.
+	return [...new Set((languages as readonly string[]).map(editionSubdomain))];
 }
 
 function resolveHomeWikis(
@@ -49,7 +53,7 @@ function resolveHomeWikis(
 				`\`homeWikiByCountry\` maps a country item id to an edition code; got ${country} → ${String(edition)}.`,
 			);
 		}
-		copy[country] = edition;
+		copy[country] = editionSubdomain(edition);
 	}
 	return copy;
 }
@@ -76,6 +80,14 @@ function resolveTtl(name: string, value: number | undefined, fallback: number): 
 	return ttl;
 }
 
+function resolveMaxStale(value: number | undefined): number {
+	const maxStaleMs = value ?? DEFAULT_MAX_STALE_MS;
+	if (!Number.isFinite(maxStaleMs) || maxStaleMs < 0) {
+		throw configError(`\`ttl.maxStaleMs\` must be a non-negative number, got ${String(maxStaleMs)}.`);
+	}
+	return maxStaleMs;
+}
+
 /**
  * The id-first bridge: from an Apple Music artist id to the Wikidata item, the MusicBrainz
  * artist id and the Wikipedia article titles, by identifiers only — never by name, so two
@@ -97,11 +109,13 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		cache: resolveCache(config.cache),
 		logger: config.logger ?? silentLogger,
 		languages,
+		labelLanguages: [...new Set(languages.map(languageOfEdition))],
 		homeWikiByCountry,
 		sitelinkLanguages: [...new Set([...languages, ...Object.values(homeWikiByCountry)])],
 		appleStorefronts,
 		linksTtlMs: resolveTtl('linksMs', config.ttl?.linksMs, DEFAULT_LINKS_TTL_MS),
 		nameMatchTtlMs: resolveTtl('nameMatchMs', config.ttl?.nameMatchMs, DEFAULT_NAME_MATCH_TTL_MS),
+		maxStaleMs: resolveMaxStale(config.ttl?.maxStaleMs),
 		configTag: configTag(languages, homeWikiByCountry),
 		storefrontTag: storefrontTag(appleStorefronts),
 	};

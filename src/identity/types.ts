@@ -18,6 +18,13 @@ export interface IdentityBridgeConfig {
 	 * Wikipedia editions (subdomains: `en`, `pt`, `zh-min-nan`) whose article titles a result
 	 * carries, in preference order; also the label language order (origin country) and, first
 	 * entry, the language of the name search. Default `['en']`.
+	 *
+	 * Results are keyed by the edition's real subdomain, so `titles[key]` always builds a valid
+	 * URL: `be-x-old` is read as `be-tarask` and `nb` as `no`. Labels and the name search are
+	 * asked in the edition's language code where the two differ (`zh-classical` → `lzh`,
+	 * `zh-min-nan` → `nan`, `zh-yue` → `yue`, `bat-smg` → `sgs`, `fiu-vro` → `vro`,
+	 * `roa-rup` → `rup`, `no` → `nb`, `simple` → `en`); all but the last two pairs are
+	 * unverified against the live API.
 	 */
 	languages?: readonly string[];
 	/**
@@ -49,6 +56,15 @@ export interface IdentityTtlConfig {
 	 *  was reached with. Default 24 hours: a guess the identifier routes must get the chance
 	 *  to replace. */
 	nameMatchMs: number;
+	/**
+	 * How old a stored complete result may be to answer a failed lookup as `stale`, measured
+	 * from when it was stored. Default 30 days: an artist's item, MBID and article titles change
+	 * rarely, so a month-old copy is still a far better answer than none, and 30 days is also
+	 * what the in-memory cache keeps (`maxStaleMs`), so the default changes nothing there and
+	 * bounds a persistent cache that keeps entries for good. Beyond it the lookup is `failed`
+	 * (or `partial`). 0: a failure is never answered from a stored copy.
+	 */
+	maxStaleMs: number;
 }
 
 /** How the item was reached. `name` is the opt-in guess; everything else is an identifier. */
@@ -87,11 +103,14 @@ export interface ArtistLinksResult {
 	correctedQid?: string;
 	/**
 	 * `true`: the lookup failed, or an optional read did, and `links` is the last COMPLETE
-	 * result stored for this artist — possibly past its lifetime — instead of a `failed` or
-	 * partial one. `error` carries the failure. Only a stored result with an item ever answers
-	 * this way, never a stored "none"; never with `refresh`. Absent otherwise.
+	 * result stored for this artist — possibly past its lifetime, never older than
+	 * `ttl.maxStaleMs` — instead of a `failed` or partial one. `error` carries the failure and
+	 * `staleAgeMs` the copy's age. Only a stored result with an item ever answers this way,
+	 * never a stored "none"; never with `refresh`. Absent otherwise.
 	 */
 	stale?: boolean;
+	/** With `stale: true` only: the time since the copy in `links` was stored, in ms. */
+	staleAgeMs?: number;
 	/** The failure behind `failed`, `partial` or `stale`, for logging. */
 	error?: unknown;
 }

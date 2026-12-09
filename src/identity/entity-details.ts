@@ -87,8 +87,11 @@ export async function readOriginQid(
 	return bestClaim(await context.wikidata.getClaims(qid, CITIZENSHIP_PROPERTY, read), itemIdOf);
 }
 
-/** The titles a result carries: the configured languages that exist, in their order, plus
- *  the home edition of `originQid` when the table lists the country and the article exists. */
+/** The titles a result carries: the configured editions that exist, in their order, plus the
+ *  home edition of `originQid` when the table lists the country and the article exists. Keyed
+ *  by edition SUBDOMAIN, the key the wikidata client answers with (`be-tarask` for the
+ *  `be_x_oldwiki` sitelink): `context.languages` and the table hold subdomains already, so a
+ *  configured `be-x-old` or `nb` selects `be-tarask` / `no`. */
 export function selectTitles(
 	context: IdentityContext,
 	titles: Readonly<Record<string, string>>,
@@ -159,7 +162,7 @@ export async function readEntityDetails(
 	if (originQid !== null) {
 		const label = await optional(
 			async () =>
-				(await wikidata.getLabels([originQid], { ...read, languages: context.languages }))[
+				(await wikidata.getLabels([originQid], { ...read, languages: context.labelLanguages }))[
 					originQid
 				] ?? null,
 		);

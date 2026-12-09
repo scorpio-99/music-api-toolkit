@@ -9,14 +9,19 @@ export interface IdentityContext {
 	musicbrainz: MusicBrainzClient | undefined;
 	cache: Cache;
 	logger: Logger;
-	/** The editions a result carries, in preference order, without repeats. */
+	/** The editions a result carries, by subdomain, in preference order, without repeats. */
 	languages: readonly string[];
+	/** The language codes of `languages`, in their order: what a label or a search is asked
+	 *  with (`zh-min-nan` is an edition, `nan` its language). */
+	labelLanguages: readonly string[];
 	homeWikiByCountry: Readonly<Record<string, string>>;
 	/** `languages` plus every edition of the table: what one sitelinks read asks for. */
 	sitelinkLanguages: readonly string[];
 	appleStorefronts: readonly string[];
 	linksTtlMs: number;
 	nameMatchTtlMs: number;
+	/** Oldest stored copy that may answer a failure as `stale`; 0 = none. */
+	maxStaleMs: number;
 	configTag: string;
 	storefrontTag: string;
 }
@@ -100,8 +105,8 @@ export function partialResult(signal: PartialLinksSignal): ArtistLinksResult {
 }
 
 /** The last complete copy, answering a lookup that failed or came back partial. */
-export function staleResult(links: ArtistLinks, error: unknown): ArtistLinksResult {
-	return { status: 'found', links, partial: false, stale: true, error };
+export function staleResult(links: ArtistLinks, staleAgeMs: number, error: unknown): ArtistLinksResult {
+	return { status: 'found', links, partial: false, stale: true, staleAgeMs, error };
 }
 
 export function failedResult(error: unknown): ArtistLinksResult {
