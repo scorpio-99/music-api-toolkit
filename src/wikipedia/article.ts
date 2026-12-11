@@ -25,13 +25,24 @@ export function editionOf(lang: string): string {
 	return wikipediaEditionSubdomain(lang);
 }
 
-/** The title in its space form, trimmed. Underscores and spaces are equivalent in a title;
- *  the space form is the one cache keys use. */
+/** Left-to-right and right-to-left marks and the bidi embedding and override controls: invisible,
+ *  common around an RTL title after copy and paste, and never part of a title. */
+const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e]/g;
+/** A UTF-16 surrogate that is not part of a pair. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?:^|[^\ud800-\udbff])[\udc00-\udfff]/;
+
+/** The title in its space form, trimmed, in Unicode NFC and without bidi controls: the form
+ *  MediaWiki stores a title in. The pageview endpoint does not normalise, so "Cafe\u0301"
+ *  and "Caf\u00e9" would otherwise be two articles, and the decomposed one has no views.
+ *  Underscores and spaces are equivalent in a title; the space form is the one cache keys use. */
 export function normalizeTitle(title: string): string {
 	if (typeof title !== 'string') {
 		throw new TypeError('wikipedia: an article title must be a string.');
 	}
-	const normalized = title.replace(/_/g, ' ').trim();
+	if (LONE_SURROGATE.test(title)) {
+		throw new TypeError('wikipedia: an article title must be valid UTF-16 text.');
+	}
+	const normalized = title.normalize('NFC').replace(BIDI_CONTROLS, '').replace(/_/g, ' ').trim();
 	if (normalized === '') throw new TypeError('wikipedia: an article title must not be empty.');
 	if (TITLE_FORBIDDEN.test(normalized)) {
 		throw new TypeError(

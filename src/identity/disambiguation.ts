@@ -28,7 +28,7 @@ function mayDrop<T>(options: IdentitySameNameOptions<T> | undefined, artist: T):
  * fragments of one artist's own catalogue — and nothing on its side tells them apart.
  * External identity does: the Wikidata item that carries an entry's Apple id, whose sitelink
  * count also ranks the namesakes. For each group of two or more entries with the same name
- * (trimmed, lower-cased):
+ * (NFC, trimmed, lower-cased; an entry whose `name` is no string is in no group):
  *   - entries that resolve to the SAME item are fragments of one artist: the first survives;
  *   - survivors reorder: identified ones by sitelink count descending (ties keep the input
  *     order), unidentified ones after them in input order;
@@ -36,8 +36,8 @@ function mayDrop<T>(options: IdentitySameNameOptions<T> | undefined, artist: T):
  *     identified, so an outage (nothing resolves) can never hide an artist;
  *   - the group keeps its positions in the list.
  * A lookup that rejects or throws counts as unidentified, and a `dropUnresolved` that throws
- * drops nothing. A list without a repeated name is returned
- * as the same array instance, without a single lookup.
+ * drops nothing. A list without a repeated name is returned as a copy, without a single
+ * lookup.
  */
 export async function disambiguateIdentitySameNameWith<T extends IdentitySameNameCandidate>(
 	artists: readonly T[],
@@ -46,13 +46,16 @@ export async function disambiguateIdentitySameNameWith<T extends IdentitySameNam
 ): Promise<T[]> {
 	const groups = new Map<string, number[]>();
 	artists.forEach((artist, index) => {
-		const key = String(artist.name).trim().toLowerCase();
+		const name: unknown = artist?.name;
+		if (typeof name !== 'string') return;
+		const key = name.normalize('NFC').trim().toLowerCase();
 		const group = groups.get(key);
 		if (group === undefined) groups.set(key, [index]);
 		else group.push(index);
 	});
 	const colliding = [...groups.values()].filter((group) => group.length >= 2);
-	if (colliding.length === 0) return artists as T[];
+	// A copy: the caller's array is typed read-only and stays theirs.
+	if (colliding.length === 0) return [...artists];
 
 	const result = [...artists];
 	const dropped = new Set<number>();

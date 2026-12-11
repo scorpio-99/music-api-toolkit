@@ -1,5 +1,4 @@
 import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/index';
-import { wikipediaEditionSubdomain } from '../wikidata/index';
 import { editionOf } from './article';
 import { getBiography } from './biography';
 import type { WikipediaContext } from './context';
@@ -123,18 +122,51 @@ function configured<T>(name: string, check: () => T): T {
 	}
 }
 
+const RULE_FIELDS: readonly string[] = [
+	'pronunciationWords',
+	'parentheticalWords',
+	'parentheticalPrefixes',
+	'transform',
+];
+const RULE_LISTS = ['pronunciationWords', 'parentheticalWords', 'parentheticalPrefixes'] as const;
+
+/** One entry of `biography.cleanup`, checked: a rule the clean-up cannot read would never
+ *  apply, without a word. */
+function checkedRules(key: string, rules: unknown): WikipediaBiographyCleanupRules {
+	const name = `biography.cleanup.${key}`;
+	const checked = optionalObject(name, rules as WikipediaBiographyCleanupRules | undefined, RULE_FIELDS);
+	if (checked === undefined) fail(`\`${name}\` must be an object of rules.`);
+	for (const field of RULE_LISTS) {
+		const list: unknown = checked[field];
+		if (list === undefined) continue;
+		if (!Array.isArray(list) || list.some((word) => typeof word !== 'string')) {
+			fail(`\`${name}.${field}\` must be an array of strings.`);
+		}
+	}
+	if (checked.transform !== undefined && typeof checked.transform !== 'function') {
+		fail(`\`${name}.transform\` must be a function.`);
+	}
+	return checked;
+}
+
 /** The clean-up rules keyed the way articles are: by edition subdomain, so rules written under
- *  `nb` or `be-x-old` apply to the edition those codes name. The subdomain's own entry wins. */
+ *  `nb` or `be-x-old` apply to the edition those codes name. The subdomain's own entry wins.
+ *  A key is `*` or an edition code (`ConfigError` otherwise: `EN` or `en_US` would never
+ *  match an article). */
 function cleanupByEdition(
 	cleanup: Readonly<Record<string, WikipediaBiographyCleanupRules>> | undefined,
 ): Readonly<Record<string, WikipediaBiographyCleanupRules>> {
 	const byEdition: Record<string, WikipediaBiographyCleanupRules> = {};
-	if (typeof cleanup !== 'object' || cleanup === null) return byEdition;
+	if (cleanup === undefined) return byEdition;
+	if (typeof cleanup !== 'object' || cleanup === null || Array.isArray(cleanup)) {
+		fail('`biography.cleanup` must be an object of rules by edition code.');
+	}
 	const keys = Object.keys(cleanup);
 	for (const key of keys) {
-		const edition = wikipediaEditionSubdomain(key);
+		const rules = checkedRules(key, cleanup[key]);
+		const edition = key === '*' ? key : configured(`biography.cleanup.${key}`, () => editionOf(key));
 		if (edition !== key && keys.includes(edition)) continue;
-		byEdition[edition] = cleanup[key] as WikipediaBiographyCleanupRules;
+		byEdition[edition] = rules;
 	}
 	return byEdition;
 }
@@ -170,9 +202,16 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	if (!Number.isInteger(maxChars) || maxChars < 1) {
 		fail(`\`biography.maxChars\` must be a whole number of at least 1, got ${String(maxChars)}.`);
 	}
-	const sentenceTerminators = [...(biography.sentenceTerminators ?? DEFAULT_SENTENCE_TERMINATORS)];
-	if (sentenceTerminators.some((terminator) => typeof terminator !== 'string' || terminator === '')) {
-		fail('`biography.sentenceTerminators` must be non-empty strings.');
+	const givenTerminators: unknown = biography.sentenceTerminators ?? DEFAULT_SENTENCE_TERMINATORS;
+	if (
+		!Array.isArray(givenTerminators) ||
+		givenTerminators.some((terminator) => typeof terminator !== 'string' || terminator === '')
+	) {
+		fail('`biography.sentenceTerminators` must be an array of non-empty strings.');
+	}
+	const sentenceTerminators = [...(givenTerminators as readonly string[])];
+	if (biography.introOnly !== undefined && typeof biography.introOnly !== 'boolean') {
+		fail('`biography.introOnly` must be true or false.');
 	}
 	const givenMarks: unknown = biography.closingMarks ?? DEFAULT_CLOSING_MARKS;
 	if (!Array.isArray(givenMarks) || givenMarks.some((mark) => typeof mark !== 'string' || mark === '')) {

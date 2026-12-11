@@ -212,9 +212,13 @@ describe('language rules', () => {
 		);
 	});
 
-	it('matches case-insensitively', () => {
-		expect(clean('<p>Jane (Born 1998) sings.</p>', { rules: wikipediaEnBiographyCleanup })).toBe(
+	it('matches a word case-insensitively and a prefix as written', () => {
+		expect(clean('<p>Jane (a BORN singer) sings.</p>', { rules: { parentheticalWords: ['born'] } })).toBe(
 			'Jane sings.',
+		);
+		// "(Born to Shine, 2011)" is a title, "(born 1998)" a clause.
+		expect(clean('<p>Jane (Born 1998) sings.</p>', { rules: wikipediaEnBiographyCleanup })).toBe(
+			'Jane (Born 1998) sings.',
 		);
 	});
 
@@ -230,7 +234,9 @@ describe('language rules', () => {
 	it('matches a word with a non-ASCII letter, and not inside a longer word', () => {
 		const rules = wikipediaDeBiographyCleanup;
 		expect(clean('<p>Beispiel (bürgerlich Jana Muster) singt.</p>', { rules })).toBe('Beispiel singt.');
-		expect(clean('<p>Beispiel (Bürgerlich Jana Muster) singt.</p>', { rules })).toBe('Beispiel singt.');
+		expect(clean('<p>Beispiel (Bürgerlich Jana Muster) singt.</p>', { rules })).toBe(
+			'Beispiel (Bürgerlich Jana Muster) singt.',
+		);
 		expect(clean('<p>Die Band (gutbürgerliche Küche) kocht.</p>', { rules })).toBe(
 			'Die Band (gutbürgerliche Küche) kocht.',
 		);
@@ -339,9 +345,18 @@ describe('healing', () => {
 		expect(clean('<p>Example ( , x) is.</p>')).toBe('Example (x) is.');
 	});
 
-	it('collapses whitespace and removes it before punctuation', () => {
+	it('collapses whitespace and leaves the spacing of the text alone where nothing was removed', () => {
 		expect(clean('<p>Example   band\n , loud ; fast : here ( now ) .</p>')).toBe(
-			'Example band, loud; fast: here (now).',
+			'Example band , loud ; fast : here ( now ) .',
+		);
+	});
+
+	it('closes the gap in front of punctuation only where something was removed', () => {
+		expect(clean('<p>Example <span class="IPA">ˈɛɡ</span>, loud <span class="IPA">ˈɛɡ</span>.</p>')).toBe(
+			'Example, loud.',
+		);
+		expect(clean('<p>Example<!-- note --> ; fast (<span class="IPA">ˈɛɡ</span> now ) .</p>')).toBe(
+			'Example; fast (now ) .',
 		);
 	});
 });
@@ -442,8 +457,8 @@ describe('ending on a sentence', () => {
 		it('keeps the text behind an emoticon when pairs follow', () => {
 			const text = `Example is a singer :-( who wrote a hit (in 1990) and toured (in 1991). ${tail}`;
 			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({
-				// Healing closes the gaps around the bracket; nothing behind it is lost.
-				text: text.replace(' :-( who', ':-(who'),
+				// Nothing was removed: the text comes back as written.
+				text,
 				truncated: false,
 			});
 		});
@@ -615,8 +630,7 @@ describe('mergeWikipediaCleanupRules', () => {
 	it('concatenates the lists', () => {
 		expect(mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup)).toEqual({
 			pronunciationWords: ['pronunciation', 'Aussprache'],
-			parentheticalWords: ['born', 'geboren', 'geb.', 'bürgerlich', 'eigentlich'],
-			parentheticalPrefixes: ['*'],
+			parentheticalPrefixes: ['born', '*', 'geboren', 'geb.', 'bürgerlich'],
 		});
 	});
 
@@ -634,15 +648,14 @@ describe('mergeWikipediaCleanupRules', () => {
 		mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, { parentheticalWords: ['x'] });
 		expect(wikipediaEnBiographyCleanup).toEqual({
 			pronunciationWords: ['pronunciation'],
-			parentheticalWords: ['born'],
+			parentheticalPrefixes: ['born'],
 		});
 	});
 
 	it('the shipped rule sets carry what the documentation names', () => {
 		expect(wikipediaDeBiographyCleanup).toEqual({
 			pronunciationWords: ['Aussprache'],
-			parentheticalWords: ['geboren', 'geb.', 'bürgerlich', 'eigentlich'],
-			parentheticalPrefixes: ['*'],
+			parentheticalPrefixes: ['*', 'geboren', 'geb.', 'bürgerlich'],
 		});
 	});
 });
@@ -664,5 +677,253 @@ describe('the full chain', () => {
 		expect(cleanWikipediaBiographyExtract(html).text).toBe(
 			`Jane Example (born 4 April 1998), known as J/E, is a singer & songwriter from Sampletown. ${prose(3)}`,
 		);
+	});
+});
+
+describe('real text is never rewritten', () => {
+	const en =
+		'The band .38 Special covered "...And Justice for All" in 1988 (on tour) and/or live; see example.org/a/b.';
+	const de =
+		'Die Band (eigentlich als Scherz gedachte Single) spielte 1990 in Köln; später (bürgerliche Küche, 2001) folgte ein Album.';
+	const fr = 'Il est né à Paris : la ville lumière ; il chante « Non, rien » depuis 1990 !';
+	const ja = 'サンプル（英語: Sample）は、日本のロックバンド。1990年に結成された。';
+	const ar = 'فرقة مثال [ʿAbd] من القاهرة؟ نعم، تأسست عام 1990.';
+	const haw = 'Ka hui /Hawaiʻi/ mai Oʻahu [ʻōlelo Hawaiʻi] i hoʻokumu ʻia i 1990.';
+	const all = mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup);
+
+	it.each([
+		['English', en],
+		['German', de],
+		['French', fr],
+		['Japanese', ja],
+		['Arabic', ar],
+		['Hawaiian', haw],
+	])('keeps a %s text as written, with and without the shipped rules', (_language, text) => {
+		expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+		expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`, { rules: all })).toEqual({
+			text,
+			truncated: false,
+		});
+	});
+
+	it('keeps the space in front of punctuation that is part of the text', () => {
+		for (const text of [
+			'The band .38 Special released the album ...And Justice for All in 1988.',
+			'She wrote it in .NET and used a :) smiley.',
+			'Il est né à Paris : la ville lumière ; il chante.',
+		]) {
+			expect(clean(`<p>${text}</p>`)).toBe(text);
+		}
+	});
+
+	it('closes the gap of a removal and keeps the French spacing behind it', () => {
+		expect(
+			clean('<p>Édith Exemple <span class="IPA">[edit]</span> est née à Paris : elle chante.</p>'),
+		).toBe('Édith Exemple est née à Paris : elle chante.');
+	});
+
+	it('takes the letter apostrophes of Hawaiian, Arabic and Cyrillic transliteration for text', () => {
+		for (const text of [
+			'He said [of Hawaiʻi] that it was home.',
+			'The singer ʿAbd [ʿAbd al-Halim] sang.',
+			'The duo /Hawaiʻi/ formed in 1990.',
+			'The poet [Igorʹ Example] wrote.',
+			'The word [Qurʾān] is written.',
+		]) {
+			expect(clean(`<p>${text}</p>`)).toBe(text);
+		}
+		// IPA letters and the stress and length marks still make notation.
+		expect(clean('<p>Example [ɛɡ] and /ˈx/ and [aː] plays.</p>')).toBe('Example and and plays.');
+	});
+
+	it('drops characters that are not text: controls, lone surrogates, the internal mark', () => {
+		const notText = String.fromCharCode(0xd800, 0xfdd0, 0x07);
+		expect(clean(`<p>Odd&#1; text${notText} here now.</p>`)).toBe('Odd text here now.');
+		expect(clean('<p>Fans 🎸 cheered.</p>')).toBe('Fans 🎸 cheered.');
+	});
+
+	it('reads the class attribute, not a class= inside another attribute', () => {
+		expect(clean('<p>Example <span title="has class=IPA inside">kept</span> here.</p>')).toBe(
+			'Example kept here.',
+		);
+		expect(clean("<p>Example <span data-x='1' class='IPA'>ˈɛɡ</span> here.</p>")).toBe('Example here.');
+	});
+});
+
+describe('an unclosed "(" that the API did not cut', () => {
+	it('keeps the whole of a complete text', () => {
+		for (const text of [
+			'Foo is a band (formed 1990. They released X in 1991. They toured Europe in 1992 and split.',
+			'Foo had a hit :-( in 1990. They released X in 1991. They toured Europe.',
+		]) {
+			expect(cleanWikipediaBiographyExtract(`<p>${text}</p>`)).toEqual({ text, truncated: false });
+		}
+	});
+
+	it('keeps a stray "(" far from the end of a cut text and trims at the sentence', () => {
+		const head = `Foo had a hit :-( in 1990. ${prose(8)}`;
+		expect(cleanWikipediaBiographyExtract(`<p>${head} And then she went on to...</p>`)).toEqual({
+			text: head,
+			truncated: true,
+		});
+	});
+
+	it('drops a cut-off parenthetical near the end of a cut text, sentence ends inside included', () => {
+		const body = prose(3);
+		expect(
+			cleanWikipediaBiographyExtract(`<p>${body} Jana Beispiel (* 4. April 1998 in Musterst...</p>`),
+		).toEqual({ text: body, truncated: true });
+	});
+});
+
+describe('prefix rules', () => {
+	const en = wikipediaEnBiographyCleanup;
+	const de = wikipediaDeBiographyCleanup;
+
+	it('keep a parenthetical that only contains the word, or starts with it capitalised', () => {
+		expect(
+			clean(
+				'<p>Jane Example (born March 28, 1986) released her second album (Born to Shine, 2011) to acclaim.</p>',
+				{
+					rules: en,
+				},
+			),
+		).toBe('Jane Example released her second album (Born to Shine, 2011) to acclaim.');
+		expect(
+			clean('<p>Die Single (eigentlich als Scherz gedacht) und Y (im Jahr 1990) sind da.</p>', {
+				rules: de,
+			}),
+		).toBe('Die Single (eigentlich als Scherz gedacht) und Y (im Jahr 1990) sind da.');
+		expect(clean('<p>The song (a reborn hit; first born in 1990) sold.</p>', { rules: en })).toBe(
+			'The song (a reborn hit; first born in 1990) sold.',
+		);
+	});
+
+	it('remove a clause that opens one of the `;` parts, the name part with it', () => {
+		expect(clean('<p>Jane Example (Jane Doe; born 4 April 1998) sings.</p>', { rules: en })).toBe(
+			'Jane Example sings.',
+		);
+		expect(
+			clean('<p>Beispiel (<span class="IPA">ˈbaɪ̯</span>; * 1971; bürgerlich Max Muster) singt.</p>', {
+				rules: de,
+			}),
+		).toBe('Beispiel singt.');
+	});
+
+	it('match a whole word only', () => {
+		expect(
+			clean('<p>Die Halle (gebaut 1990) steht.</p>', { rules: { parentheticalPrefixes: ['geb'] } }),
+		).toBe('Die Halle (gebaut 1990) steht.');
+		expect(
+			clean('<p>Die Halle (geb 1990) steht.</p>', { rules: { parentheticalPrefixes: ['geb'] } }),
+		).toBe('Die Halle steht.');
+	});
+
+	it('match a text and a rule written in different Unicode normal forms', () => {
+		const decomposed = 'Beispiel (bu\u0308rgerlich Jana Muster) singt.';
+		expect(clean(`<p>${decomposed}</p>`, { rules: de })).toBe('Beispiel singt.');
+		expect(
+			clean('<p>Beispiel (bürgerlich Jana) singt.</p>', {
+				rules: { parentheticalPrefixes: ['bu\u0308rgerlich'] },
+			}),
+		).toBe('Beispiel singt.');
+	});
+
+	it('refuse a rule list that is not an array', () => {
+		expect(() => clean('<p>x (b) y.</p>', { rules: { parentheticalWords: 'born' as never } })).toThrow(
+			TypeError,
+		);
+		expect(() => clean('<p>x.</p>', { rules: { parentheticalPrefixes: '*' as never } })).toThrow(
+			TypeError,
+		);
+		expect(() => mergeWikipediaCleanupRules({ pronunciationWords: 'born' as never })).toThrow(TypeError);
+		expect(() =>
+			cleanWikipediaBiographyExtract('<p>x.</p>', { sentenceTerminators: '.!' as never }),
+		).toThrow(TypeError);
+		expect(() => cleanWikipediaBiographyExtract('<p>x.</p>', { closingMarks: '"' as never })).toThrow(
+			TypeError,
+		);
+	});
+});
+
+describe('scripts beyond Latin', () => {
+	it('removes the shell of a notation inside fullwidth parentheses', () => {
+		expect(clean('<p>例子（英語：<span class="IPA">ɾei</span>）是台灣歌手。</p>')).toBe(
+			'例子是台灣歌手。',
+		);
+		expect(clean('<p>例子（英語：<span class="IPA">ɾei</span>，1979年1月18日—），台灣歌手。</p>')).toBe(
+			'例子（1979年1月18日—），台灣歌手。',
+		);
+		expect(clean('<p>Example (German: <span class="IPA">ɾei</span>; born 1990) plays.</p>')).toBe(
+			'Example (born 1990) plays.',
+		);
+		expect(clean('<p>Example (born 1990; German: <span class="IPA">ɾei</span>) plays.</p>')).toBe(
+			'Example (born 1990) plays.',
+		);
+	});
+
+	it('ends a sentence on the default terminators of other scripts', () => {
+		for (const [text, kept] of [
+			['पहला वाक्य। दूसरा वाक्य और फिर', 'पहला वाक्य।'],
+			['هل هو مغنٍ؟ نعم، وهو أيضا', 'هل هو مغنٍ؟'],
+			['یہ ایک بینڈ ہے۔ اور پھر', 'یہ ایک بینڈ ہے۔'],
+			['すごい！それから', 'すごい！'],
+			['本当？それから', '本当？'],
+		]) {
+			expect(
+				cleanWikipediaBiographyExtract(`<p>${text}</p>`, { minLengthAfterSentenceTrim: 0 }).text,
+			).toBe(kept);
+		}
+	});
+
+	it('matches a rule word as a whole word next to letters without case', () => {
+		expect(clean('<p>זמרת (נולדה 1990) שרה.</p>', { rules: { parentheticalWords: ['נולד'] } })).toBe(
+			'זמרת (נולדה 1990) שרה.',
+		);
+		expect(clean('<p>가수 (출생지 서울) 노래.</p>', { rules: { parentheticalWords: ['출생'] } })).toBe(
+			'가수 (출생지 서울) 노래.',
+		);
+		expect(clean('<p>가수 (1990년 출생) 노래.</p>', { rules: { parentheticalWords: ['출생'] } })).toBe(
+			'가수 노래.',
+		);
+	});
+});
+
+describe('the sentence end behind closing marks', () => {
+	it('cuts behind a quotation that ends a sentence', () => {
+		const body = prose(3);
+		expect(
+			cleanWikipediaBiographyExtract(`<p>${body} He said "Go." Then he left and never came ba...</p>`),
+		).toEqual({ text: `${body} He said "Go."`, truncated: true });
+	});
+});
+
+describe('markup deletion rules', () => {
+	it('removes every heading level', () => {
+		for (const level of [1, 4, 5, 6]) {
+			expect(clean(`<p>First part.</p><h${level}>Career</h${level}><p>Second part.</p>`)).toBe(
+				'First part. Second part.',
+			);
+		}
+	});
+
+	it('takes an underscore-separated IPA class for a pronunciation aid', () => {
+		expect(clean('<p>Example <span class="IPA_label">German:</span> plays.</p>')).toBe('Example plays.');
+	});
+
+	it('removes nothing for a self-closed pronunciation element or heading', () => {
+		expect(clean('<p>Example <span class="IPA"/> plays rock.</p>')).toBe('Example plays rock.');
+		expect(clean('<p>Example <h2/> plays rock.</p>')).toBe('Example plays rock.');
+	});
+
+	it('does not count a self-closed element of the same name as a level', () => {
+		expect(clean('<p>Example <span class="IPA">ˈɛɡ <span/> zæm</span> plays rock.</p>')).toBe(
+			'Example plays rock.',
+		);
+	});
+
+	it('decodes entities in a title attribute before matching it', () => {
+		const html = '<p>Example (<i title="English&#32;pronunciation">ig-ZAM</i>) plays.</p>';
+		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Example plays.');
 	});
 });

@@ -8,6 +8,9 @@ export const DEFAULT_DAY_PUBLISH_LAG_DAYS = 2;
 
 const DAY_MS = 86_400_000;
 const FIRST_DAY_MS = Date.UTC(2015, 6, 1);
+/** The largest distance from the epoch a `Date` holds, in ms. */
+const MAX_DATE_MS = 8.64e15;
+const DAY_FORMAT = /^\d{8}$/;
 
 function pad2(value: number): string {
 	return String(value).padStart(2, '0');
@@ -48,6 +51,11 @@ function ordered(
 	end: number,
 	granularity: 'daily' | 'monthly',
 ): WikipediaResolvedPageviewWindow {
+	// A count or lag far enough out leaves the range of `Date` (NaN) or of four-digit years:
+	// such a day would travel as "NaNNaNNaN" in the request and the cache key.
+	if (!DAY_FORMAT.test(formatDay(start)) || !DAY_FORMAT.test(formatDay(end))) {
+		throw new RangeError('wikipedia: the pageview window lies outside the years 0000 to 9999.');
+	}
 	// Nothing exists before the first day; an earlier start only asks for buckets the API
 	// does not have.
 	const from = Math.max(start, FIRST_DAY_MS);
@@ -74,7 +82,9 @@ export function resolveWikipediaPageviewWindow(
 	now: number,
 	lags?: { monthPublishLagDays?: number; dayPublishLagDays?: number },
 ): WikipediaResolvedPageviewWindow {
-	if (!Number.isFinite(now)) throw new RangeError('wikipedia: `now` must be a time in epoch milliseconds.');
+	if (typeof now !== 'number' || !(Math.abs(now) <= MAX_DATE_MS)) {
+		throw new RangeError('wikipedia: `now` must be a time in epoch milliseconds.');
+	}
 
 	if (window.kind === 'range') {
 		const start = parseDay(window.start);
@@ -94,7 +104,8 @@ export function resolveWikipediaPageviewWindow(
 	if (window.kind === 'days') {
 		assertCount(window.count);
 		const lag = lagOf('dayPublishLagDays', lags?.dayPublishLagDays, DEFAULT_DAY_PUBLISH_LAG_DAYS);
-		const end = parseDay(formatDay(now - lag * DAY_MS)) as number;
+		// UTC midnight of the day the window ends on.
+		const end = Math.floor((now - lag * DAY_MS) / DAY_MS) * DAY_MS;
 		return ordered(end - (window.count - 1) * DAY_MS, end, 'daily');
 	}
 

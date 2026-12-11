@@ -47,15 +47,32 @@ function threshold(name: string, value: number): number {
 	return value;
 }
 
+/** Days with data asked for unless the call names `minDaysWithData`: half of the periods
+ *  (rounded up), at most this. */
+const DEFAULT_MIN_DAYS_WITH_DATA = 30;
+
 /** The options with their defaults. The defaults are a starting point measured on
  *  popular-music articles, not a definition: none of them is a provider fact. */
 export function resolveSpikeOptions(options?: WikipediaPageviewSpikeOptions): ResolvedSpikeOptions {
+	const recentDays = wholeDays('recentDays', options?.recentDays ?? 7);
+	const baselineDays = wholeDays('baselineDays', options?.baselineDays ?? 53);
+	const measuredDays = recentDays + baselineDays;
+	const minDaysWithData = threshold(
+		'minDaysWithData',
+		options?.minDaysWithData ?? Math.min(DEFAULT_MIN_DAYS_WITH_DATA, Math.ceil(measuredDays / 2)),
+	);
+	// The periods hold no more days than this: a larger minimum would answer null forever.
+	if (minDaysWithData > measuredDays) {
+		throw new RangeError(
+			`wikipedia: \`minDaysWithData\` (${String(minDaysWithData)}) exceeds the ${String(measuredDays)} days of \`recentDays\` and \`baselineDays\`.`,
+		);
+	}
 	return {
-		recentDays: wholeDays('recentDays', options?.recentDays ?? 7),
-		baselineDays: wholeDays('baselineDays', options?.baselineDays ?? 53),
+		recentDays,
+		baselineDays,
 		minRatio: threshold('minRatio', options?.minRatio ?? 2.5),
 		minRecentDailyAverage: threshold('minRecentDailyAverage', options?.minRecentDailyAverage ?? 50),
-		minDaysWithData: threshold('minDaysWithData', options?.minDaysWithData ?? 30),
+		minDaysWithData,
 	};
 }
 

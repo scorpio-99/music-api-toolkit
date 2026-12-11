@@ -1,4 +1,4 @@
-import { neverStale, staleOnErrorCovers } from '../core/index';
+import { deepFreeze, neverStale, staleOnErrorCovers } from '../core/index';
 import { isMusicBrainzId, wikidataIdFromMusicBrainzRelations } from '../musicbrainz/index';
 import { isWikidataQid, type WikidataReadOptions } from '../wikidata/index';
 import { appleArtistUrls, assertAppleArtistId } from './apple-urls';
@@ -10,6 +10,7 @@ import {
 	emptyLinks,
 	failedResult,
 	hostOfError,
+	isProgrammingError,
 	messageOfError,
 	partialResult,
 	partialSignal,
@@ -78,15 +79,46 @@ async function storedFoundCopy(
 	}
 }
 
+/** A partial result of the same item as a stored complete copy: the titles just read stay
+ *  (they are never replaced by older ones), and only the fields the failed reads may have
+ *  left `null` are taken from the copy. */
+function filledFromCopy(
+	fresh: IdentityArtistLinks,
+	copy: IdentityArtistLinks,
+	ageMs: number,
+	error: unknown,
+): IdentityArtistLinksResult {
+	let origin = fresh.origin ?? copy.origin;
+	// The country was read but its label was not: the copy's label of the same country.
+	if (origin !== null && origin.label === null && copy.origin?.qid === origin.qid) origin = copy.origin;
+	const links: IdentityArtistLinks = {
+		...fresh,
+		mbid: fresh.mbid ?? copy.mbid,
+		activeSince: fresh.activeSince ?? copy.activeSince,
+		origin,
+	};
+	return {
+		status: 'found',
+		links: deepFreeze(links),
+		partial: true,
+		stale: true,
+		staleAgeMs: ageMs,
+		error,
+	};
+}
+
 /**
  * One cached, joined resolve. A complete result (an item, or a definitive "none") is stored.
  * A partial one and a failure are not — the entry's lifetime would serve them as the complete
- * answer. Either is answered by a stored complete copy when there is one, even one past its
- * lifetime but no older than `ttl.maxStaleMs`, and the result says so (`stale`, `staleAgeMs`). This is the ONE place of the bridge and of the
- * Wikidata reads below it where an old copy answers a failure: the cache's own fallback is
- * off everywhere (`neverStale`), because it cannot tell a stored item from a stored miss.
- * Which lookups it answers is the bridge's `staleOnError`: by default not one made with
- * `refresh`, whose failure or partial result surfaces.
+ * answer. A failure is answered by a stored complete copy when there is one, even one past
+ * its lifetime but no older than `ttl.maxStaleMs`, and the result says so (`stale`,
+ * `staleAgeMs`); a partial result keeps its fresh titles and takes only the missing fields
+ * from such a copy. This is the ONE place of the bridge and of the Wikidata reads below it
+ * where an old copy answers a failure: the cache's own fallback is off everywhere
+ * (`neverStale`), because it cannot tell a stored item from a stored miss. Which lookups it
+ * answers is the bridge's `staleOnError`: by default not one made with `refresh`, whose
+ * failure or partial result surfaces. A `TypeError` or `RangeError` is a mistake in the code,
+ * not an outage: it rejects.
  */
 async function cachedLinks(
 	context: IdentityContext,
@@ -102,12 +134,13 @@ async function cachedLinks(
 			async () => {
 				const computed = await compute();
 				if (!computed.complete) throw partialSignal(computed.links, computed.error);
-				return computed.links;
+				return deepFreeze(computed.links);
 			},
 			{ refresh, staleIfError: neverStale },
 		);
 		return answeredResult(links);
 	} catch (error) {
+		if (isProgrammingError(error)) throw error;
 		const partial = error instanceof PartialLinksSignal ? error : null;
 		const reason: unknown = partial === null ? error : partial.reason;
 		const host = hostOfError(reason);
@@ -117,7 +150,11 @@ async function cachedLinks(
 		);
 		if (staleOnErrorCovers(context.staleOnError, refresh)) {
 			const stored = await storedFoundCopy(context, key, partial?.links.wikidataQid ?? null);
-			if (stored !== null) return staleResult(stored.links, stored.ageMs, reason);
+			if (stored !== null) {
+				return partial === null
+					? staleResult(stored.links, stored.ageMs, reason)
+					: filledFromCopy(partial.links, stored.links, stored.ageMs, reason);
+			}
 		}
 		return partial === null ? failedResult(reason) : partialResult(partial);
 	}
@@ -354,9 +391,11 @@ async function resolveByRoutes(
 		}
 	}
 
-	async function askByName(): Promise<IdentityArtistLinksResult | null> {
+	/** `mbid`: the MusicBrainz artist the identifier routes found for this Apple id, when
+	 *  they found one; the guard then refuses every act whose P434 names another. */
+	async function askByName(mbid: string | null): Promise<IdentityArtistLinksResult | null> {
 		const name = await artistName();
-		return name === '' ? null : resolveByName(context, appleArtistId, name, read);
+		return name === '' ? null : resolveByName(context, appleArtistId, name, read, mbid);
 	}
 
 	/** Whether a name match stored for this call's name may answer in place of MusicBrainz.
@@ -377,7 +416,8 @@ async function resolveByRoutes(
 		// name match never joins a resolve that skipped MusicBrainz. Once the match expires
 		// MusicBrainz is asked first again, and an identifier replaces the guess.
 		if (await nameMatchStands()) {
-			byName = await askByName();
+			// MusicBrainz is not asked, so no MBID is known: the stored guess answers as it is.
+			byName = await askByName(null);
 			if (byName !== null && byName.status === 'found') return byName;
 		}
 		return resolveIdentity(context, appleArtistId, true, read, trace, preset);
@@ -400,7 +440,10 @@ async function resolveByRoutes(
 	}
 
 	if (result.links.wikidataQid === null) {
-		if (nameWanted && byName === undefined && (await searchAnsweredNone())) byName = await askByName();
+		if (nameWanted && byName === undefined && (await searchAnsweredNone())) {
+			// A `none` names the MusicBrainz artist of this Apple id when MusicBrainz knew it.
+			byName = await askByName(result.status === 'none' ? result.links.mbid : null);
+		}
 		// A match, or a guard that did not answer. "No acceptable item" leaves what the
 		// identifier routes said.
 		if (byName !== null && byName !== undefined) result = byName;
@@ -430,7 +473,11 @@ export async function resolveArtistLinks(
 	const known =
 		knownQid === null ? null : await resolveEntityLinks(context, knownQid, readOptionsOf(options));
 	// A stored id is used without any search while it still leads to an article.
-	if (known !== null && known.status === 'found' && hasTitles(known.links)) return known;
+	if (known !== null && known.status === 'found' && hasTitles(known.links)) {
+		return mode === 'when-unbridged-or-no-mbid' && known.links.mbid === null
+			? withLookedUpMbid(context, id, known, options.refresh === true)
+			: known;
+	}
 
 	const result = await resolveByRoutes(context, id, mode, options);
 	if (known === null) return result;
@@ -443,5 +490,31 @@ export async function resolveArtistLinks(
 	// both sides answered.
 	if (known.status === 'failed') return failedResult(known.error);
 	if (result.status === 'failed') return result;
+	// The MBID the Apple id led to stays with the answer, behind the item's own P434.
+	if (known.links.mbid === null && result.links.mbid !== null) {
+		return { ...known, links: deepFreeze({ ...known.links, mbid: result.links.mbid }) };
+	}
 	return known;
+}
+
+/** The item a caller holds, without a P434, in the mode that asks MusicBrainz for the MBID of
+ *  such an item: the same one cached lookup as without `knownQid`. Its failure costs the MBID
+ *  alone (`partial`), never the titles. */
+async function withLookedUpMbid(
+	context: IdentityContext,
+	appleArtistId: string,
+	known: IdentityArtistLinksResult,
+	refresh: boolean,
+): Promise<IdentityArtistLinksResult> {
+	try {
+		const mbid = await musicBrainzArtistId(context, appleArtistId, refresh);
+		return mbid === null ? known : { ...known, links: deepFreeze({ ...known.links, mbid }) };
+	} catch (error) {
+		if (isProgrammingError(error)) throw error;
+		context.logger.warn(
+			`identity: an optional read for ${appleArtistId} got no answer from ${hostOfError(error)}: ${messageOfError(error)}`,
+			{ subject: appleArtistId, host: hostOfError(error), error },
+		);
+		return { ...known, partial: true, error: known.error ?? error };
+	}
 }

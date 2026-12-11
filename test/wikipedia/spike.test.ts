@@ -167,7 +167,9 @@ describe('measureWikipediaPageviewSpike', () => {
 		expect(measureWikipediaPageviewSpike(series)?.spiking).toBe(true);
 		expect(measureWikipediaPageviewSpike(series, { minRatio: 3.5 })?.spiking).toBe(false);
 		expect(measureWikipediaPageviewSpike(series, { minRecentDailyAverage: 301 })?.spiking).toBe(false);
-		expect(measureWikipediaPageviewSpike(series, { minDaysWithData: 61 })).toBeNull();
+		expect(measureWikipediaPageviewSpike(series, { minDaysWithData: 60 })?.spiking).toBe(true);
+		// More days than the periods hold could never be met: a mistake, not "no judgement".
+		expect(() => measureWikipediaPageviewSpike(series, { minDaysWithData: 61 })).toThrow(RangeError);
 
 		const quiet = [steps(30, 10)];
 		expect(measureWikipediaPageviewSpike(quiet)?.spiking).toBe(false);

@@ -140,6 +140,14 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		throw configError('`wikidata` is required: pass the client from `createWikidataClient`.');
 	}
 	assertKnownFields('', config, CONFIG_FIELDS);
+	const { musicbrainz } = config;
+	if (
+		musicbrainz !== undefined &&
+		(typeof musicbrainz?.findArtistIdsByUrls !== 'function' ||
+			typeof musicbrainz.getArtistUrlRelations !== 'function')
+	) {
+		throw configError('`musicbrainz` must be the client from `createMusicBrainzClient`, or left out.');
+	}
 	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
 	const languages = resolveLanguages(config.languages);
 	const homeWikiByCountry = resolveHomeWikis(config.homeWikiByCountry);
@@ -147,7 +155,7 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 
 	const context: IdentityContext = {
 		wikidata,
-		musicbrainz: config.musicbrainz,
+		musicbrainz,
 		cache: resolveCache(config.cache),
 		logger: safeLogger(config.logger),
 		languages,
