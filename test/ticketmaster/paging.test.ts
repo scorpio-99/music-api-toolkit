@@ -211,14 +211,31 @@ describe('the deep-paging cap in the client', () => {
 	it('stops at maxItems, rounded up to whole pages, and says so', async () => {
 		const { client, calls } = testClient(({ params }) => {
 			const page = Number(params.get('page') ?? '0');
-			const events = Array.from({ length: 100 }, (_, index) =>
+			const events = Array.from({ length: Number(params.get('size')) }, (_, index) =>
 				rawEvent({ id: `E${String(page)}-${String(index)}` }),
 			);
 			return respond(200, eventsBody(events));
 		});
+		const list = await settle(client.listEvents({ countryCode: 'DE' }, { maxItems: 250 }));
+		expect(calls.map((call) => call.params.get('size'))).toEqual(['200', '200']);
+		expect(list.events).toHaveLength(400);
+		expect(list.truncated).toBe(true);
+	});
+
+	it('asks for one page of maxItems when it fits into the largest page', async () => {
+		const { client, calls } = testClient(({ params }) =>
+			respond(
+				200,
+				eventsBody(
+					Array.from({ length: Number(params.get('size')) }, (_, index) =>
+						rawEvent({ id: `E${String(index)}` }),
+					),
+				),
+			),
+		);
 		const list = await settle(client.listEvents({ countryCode: 'DE' }, { maxItems: 150 }));
-		expect(calls).toHaveLength(2);
-		expect(list.events).toHaveLength(200);
+		expect(calls.map((call) => call.params.get('size'))).toEqual(['150']);
+		expect(list.events).toHaveLength(150);
 		expect(list.truncated).toBe(true);
 	});
 });

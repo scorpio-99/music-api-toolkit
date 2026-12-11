@@ -10,6 +10,7 @@ import { resourceId } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawAttraction, TicketmasterRawCollection } from './raw';
 import { toTicketmasterAttraction } from './transform';
+import { requestOptionsOf } from './transport';
 
 const SEARCH_PAGE_SIZE = 20;
 
@@ -36,10 +37,8 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 			keys.imageKey('attractions:search', params),
 			config.ttl.searchMs,
 			async () => {
-				const data = (await transport.get('/attractions.json', params, {
-					priority: options?.priority,
-					retry: options?.retry,
-				})) as TicketmasterRawCollection<'attractions', TicketmasterRawAttraction> | null | undefined;
+				const data = (await transport.get('/attractions.json', params, requestOptionsOf(options))) as
+					TicketmasterRawCollection<'attractions', TicketmasterRawAttraction> | null | undefined;
 				const raw = Array.isArray(data?._embedded?.attractions) ? data._embedded.attractions : [];
 				const items = raw
 					.filter((attraction) => typeof attraction?.id === 'string' && attraction.id !== '')
@@ -64,7 +63,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 				const data = (await transport.get(
 					`/attractions/${encodeURIComponent(attractionId)}.json`,
 					{ locale: config.locale },
-					{ priority: options?.priority, retry: options?.retry, goneIsNull: true },
+					{ ...requestOptionsOf(options), goneIsNull: true },
 				)) as TicketmasterRawAttraction | null;
 				if (data === null) return null;
 				return toTicketmasterAttraction(data, { images: config.images });

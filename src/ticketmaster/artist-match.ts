@@ -21,6 +21,7 @@ import type { TicketmasterParams } from './params';
 import type { TicketmasterRawAttraction, TicketmasterRawCollection } from './raw';
 import type { StoreResult } from './store';
 import { toTicketmasterAttraction } from './transform';
+import { requestOptionsOf } from './transport';
 import { TICKETMASTER_TRIBUTE_PATTERN, isTicketmasterTributeAct } from './tribute';
 import { wordIndexOf } from './words';
 
@@ -231,10 +232,8 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 			keys.key('attraction-candidates', nameParams(name, params)),
 			config.ttl.attractionCandidatesMs,
 			async () => {
-				const data = (await transport.get('/attractions.json', params, {
-					priority: options?.priority,
-					retry: options?.retry,
-				})) as TicketmasterRawCollection<'attractions', TicketmasterRawAttraction> | null | undefined;
+				const data = (await transport.get('/attractions.json', params, requestOptionsOf(options))) as
+					TicketmasterRawCollection<'attractions', TicketmasterRawAttraction> | null | undefined;
 				const raw = Array.isArray(data?._embedded?.attractions) ? data._embedded.attractions : [];
 				// A record without an id stays in (as `id: ''`): `matchTicketmasterAttraction` needs to see it.
 				return raw
@@ -400,10 +399,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		// re-reading it would cost one more request per artist. The resolve is therefore a plain
 		// read here, stored copy and stale answer included; `resolveAttraction` is the method
 		// that takes `refresh` for the candidates.
-		const { match, genres: askedGenres } = await resolve(artist, {
-			priority: options?.priority,
-			retry: options?.retry,
-		});
+		const { match, genres: askedGenres } = await resolve(artist, requestOptionsOf(options));
 		if (match !== null) {
 			const list = await events.getEventsByAttraction(match.attraction.id, options);
 			return { match, source: 'attraction', events: list.events, truncated: list.truncated };

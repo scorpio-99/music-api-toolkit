@@ -95,8 +95,12 @@ interface Flight {
 export function createTicketmasterStore(cache: Cache, options: TicketmasterStoreOptions): TicketmasterStore {
 	const { maxStaleMs, staleOnError, now, onStale } = options;
 	/** An entry expires at a fixed instant set when its value was FETCHED; a read never moves
-	 *  it. */
-	const memo = createLru<{ value: unknown; expiresAt: number }>(options.keep ? SEARCH_MEMO_ENTRIES : 0);
+	 *  it, and an expired entry is dropped (it never answers again, so it must not hold a place
+	 *  a live entry needs). */
+	const memo = createLru<{ value: unknown; expiresAt: number }>(options.keep ? SEARCH_MEMO_ENTRIES : 0, {
+		isDead: ({ expiresAt }) => expiresAt <= now(),
+		now,
+	});
 	/** One flight per key for BOTH layers, registered before any await: joined callers get the
 	 *  outcome of the same request, whatever the injected cache does about de-duplication. */
 	const flights = new Map<string, Flight>();
@@ -215,7 +219,7 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 	): Promise<StoreResult<T>> {
 		if (refresh !== true) {
 			const entry = memo.get(key);
-			if (entry !== undefined && entry.expiresAt > now()) {
+			if (entry !== undefined) {
 				return Promise.resolve({ value: entry.value as T, fromNetwork: false });
 			}
 		}

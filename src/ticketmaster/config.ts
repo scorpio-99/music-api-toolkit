@@ -6,7 +6,7 @@ import {
 	resolveStaleOnError,
 	silentLogger,
 } from '../core/index';
-import type { Cache, FetchLike, Logger, StaleOnError } from '../core/index';
+import type { Cache, FetchLike, Logger, StaleOnError, StallBreakerOptions } from '../core/index';
 import { guardLogger } from './callback';
 import { TICKETMASTER_PROVIDER } from './errors';
 import { resolveTicketmasterGenreRules } from './genre-conflict';
@@ -36,30 +36,39 @@ export interface TicketmasterRateLimitConfig {
 	 *  burst and is rejected although the count is in budget. The core limiter adds its safety
 	 *  margin (`DEFAULT_RATE_MARGIN_MS`) to a positive gap and to the one-second window. */
 	minSpacingMs?: number;
-	/** Pause of every lane after a per-second 429. Default 1000. */
+	/** The least pause of every lane after a per-second 429 (the shared pause is the longer of
+	 *  this and the one `retry` sets). Default 1000. */
 	spikeCooldownMs?: number;
-	/** Pause after a 429 with no classifiable body. Default 1500. */
+	/** The same after a 429 with no classifiable body. Default 1500. */
 	unknownCooldownMs?: number;
 	/** Quota block when a day-budget 429 carries no usable reset. Default 30 min. */
 	quotaBlockFallbackMs?: number;
 }
 
-/** When one request is sent again. Every re-send is a counted call against the day budget. */
+/** When one request is sent again. Every re-send is a counted call against the day budget.
+ *  ONE loop counts both kinds of re-send: a request is sent at most `max(attempts,
+ *  throttleAttempts)` times in all. */
 export interface TicketmasterRetryConfig {
 	/** Sends of one request that ends in a 5xx, a timeout or a network failure, the first
-	 *  included. A whole number >= 1. Default 2; 1 never re-sends. */
+	 *  included. A whole number >= 1. Default 2; 1 never re-sends. A request that timed out
+	 *  while still queued (`maxQueueMs`) was never sent and is not sent again. */
 	attempts: number;
 	/** The wait before the first such re-send; it doubles per attempt (plus up to 500 ms of
-	 *  jitter). Default 500. */
+	 *  jitter). A `Retry-After` the answer names replaces it. Default 500. */
 	baseDelayMs: number;
-	/** The longest wait before any re-send, the ones after a 429 included. Default 10 000. */
+	/** The longest wait before any re-send, and the longest a request waits for the shared
+	 *  pause after a throttle answer: a request that would wait longer is not sent but refused
+	 *  (`RateLimitError` with `retryAfterMs`), and an answer whose `Retry-After` exceeds it is
+	 *  not re-sent. Default 10 000. */
 	maxDelayMs: number;
 	/** Sends of one request that is answered with a per-second or unclassified 429, the first
 	 *  included (a spent day quota is never re-sent). A whole number >= 1. Default 4. */
 	throttleAttempts: number;
-	/** The wait after such a 429 grows linearly: this figure times the number of sends so far,
-	 *  capped by `maxDelayMs`. Default 2000: the per-second window must have passed for every
-	 *  caller of the key, not only for this one. */
+	/** After such a 429 EVERY request of the client pauses (one pause for the instance, not one
+	 *  per request): for the `Retry-After` when the answer names one, else for this figure,
+	 *  doubling with each further throttle answer (answers to requests sent before the pause
+	 *  began do not double it) up to `maxDelayMs`; at least the cool-down of `rateLimit`.
+	 *  Default 2000. */
 	throttleBaseDelayMs: number;
 }
 
@@ -137,8 +146,21 @@ export interface TicketmasterClientConfig {
 	 *  `TICKETMASTER_MUSIC_SEGMENT_ID`; `null` removes the pin (sports, theatre and film
 	 *  listings then come back too). */
 	segmentId?: string | null;
-	/** Per-request timeout, body read included. Greater than 0. Default 15 000. */
+	/** Per-request timeout, body read included, from the moment the request is sent: time
+	 *  spent queued is not part of it (`maxQueueMs` bounds that). Greater than 0. Default
+	 *  15 000. */
 	timeoutMs?: number;
+	/** The longest ONE request may wait for its turn (pacing, a shared pause) before it is sent.
+	 *  A request still waiting then is taken out of the queue and rejects with `TimeoutError`
+	 *  (`queued: true`), unsent and not re-sent. A positive number of ms, or `false` for no
+	 *  bound. Default `false`. A read can set its own (`maxQueueMs` of the read options). */
+	maxQueueMs?: number | false;
+	/** After `failures` requests in a row that timed out or lost their connection, every
+	 *  request is refused at once with `StalledError` (nothing sent) for `cooldownMs`; the next
+	 *  request after that probes the host. Without it, reads queued behind a host that accepts
+	 *  and never answers each cost their caller a full timeout, one after the other. Default
+	 *  `{ failures: 2, cooldownMs: 10 000 }`; `false` switches it off. */
+	stallBreaker?: StallBreakerOptions | false;
 	/** The pacing of this instance's requests. Default: 2 per second, 500 ms apart (see the
 	 *  fields). The budget belongs to the KEY, so the figures hold only when one instance uses
 	 *  it. */
@@ -220,6 +242,8 @@ export interface ResolvedTicketmasterConfig {
 	locale: string;
 	segmentId: string | null;
 	timeoutMs: number;
+	maxQueueMs: number | false;
+	stallBreaker: StallBreakerOptions | false | undefined;
 	rateLimit: Required<TicketmasterRateLimitConfig>;
 	retry: TicketmasterRetryConfig;
 	ttl: TicketmasterTtlConfig;
@@ -266,6 +290,8 @@ const CONFIG_FIELDS: readonly string[] = [
 	'locale',
 	'segmentId',
 	'timeoutMs',
+	'maxQueueMs',
+	'stallBreaker',
 	'rateLimit',
 	'retry',
 	'ttl',
@@ -471,6 +497,12 @@ function images(value: TicketmasterImageSelection | undefined): TicketmasterImag
 	return value;
 }
 
+/** A bound on the time a request waits for its turn: a positive number (`Infinity` is no
+ *  bound) or `false`. */
+export function isQueueBound(value: unknown): value is number | false {
+	return value === false || (typeof value === 'number' && value > 0);
+}
+
 function keywordFallbackPageSize(value: number | undefined): number {
 	const resolved = positiveInteger('keywordFallbackPageSize', value, 50);
 	if (resolved > 200) fail('`keywordFallbackPageSize` must be a whole number from 1 to 200.');
@@ -497,7 +529,12 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 		fail('`rateLimit.maxPerSecond` must be a positive integer.');
 	}
 	const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-	if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) fail('`timeoutMs` must be a positive number.');
+	if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+		fail('`timeoutMs` must be a positive number.');
+	}
+	const maxQueueMs = config.maxQueueMs === undefined ? false : config.maxQueueMs;
+	if (!isQueueBound(maxQueueMs)) fail('`maxQueueMs` must be a positive number or false.');
+	if (config.stallBreaker === null) fail('`stallBreaker` must be an object or false.');
 	const now = config.now ?? Date.now;
 	if (typeof now !== 'function') fail('`now` must be a function returning epoch milliseconds.');
 
@@ -513,6 +550,8 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 		locale: nonEmptyString('locale', config.locale, '*'),
 		segmentId: segmentId(config.segmentId),
 		timeoutMs,
+		maxQueueMs,
+		stallBreaker: config.stallBreaker,
 		rateLimit: {
 			maxPerSecond,
 			minSpacingMs: nonNegative(

@@ -15,6 +15,8 @@ function limiterWith(overrides: Partial<TicketmasterLimiterOptions> = {}) {
 		spikeCooldownMs: 1000,
 		unknownCooldownMs: 1500,
 		quotaBlockFallbackMs: 30 * 60 * 1000,
+		// The kind's cool-down alone: the throttle's own growing delay is tested in transport.
+		throttle: { baseDelayMs: 0, maxDelayMs: 0 },
 		...overrides,
 	});
 }
@@ -110,7 +112,7 @@ describe('the Ticketmaster limiter', () => {
 	it('pauses briefly after a spike and then continues', async () => {
 		const limiter = limiterWith();
 		await limiter.acquire();
-		limiter.cooldown('spike');
+		limiter.throttled('spike');
 		let dispatched = false;
 		void limiter.acquire().then(() => {
 			dispatched = true;
@@ -123,7 +125,7 @@ describe('the Ticketmaster limiter', () => {
 
 	it('pauses longer after an unclassified 429', async () => {
 		const limiter = limiterWith();
-		limiter.cooldown('unknown');
+		limiter.throttled('unknown');
 		let dispatched = false;
 		void limiter.acquire().then(() => {
 			dispatched = true;
@@ -145,7 +147,7 @@ describe('the Ticketmaster limiter', () => {
 
 	it('schedules ONE finite wait for a cooldown with an empty window (no busy loop)', async () => {
 		const limiter = limiterWith();
-		limiter.cooldown('spike');
+		limiter.throttled('spike');
 		let dispatched = false;
 		void limiter.acquire().then(() => {
 			dispatched = true;

@@ -30,6 +30,7 @@ import type { EventParams, TicketmasterParams } from './params';
 import type { TicketmasterRawCollection, TicketmasterRawEvent, TicketmasterRawPage } from './raw';
 import type { StoreResult } from './store';
 import { toTicketmasterEvent, toTicketmasterEvents } from './transform';
+import { requestOptionsOf } from './transport';
 import { collapseTicketmasterUpsells } from './upsell';
 
 /** Ids per `/events` request. `attractionId` takes a comma-separated list; 50 keep the URL
@@ -37,7 +38,14 @@ import { collapseTicketmasterUpsells } from './upsell';
 const ATTRACTION_IDS_PER_REQUEST = 50;
 /** Venue ids per count request: few enough that a busy chunk stays inside the paging cap. */
 const VENUE_IDS_PER_COUNT_REQUEST = 15;
+/** One page of `searchEvents` when the query names no size, and the default bound of
+ *  `getEventsNear`. */
 const LIST_PAGE_SIZE = 100;
+/** The page of a list read to its end: the API's largest page (`size` up to 200, as this
+ *  module states the Discovery API's limit; not checked against a live response), so a drain
+ *  takes half the requests (and half the day budget) it would at 100. The deep-paging cap
+ *  allows the same 1 000 events either way. */
+const DRAIN_PAGE_SIZE = 200;
 
 /** What a list key stores: the transformed events as the API sent them (not collapsed, the
  *  undated ones included), so one entry serves every option set of the caller. */
@@ -119,13 +127,11 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 	/** ONE `/events` page as the API sent it, with each record mapped by `map`. */
 	async function fetchPageOf<T>(
 		params: TicketmasterParams,
-		request: Pick<TicketmasterReadOptions, 'priority' | 'retry'> | undefined,
+		request: TicketmasterReadOptions | undefined,
 		map: (records: readonly TicketmasterRawEvent[]) => T[],
 	): Promise<PageBatch<T> & { received: number; page?: TicketmasterRawPage }> {
-		const data = (await transport.get('/events.json', params, {
-			priority: request?.priority,
-			retry: request?.retry,
-		})) as TicketmasterRawCollection<'events', TicketmasterRawEvent> | null | undefined;
+		const data = (await transport.get('/events.json', params, requestOptionsOf(request))) as
+			TicketmasterRawCollection<'events', TicketmasterRawEvent> | null | undefined;
 		// A collection without `_embedded` is an empty page, not an error.
 		const raw = Array.isArray(data?._embedded?.events) ? data._embedded.events : [];
 		const batch: PageBatch<T> & { received: number; page?: TicketmasterRawPage } = {
@@ -144,7 +150,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 	/** The transformed events of ONE `/events` page. */
 	function fetchEventPage(
 		params: TicketmasterParams,
-		request?: Pick<TicketmasterReadOptions, 'priority' | 'retry'>,
+		request?: TicketmasterReadOptions,
 	): Promise<EventPage> {
 		return fetchPageOf(params, request, (raw) => toTicketmasterEvents(raw, { images: config.images }));
 	}
@@ -232,7 +238,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 	async function drain(
 		built: EventParams,
 		maxItems: number | undefined,
-		request: Pick<TicketmasterReadOptions, 'priority' | 'retry'> | undefined,
+		request: TicketmasterReadOptions | undefined,
 	): Promise<Omit<StoredEventList, 'fetchedAt'>> {
 		const collected = await drainPages(
 			built,
@@ -271,7 +277,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		options: TicketmasterListOptions | undefined,
 	): Promise<StoreResult<StoredEventList>> {
 		const maxItems = maxItemsOf(options?.maxItems);
-		const size = clampPageSize(query.size, Math.min(maxItems ?? LIST_PAGE_SIZE, LIST_PAGE_SIZE));
+		const size = clampPageSize(query.size, Math.min(maxItems ?? DRAIN_PAGE_SIZE, DRAIN_PAGE_SIZE));
 		const built = paramsOf(query, size);
 		const keyParams =
 			maxItems === undefined ? built.keyParams : { ...built.keyParams, '~maxItems': String(maxItems) };
@@ -487,7 +493,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 					const data = (await transport.get(
 						`/events/${encodeURIComponent(id)}.json`,
 						{ locale: config.locale },
-						{ priority: options?.priority, retry: options?.retry, goneIsNull: true },
+						{ ...requestOptionsOf(options), goneIsNull: true },
 					)) as TicketmasterRawEvent | null;
 					// `null` is GONE (404 / 410) and nothing else: a caller marks a saved event as
 					// delisted on it, so no other failure may arrive here as `null` (the transport
@@ -526,7 +532,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		const query: TicketmasterEventQuery = { sort: 'date,asc', upcomingOnly: true };
 		// The tally is collapsed before it is stored, so the collapse setting is part of the key.
 		const key = keys.collapseKey('venue-counts', {
-			...paramsOf(query).keyParams,
+			...paramsOf(query, DRAIN_PAGE_SIZE).keyParams,
 			venueId: ids.join(','),
 		});
 		const { value } = await store.cached<TicketmasterVenueEventCounts>(
@@ -539,7 +545,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 				let truncated = false;
 				for (const venueId of chunk(ids, VENUE_IDS_PER_COUNT_REQUEST)) {
 					const drained = await drainPages(
-						paramsOf({ ...query, venueId }),
+						paramsOf({ ...query, venueId }, DRAIN_PAGE_SIZE),
 						undefined,
 						(params) => fetchPageOf(params, options, countedEvents),
 						({ event }) => (event.id === '' ? undefined : event.id),
