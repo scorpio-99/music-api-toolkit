@@ -5,11 +5,12 @@
 //   node examples/sign-apple-music-token.mjs <team-id> <key-id> <path-to-AuthKey.p8> [days]
 import { readFile } from 'node:fs/promises';
 import {
-	APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS,
+	APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS,
 	decodeAppleMusicDeveloperToken,
 	signAppleMusicDeveloperToken,
 } from 'music-api-toolkit/apple-music';
 
+const DAY_MS = 86_400_000;
 const [teamId, keyId, keyPath, days = '30'] = process.argv.slice(2);
 
 if (!teamId || !keyId || !keyPath) {
@@ -27,13 +28,13 @@ if (!teamId || !keyId || !keyPath) {
 }
 
 try {
-	const expiresInSeconds = Math.round(Number(days) * 24 * 60 * 60);
-	if (!Number.isFinite(expiresInSeconds) || expiresInSeconds < 1) {
+	const expiresInMs = Math.round(Number(days) * DAY_MS);
+	if (!Number.isFinite(expiresInMs) || expiresInMs < 1_000) {
 		throw new RangeError('`days` must be a positive number.');
 	}
-	if (expiresInSeconds > APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS) {
+	if (expiresInMs > APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS) {
 		throw new RangeError(
-			`Apple accepts at most ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS} seconds (about 182 days).`,
+			`Per Apple's documentation a token lives at most ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS / 1000} seconds (about 182 days).`,
 		);
 	}
 
@@ -41,15 +42,15 @@ try {
 		teamId,
 		keyId,
 		privateKeyPem: await readFile(keyPath, 'utf8'),
-		expiresInSeconds,
+		expiresInMs,
 		// One minute back, so a clock that runs slightly ahead does not put `iat` in the future.
-		issuedAt: Math.floor(Date.now() / 1000) - 60,
+		issuedAtMs: Date.now() - 60_000,
 	});
 
-	const expiresAt = decodeAppleMusicDeveloperToken(token)?.expiresAt;
-	if (expiresAt !== undefined) {
+	const expiresAtMs = decodeAppleMusicDeveloperToken(token)?.expiresAtMs;
+	if (expiresAtMs !== undefined) {
 		// stderr, so that stdout carries the token alone and can be piped.
-		console.error(`Expires: ${new Date(expiresAt * 1000).toISOString()}`);
+		console.error(`Expires: ${new Date(expiresAtMs).toISOString()}`);
 	}
 	console.log(token);
 } catch (error) {

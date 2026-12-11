@@ -2,10 +2,12 @@
 // Needs no API key: Wikidata and Wikipedia only ask for a User-Agent with a contact.
 //
 //   node examples/artist-biography.mjs <apple-artist-id> <contact-url-or-email> [languages]
+import { createRequire } from 'node:module';
+import { isRateLimitError } from 'music-api-toolkit';
 import { createIdentityBridge } from 'music-api-toolkit/identity';
 import { createWikidataClient } from 'music-api-toolkit/wikidata';
 import { createWikimediaClient } from 'music-api-toolkit/wikimedia';
-import { createWikipediaClient, wikipediaEnBiographyCleanup } from 'music-api-toolkit/wikipedia';
+import { WIKIPEDIA_EN_BIOGRAPHY_CLEANUP, createWikipediaClient } from 'music-api-toolkit/wikipedia';
 
 const [appleArtistId, contact, languageList = 'en'] = process.argv.slice(2);
 
@@ -24,14 +26,15 @@ if (!appleArtistId || !contact) {
 
 try {
 	const languages = languageList.split(',').map((language) => language.trim());
-	const userAgent = { name: 'music-api-toolkit-example', version: '0.1.0', contact };
+	const { version } = createRequire(import.meta.url)('music-api-toolkit/package.json');
+	const userAgent = { name: 'music-api-toolkit-example', version, contact };
 	// ONE Wikimedia client for both modules: its limits are counted per instance.
 	const wikimedia = createWikimediaClient({ userAgent });
 	const identity = createIdentityBridge({ wikidata: createWikidataClient({ wikimedia }), languages });
 	const wikipedia = createWikipediaClient({
 		wikimedia,
 		languages,
-		biography: { cleanup: { en: wikipediaEnBiographyCleanup } },
+		biography: { cleanup: { en: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP } },
 	});
 
 	const found = await identity.getArticleTitles(appleArtistId, { priority: 'high' });
@@ -47,23 +50,28 @@ try {
 		const { articleUrl, license, truncated } = biography.attribution;
 		console.log(biography.text);
 		console.log('');
-		// Wikipedia text is CC BY-SA 4.0: link the article, name the licence, say it was changed.
+		// Wikipedia text is CC BY-SA 4.0. The line below links the article, names the licence and
+		// says the text was changed; the licence's other conditions (ShareAlike, author credit)
+		// are yours to check.
 		console.log(
 			`${truncated ? 'Adapted and shortened' : 'Adapted'} from the Wikipedia article ` +
 				`"${biography.title}" (${articleUrl}), licensed ${license.id} (${license.url}).`,
 		);
 	}
 
-	const articles = Object.entries(found.titles).map(([lang, title]) => ({ lang, title }));
-	const pageviews = await wikipedia.getPageviewTotal(articles);
+	const pageviews = await wikipedia.getPageviewTotal({ titles: found.titles });
 	console.log('');
 	console.log(
 		`Pageviews ${pageviews.window.start} to ${pageviews.window.end}: ${pageviews.total.toLocaleString('en')}`,
 	);
 	for (const edition of pageviews.editions) {
-		console.log(`  ${edition.article.lang}: ${edition.total.toLocaleString('en')}`);
+		console.log(`  ${edition.article.language}: ${edition.total.toLocaleString('en')}`);
 	}
 } catch (error) {
-	console.error(error instanceof Error ? error.message : error);
+	if (isRateLimitError(error) && error.retryAfterMs !== undefined) {
+		console.error(`${error.message} (retry in ${Math.ceil(error.retryAfterMs / 1000)} s)`);
+	} else {
+		console.error(error instanceof Error ? error.message : error);
+	}
 	process.exit(1);
 }

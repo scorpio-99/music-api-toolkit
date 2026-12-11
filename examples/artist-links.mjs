@@ -2,6 +2,8 @@
 // Needs no API key: Wikidata and MusicBrainz only ask for a User-Agent with a contact.
 //
 //   node examples/artist-links.mjs <apple-artist-id> <contact-url-or-email> [languages]
+import { createRequire } from 'node:module';
+import { isRateLimitError } from 'music-api-toolkit';
 import { createIdentityBridge } from 'music-api-toolkit/identity';
 import { createMusicBrainzClient } from 'music-api-toolkit/musicbrainz';
 import { createWikidataClient } from 'music-api-toolkit/wikidata';
@@ -23,29 +25,30 @@ if (!appleArtistId || !contact) {
 }
 
 try {
-	const userAgent = { name: 'music-api-toolkit-example', version: '0.1.0', contact };
+	const { version } = createRequire(import.meta.url)('music-api-toolkit/package.json');
+	const userAgent = { name: 'music-api-toolkit-example', version, contact };
 	const wikimedia = createWikimediaClient({ userAgent });
 	const identity = createIdentityBridge({
 		wikidata: createWikidataClient({ wikimedia }),
-		musicbrainz: createMusicBrainzClient({ userAgent }),
+		musicBrainz: createMusicBrainzClient({ userAgent }),
 		languages: languages.split(',').map((language) => language.trim()),
 	});
 
 	const result = await identity.resolveArtistLinks(appleArtistId, {
 		priority: 'high',
-		musicBrainz: 'when-unbridged-or-no-mbid',
+		musicBrainzMode: 'when-unbridged-or-no-mbid',
 	});
 
 	if (result.status === 'failed') {
 		console.error('No route answered; try again later.');
-		console.error(result.error instanceof Error ? result.error.message : result.error);
+		reportError(result.error);
 		process.exit(1);
 	}
 	if (result.status === 'none') {
 		console.log('No Wikidata item is linked to this Apple Music artist id.');
 	} else {
 		const { links } = result;
-		console.log(`Wikidata item:   ${links.wikidataQid} (matched by ${links.matchedBy})`);
+		console.log(`Wikidata item:   ${links.qid} (matched by ${links.matchedBy})`);
 		console.log(`MusicBrainz id:  ${links.mbid ?? 'none'}`);
 		console.log(`Active since:    ${links.activeSince ?? 'unknown'}`);
 		console.log(`Origin:          ${links.origin?.label ?? links.origin?.qid ?? 'unknown'}`);
@@ -56,6 +59,14 @@ try {
 		if (result.partial) console.log('Some optional fields did not load; run again to complete them.');
 	}
 } catch (error) {
-	console.error(error instanceof Error ? error.message : error);
+	reportError(error);
 	process.exit(1);
+}
+
+function reportError(error) {
+	if (isRateLimitError(error) && error.retryAfterMs !== undefined) {
+		console.error(`${error.message} (retry in ${Math.ceil(error.retryAfterMs / 1000)} s)`);
+	} else {
+		console.error(error instanceof Error ? error.message : error);
+	}
 }
