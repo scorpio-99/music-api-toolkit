@@ -106,9 +106,9 @@ describe('apple-music retry lane', () => {
 		expect(fake.calls).toHaveLength(2);
 	});
 
-	it('adds jitter within jitterMs on top of the delay', async () => {
+	it('adds jitter within jitterMs on top of the back-off of a status that is no throttle answer', async () => {
 		vi.spyOn(Math, 'random').mockReturnValue(0.5);
-		const fake = fakeFetch([{ status: 503 }, OK]);
+		const fake = fakeFetch([{ status: 500 }, OK]);
 		const result = testClient(fake.fetch, { retry: { jitterMs: 400 } }).getAlbum('5001');
 		await vi.advanceTimersByTimeAsync(699);
 		expect(fake.calls).toHaveLength(1);
@@ -167,7 +167,7 @@ describe('apple-music retry lane', () => {
 
 	it('gives its slot back during the back-off', async () => {
 		const fake = fakeFetch([
-			{ match: '/albums/1', status: 503 },
+			{ match: '/albums/1', status: 500 },
 			{ match: '/albums/2', body: page([album({ id: '2' })]) },
 			OK,
 		]);
@@ -183,9 +183,9 @@ describe('apple-music retry lane', () => {
 		expect(fake.calls).toHaveLength(3);
 	});
 
-	it('lets a request that arrives during the back-off through at once', async () => {
+	it('lets a request that arrives during the back-off of a 500 through at once', async () => {
 		const fake = fakeFetch([
-			{ match: '/albums/1', status: 503 },
+			{ match: '/albums/1', status: 500 },
 			{ match: '/albums/2', body: page([album({ id: '2' })]) },
 			OK,
 		]);

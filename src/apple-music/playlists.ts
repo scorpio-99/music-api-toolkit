@@ -56,11 +56,11 @@ export function createPlaylistMethods(transport: Transport): PlaylistMethods {
 	): Promise<AppleMusicTrackList> {
 		return collectTracks(
 			transport,
-			() =>
+			(withTicket) =>
 				fetchById<AppleMusicPlaylistResource>(transport, id, {
 					resource: 'playlists',
 					query: { include: ['tracks'] },
-					options,
+					options: withTicket,
 					ttlMs: transport.ttl.playlistMs,
 				}),
 			{ options, ttlMs: transport.ttl.playlistMs },

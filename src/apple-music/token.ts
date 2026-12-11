@@ -140,9 +140,17 @@ function base64UrlEncode(bytes: Uint8Array): string {
 	return text.replace(/\+/g, '-').replace(/\//g, '_');
 }
 
+/** `text` without the `=` padding at its end. A loop: the pattern `/=+$/` retries from every
+ *  `=` of a long run and takes seconds on 100 kB of them. */
+function withoutPadding(text: string): string {
+	let end = text.length;
+	while (end > 0 && text.charCodeAt(end - 1) === 0x3d) end--;
+	return text.slice(0, end);
+}
+
 /** Standard or URL-safe alphabet, with or without padding. `null` for anything else. */
 function base64Decode(text: string): Uint8Array | null {
-	const body = text.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+	const body = withoutPadding(text.replace(/-/g, '+').replace(/_/g, '/'));
 	if (!/^[A-Za-z0-9+/]*$/.test(body) || body.length % 4 === 1) return null;
 	const bytes = new Uint8Array(Math.floor((body.length * 3) / 4));
 	let buffer = 0;
@@ -159,6 +167,20 @@ function base64Decode(text: string): Uint8Array | null {
 	return bytes;
 }
 
+const PEM_BEGIN = '-----BEGIN PRIVATE KEY-----';
+const PEM_END = '-----END PRIVATE KEY-----';
+
+/** What stands between the first PKCS#8 BEGIN line and the END line after it; `null` without
+ *  both. Two searches: a lazy pattern from BEGIN to END scans to the end of the text again from
+ *  every BEGIN when no END follows. */
+function armouredBody(text: string): string | null {
+	const begin = text.indexOf(PEM_BEGIN);
+	if (begin === -1) return null;
+	const start = begin + PEM_BEGIN.length;
+	const end = text.indexOf(PEM_END, start);
+	return end === -1 ? null : text.slice(start, end);
+}
+
 /** The DER bytes inside the PEM armour. Messages never quote the input. */
 function pkcs8FromPem(pem: string): Uint8Array {
 	if (typeof pem !== 'string' || pem.trim() === '') {
@@ -167,12 +189,12 @@ function pkcs8FromPem(pem: string): Uint8Array {
 	// A secret store or an environment variable often hands the file over with its line
 	// breaks spelled as the two characters backslash + n.
 	const text = pem.replace(/\\r/g, '').replace(/\\n/g, '\n');
-	const armoured = /-----BEGIN PRIVATE KEY-----([\s\S]*?)-----END PRIVATE KEY-----/.exec(text);
-	if (!armoured) {
+	const armoured = armouredBody(text);
+	if (armoured === null) {
 		// `BEGIN EC PRIVATE KEY` is SEC1: WebCrypto cannot import it, and Apple never issues it.
 		throw new TypeError(`apple-music: \`privateKeyPem\` has no PKCS#8 armour: ${PEM_HINT}.`);
 	}
-	const body = (armoured[1] as string).replace(/\s+/g, '');
+	const body = armoured.replace(/\s+/g, '');
 	const der = body === '' ? null : base64Decode(body);
 	if (!der)
 		throw new TypeError(`apple-music: \`privateKeyPem\` does not contain valid base64: ${PEM_HINT}.`);

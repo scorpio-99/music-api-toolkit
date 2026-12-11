@@ -1,4 +1,12 @@
-import type { Cache, FetchLike, Logger, StaleAnswerEvent, StaleOnError } from '../core/index';
+import type {
+	Cache,
+	FetchLike,
+	Logger,
+	QueueTicket,
+	StaleAnswerEvent,
+	StaleOnError,
+	StallBreakerOptions,
+} from '../core/index';
 import type { AppleMusicArtistViewName } from './types';
 
 /** The queue lane of a request. A background crawl (`low`) never waits ahead of something a
@@ -25,30 +33,46 @@ export interface AppleMusicUnauthorizedEvent {
 	renewed: boolean;
 }
 
+/**
+ * Repeats and pauses. A THROTTLE ANSWER (429, 503) says the client is too fast, not that one
+ * request failed: it pauses EVERY request of the client, queued and new, for its `Retry-After`
+ * (at most 300 000 ms, core's `DEFAULT_THROTTLE_MAX_PAUSE_MS`), or without a usable one for
+ * `baseDelayMs`, doubling with every further throttle answer of the client (answers to requests
+ * that were already on the wire together count once) up to 60 000 ms
+ * (`DEFAULT_THROTTLE_MAX_DELAY_MS`), and back to `baseDelayMs` after the first answer that is
+ * not one. A request waits out a pause of up to `maxDelayMs`; while a longer one is in force
+ * it is not sent: it rejects at once with `AppleMusicRateLimitError` (`status` of the answer
+ * that started the pause, `retryAfterMs` = what is left of it). The throttled request itself
+ * is repeated after the pause while `attempts` are left. Any other retried status backs off
+ * that request alone: `baseDelayMs` doubling per attempt up to `maxDelayMs`, plus jitter.
+ */
 export interface AppleMusicRetryPolicy {
 	/** Total attempts per request, the first included. An integer >= 1. Default 3. */
 	attempts: number;
 	/** Statuses that are retried. Default 429, 500, 502, 503, 504. A timeout, a network
-	 *  failure and 401 never are. */
+	 *  failure and 401 never are. A 429 or 503 pauses the client whether it is listed or not;
+	 *  listed, the request that received it is repeated after the pause. */
 	retryStatuses: readonly number[];
-	/** First back-off when the response has no usable `Retry-After`; doubles per attempt.
-	 *  Default 500. */
+	/** The pause after a throttle answer without a usable `Retry-After`, and the first back-off
+	 *  of any other retried status. Default 500. */
 	baseDelayMs: number;
-	/** Ceiling for the computed delay, and the longest `Retry-After` that is waited out: a
-	 *  response that asks for a longer pause is NOT retried — the error (`RateLimitError` for
-	 *  a 429) surfaces at once with its `retryAfterMs`, unless `onLongRetryAfter` says
-	 *  otherwise. Default 10 000. */
+	/** The longest pause a request waits out, and the ceiling of the back-off of a status that
+	 *  is not a throttle answer. A throttle answer that asks for a longer pause (or a pause of
+	 *  the client that has doubled past it) is NOT waited for: the request that received it
+	 *  fails at once with its `retryAfterMs` (`AppleMusicRateLimitError` for a 429), and every
+	 *  request is refused until the pause is over, unless `onLongRetryAfter` says otherwise.
+	 *  Default 10 000. */
 	maxDelayMs: number;
-	/** What happens when a retried status names a `Retry-After` above `maxDelayMs`. `'fail'`
-	 *  (default): the request is not repeated and the error surfaces with its `retryAfterMs`
-	 *  — a repeat sent earlier than the server asked is one more request it has said it will
-	 *  refuse. `'clamp'`: the request waits `maxDelayMs` and is repeated while attempts are
-	 *  left, for a caller that would rather spend an attempt than show a failure (Apple
-	 *  documents no rate limit, so the header is the only figure there is, and it is not
-	 *  always exact). Anything else is a `ConfigError`. */
+	/** What happens with a pause above `maxDelayMs`. `'fail'` (default): as described there —
+	 *  a request sent earlier than the server asked is one more request it has said it will
+	 *  refuse. `'clamp'`: every pause is cut to `maxDelayMs` (also the doubled one) and waited
+	 *  out, and the throttled request is repeated while attempts are left, for a caller that
+	 *  would rather spend an attempt than show a failure (Apple documents no rate limit, so the
+	 *  header is the only figure there is, and it is not always exact). Anything else is a
+	 *  `ConfigError`. */
 	onLongRetryAfter: 'fail' | 'clamp';
-	/** Uniform random 0..jitterMs added after the ceiling, so a burst that was throttled
-	 *  together does not come back together. Default 500. */
+	/** Uniform random 0..jitterMs added to the back-off of a status that is not a throttle
+	 *  answer, so requests that failed together do not come back together. Default 500. */
 	jitterMs: number;
 }
 
@@ -182,8 +206,10 @@ export interface AppleMusicClientConfig {
 
 	/** Default: the platform `fetch`. */
 	fetch?: FetchLike;
-	/** Default: a memory cache of this client's own. `false`: nothing is stored; requests in
-	 *  flight are still shared. */
+	/** Default: a memory cache of this client's own (core's `createMemoryCache`, at most 500
+	 *  entries and `DEFAULT_MEMORY_CACHE_MAX_BYTES` of JSON text), which drops an entry once it
+	 *  is past its time to live and older than `ttl.maxStaleMs`. `false`: nothing is stored;
+	 *  requests in flight are still shared. */
 	cache?: Cache | false;
 	/** Default: silent. A logger that throws or rejects never fails a request, and no line
 	 *  carries a developer token: one quoted by a server is replaced with `[redacted]`. */
@@ -214,8 +240,25 @@ export interface AppleMusicClientConfig {
 	/** Concurrent requests of this client. Default 6. Apple documents no rate limit; a 429 is
 	 *  the only signal. Two clients do not share the budget: create one per token. */
 	concurrency?: number;
-	/** Per attempt, body read included. Greater than 0. Default 15 000. */
+	/** Per attempt, body read included, from the moment the request is sent: time spent
+	 *  waiting for a slot or a pause is not part of it (`maxQueueMs` bounds that). Greater than
+	 *  0. Default 15 000. */
 	timeoutMs?: number;
+	/** The longest a request waits for its turn (a slot, a pause after a throttle answer),
+	 *  from the moment it is asked for until it is sent; not the `getToken` call before it, not
+	 *  the time on the wire. A request not sent in time rejects with core's `TimeoutError`
+	 *  with `queued: true`, without being sent. Every request of a call has its own bound (each
+	 *  page of a walk, each chunk of an id list, each repeat). A positive number, or `false`
+	 *  (default): no bound. A read that joins a request already under way for the same entry
+	 *  shares that request and its bound. */
+	maxQueueMs?: number | false;
+	/** After `failures` requests in a row that were sent and timed out or lost their connection,
+	 *  every request is refused (core's `StalledError`, nothing sent) for `cooldownMs`: what is
+	 *  queued behind a stalled host fails at once instead of a timeout apart. Then requests are
+	 *  sent again, and the first one that stalls opens it again. Default `{ failures: 2,
+	 *  cooldownMs: 10 000 }` (`DEFAULT_STALL_FAILURES`, `DEFAULT_STALL_COOLDOWN_MS`); `false`:
+	 *  off. On a flaky link two timeouts in a row may trip it while the host is fine. */
+	stallBreaker?: StallBreakerOptions | false;
 	/** The deadline of one `getToken` call, greater than 0. Default: `timeoutMs`. The call
 	 *  runs before the request takes a place in the queue, so a supplier that hangs holds up
 	 *  only the requests waiting for it; at the deadline each of them rejects with
@@ -276,6 +319,17 @@ export interface AppleMusicReadOptions {
 	 *  was stored with, and the answer is stored for `ttlMs` (0: always fetched, not stored;
 	 *  what was stored before stays). Anything else throws `RangeError` before any request. */
 	cache?: false | { ttlMs: number };
+	/** The logical call this read belongs to (core's `createQueueTicket`): within a priority,
+	 *  the requests of the client are served by call, in the order the calls first queued, then
+	 *  by arrival. Pass one ticket to the reads that make up one piece of work done in steps
+	 *  (an album, then its tracks, then its artists) and they keep their place instead of going
+	 *  to the back behind everything that started after the first. Default: a ticket of the
+	 *  call's own, which every request of the call carries (pages, chunks, repeats). Anything
+	 *  that is not a ticket is a `TypeError`. */
+	ticket?: QueueTicket;
+	/** This call's `maxQueueMs`, in place of the client's: a positive number or `false`, else
+	 *  `RangeError` before any request. */
+	maxQueueMs?: number | false;
 }
 
 export interface AppleMusicPageOptions {

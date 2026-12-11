@@ -1,11 +1,17 @@
 import {
 	ConfigError,
+	DEFAULT_MEMORY_CACHE_MAX_BYTES,
+	DEFAULT_THROTTLE_MAX_DELAY_MS,
+	DEFAULT_THROTTLE_MAX_PAUSE_MS,
 	assertBaseUrl,
 	createSemaphore,
+	createStallBreaker,
+	createThrottle,
 	resolveCache,
 	resolveFetch,
 	resolveStaleOnError,
 	silentLogger,
+	type Throttle,
 } from '../core/index';
 import { createAlbumMethods, type AlbumMethods } from './albums';
 import { createArtistMethods, type ArtistMethods } from './artists';
@@ -29,7 +35,7 @@ import { createSecretScrubber } from './secrets';
 import { createSongMethods, type SongMethods } from './songs';
 import { createStorefrontMethods, type StorefrontMethods } from './storefronts';
 import { createTokenState } from './token-state';
-import { assertLanguage, assertStorefront, createTransport } from './transport';
+import { assertLanguage, assertStorefront, createTransport, isQueueBound } from './transport';
 
 const DEFAULT_BASE_URL = 'https://api.music.apple.com';
 const DEFAULT_STOREFRONT = 'us';
@@ -167,6 +173,8 @@ const CONFIG_FIELDS = [
 	'onStale',
 	'baseUrl',
 	'allowLoopbackHttp',
+	'maxQueueMs',
+	'stallBreaker',
 ] as const satisfies readonly (keyof AppleMusicClientConfig)[];
 
 type MissingConfigField = Exclude<keyof AppleMusicClientConfig, (typeof CONFIG_FIELDS)[number]>;
@@ -228,6 +236,24 @@ function resolveTtl(given: Partial<AppleMusicTtlConfig> | undefined): AppleMusic
 	const resolved = { ...APPLE_MUSIC_DEFAULT_TTL, ...ttl };
 	for (const [name, value] of Object.entries(resolved)) nonNegative(`ttl.${name}`, value);
 	return resolved;
+}
+
+/** The client's one pause after a throttle answer (see `AppleMusicRetryPolicy`): a request
+ *  waits out up to `maxDelayMs` of it. Under `'fail'` an unnamed pause doubles past that, so a
+ *  server that keeps declining turns the queue into refusals instead of a request per waiter;
+ *  under `'clamp'` every pause is cut to it. */
+function createClientThrottle(retry: AppleMusicRetryPolicy): Throttle {
+	const clamp = retry.onLongRetryAfter === 'clamp';
+	return createThrottle(
+		{
+			baseDelayMs: retry.baseDelayMs,
+			maxDelayMs: clamp ? retry.maxDelayMs : DEFAULT_THROTTLE_MAX_DELAY_MS,
+			// A positive bound: at 0 a throttle answer would start no pause at all.
+			maxPauseMs: clamp ? Math.max(retry.maxDelayMs, 1) : DEFAULT_THROTTLE_MAX_PAUSE_MS,
+			maxWaitMs: retry.maxDelayMs,
+		},
+		{ provider: APPLE_MUSIC_PROVIDER },
+	);
 }
 
 /**
@@ -293,6 +319,25 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 			"apple-music: `tokenFreshness: 'supplier'` needs `getToken`: a static `token` has no supplier to ask.",
 		);
 	}
+	if (config.maxQueueMs === null) {
+		throw configError('apple-music: `maxQueueMs` must not be null; leave it out for the default.');
+	}
+	const maxQueueMs = config.maxQueueMs ?? false;
+	if (!isQueueBound(maxQueueMs)) {
+		throw configError(
+			`apple-music: \`maxQueueMs\` must be a positive number or false, got ${String(maxQueueMs)}.`,
+		);
+	}
+	if (config.stallBreaker === null) {
+		throw configError('apple-music: `stallBreaker` must not be null; leave it out for the default.');
+	}
+	const breaker = createStallBreaker(config.stallBreaker, {
+		provider: APPLE_MUSIC_PROVIDER,
+		// `baseUrl` is `scheme://host[:port][/path]` by now.
+		subject: baseUrl.slice(baseUrl.indexOf('//') + 2).split('/')[0] || baseUrl,
+	});
+	const retry = resolveRetry(config.retry);
+	const ttl = resolveTtl(config.ttl);
 	const staleOnError = resolveStaleOnError(config.staleOnError, 'never', APPLE_MUSIC_PROVIDER);
 	const secrets = createSecretScrubber();
 	// The one logger of the client: it cannot fail a request and prints no token.
@@ -300,7 +345,12 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 
 	const transport = createTransport({
 		fetch: resolveFetch(config.fetch),
-		cache: resolveCache(config.cache, APPLE_MUSIC_PROVIDER),
+		// The default cache keeps nothing longer than a read can use it: past its time to live
+		// an entry only answers a failed read, and only up to `ttl.maxStaleMs`.
+		cache: resolveCache(config.cache, APPLE_MUSIC_PROVIDER, {
+			maxStaleMs: ttl.maxStaleMs,
+			maxBytes: DEFAULT_MEMORY_CACHE_MAX_BYTES,
+		}),
 		logger,
 		semaphore: createSemaphore(concurrency),
 		tokens: createTokenState({
@@ -318,10 +368,13 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 		storefront,
 		language: config.language,
 		timeoutMs,
-		retry: resolveRetry(config.retry),
-		ttl: resolveTtl(config.ttl),
+		retry,
+		ttl,
 		staleOnError,
 		onStale,
+		throttle: createClientThrottle(retry),
+		breaker,
+		maxQueueMs,
 	});
 
 	async function request<T = unknown>(path: string, options?: AppleMusicRawRequestOptions): Promise<T> {

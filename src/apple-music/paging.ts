@@ -1,7 +1,7 @@
 import { redactUrl, type Logger } from '../core/index';
 import { APPLE_MUSIC_DEFAULT_TRACK_PAGES, APPLE_MUSIC_MAX_PAGES } from './options';
 import type { AppleMusicCollectOptions, AppleMusicReadOptions, AppleMusicTracksOptions } from './options';
-import type { Query, Transport } from './transport';
+import { withCallTicket, type Query, type Transport } from './transport';
 import type { AppleMusicPage, AppleMusicTrackList, AppleMusicTrackResource } from './types';
 
 interface ParsedHref {
@@ -298,12 +298,13 @@ export async function collectPages<T extends { type: string }>(
 	transport: Transport,
 	request: CollectRequest<T>,
 ): Promise<AppleMusicPage<T>> {
-	const { options } = request;
-	const limit = options?.limit;
-	const maxPages = options?.maxPages ?? 1;
+	const limit = request.options?.limit;
+	const maxPages = request.options?.maxPages ?? 1;
 	assertCount('limit', limit, 1);
-	assertCount('offset', options?.offset, 0);
+	assertCount('offset', request.options?.offset, 0);
 	assertMaxPages(maxPages);
+	// Every page carries the call's ticket: a walk keeps its place in the queue.
+	const options = withCallTicket(request.options);
 	transport.storefrontOf(options);
 
 	const carried: Query = { ...request.query, limit };
@@ -362,18 +363,20 @@ interface TracksRequest {
  */
 export async function collectTracks(
 	transport: Transport,
-	load: () => Promise<{ relationships?: { tracks?: unknown } } | null>,
+	load: (options: AppleMusicTracksOptions) => Promise<{ relationships?: { tracks?: unknown } } | null>,
 	request: TracksRequest,
 ): Promise<AppleMusicTrackList> {
 	const maxPages = request.options?.maxPages ?? APPLE_MUSIC_DEFAULT_TRACK_PAGES;
 	// Before the album or playlist is asked for: a call that cannot be answered costs nothing.
 	assertMaxPages(maxPages);
-	const resource = await load();
+	// The album or playlist and every page of its tracks: one call, one place in the queue.
+	const options = withCallTicket(request.options);
+	const resource = await load(options);
 	if (resource === null) return { data: [], truncated: false, missing: true };
 	const page = await followPages<AppleMusicTrackResource>(
 		transport,
 		{
-			options: request.options,
+			options,
 			ttlMs: request.ttlMs,
 			maxPages,
 			entriesOf: (data) => keepTracks(data, transport.logger),

@@ -55,11 +55,11 @@ export function createAlbumMethods(transport: Transport): AlbumMethods {
 	): Promise<AppleMusicTrackList> {
 		return collectTracks(
 			transport,
-			() =>
+			(withTicket) =>
 				fetchById<AppleMusicAlbumResource>(transport, id, {
 					resource: 'albums',
 					query: { include: ['tracks'] },
-					options,
+					options: withTicket,
 					ttlMs: transport.ttl.albumMs,
 				}),
 			{ options, ttlMs: transport.ttl.albumMs },

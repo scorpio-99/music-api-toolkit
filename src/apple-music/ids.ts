@@ -6,7 +6,14 @@ import {
 	type AppleMusicReadOptions,
 } from './options';
 import { stampList } from './paging';
-import { idSegment, idText, type Query, type Transport } from './transport';
+import {
+	idSegment,
+	idText,
+	withCallTicket,
+	type Query,
+	type Transport,
+	type TransportRequest,
+} from './transport';
 import type { AppleMusicId } from './types';
 
 interface ByIdRequest {
@@ -16,23 +23,80 @@ interface ByIdRequest {
 	ttlMs: number;
 }
 
-/**
- * One resource by id. `null` for a 404 (remembered for `ttl.notFoundMs`) and for an ok answer
- * without an entry: an id missing from a storefront is not an error state of the id.
- */
-export async function fetchById<T extends { id: string; type: string }>(
-	transport: Transport,
-	id: AppleMusicId,
-	request: ByIdRequest,
-): Promise<T | null> {
-	const envelope = await transport.get({
+/** The by-id request of one resource: its cache key is what an id-list answer is noted under. */
+function byIdRequest(id: AppleMusicId, request: ByIdRequest): TransportRequest {
+	return {
 		path: `/${request.resource}/${idSegment(id)}`,
 		query: request.query,
 		options: request.options,
 		ttlMs: request.ttlMs,
 		miss: 'resource',
 		expect: 'data',
-	});
+	};
+}
+
+/** The entry for `id` in a stored envelope, checked like any other; `undefined` without one. */
+function entryIn<T extends { id: string; type: string }>(
+	envelope: unknown,
+	id: string,
+	resource: AppleMusicBatchResource,
+	transport: Transport,
+): T | undefined {
+	const data = (envelope as { data?: unknown } | null | undefined)?.data;
+	const entries = stampList<T>(data, resource, transport.logger);
+	return entries.find((entry) => entry.id === id);
+}
+
+/**
+ * The resource `id` as a read with these options finds it already stored and fresh, without a
+ * request: under its own by-id entry, or inside the answer of an id-list request that held it
+ * (a `getSongs([a, b])` answers a later `getSong(a)` and `getSongs([a])`). The id-list answer
+ * is the same document per resource as the by-id one, and its lifetime is the same resource
+ * family's.
+ */
+async function storedEntry<T extends { id: string; type: string }>(
+	transport: Transport,
+	id: string,
+	request: ByIdRequest,
+	looked: Map<TransportRequest, Promise<unknown>>,
+): Promise<T | undefined> {
+	const own = byIdRequest(id, request);
+	const direct = entryIn<T>(await transport.storedFresh(own), id, request.resource, transport);
+	if (direct !== undefined) return direct;
+	const batch = transport.batches.find(transport.keyOf(own));
+	if (batch === undefined) return undefined;
+	// The note is about where the resource was; the read decides with its own options. One look
+	// per id-list answer and call, however many of its resources the call asks for.
+	let held = looked.get(batch);
+	if (held === undefined) {
+		held = transport.storedFresh({ ...batch, options: request.options });
+		looked.set(batch, held);
+	}
+	return entryIn<T>(await held, id, request.resource, transport);
+}
+
+/**
+ * One resource by id. `null` for a 404 (remembered for `ttl.notFoundMs`) and for an ok answer
+ * without an entry: an id missing from a storefront is not an error state of the id. A fresh
+ * id-list answer that holds the resource answers without a request.
+ */
+export async function fetchById<T extends { id: string; type: string }>(
+	transport: Transport,
+	id: AppleMusicId,
+	request: ByIdRequest,
+): Promise<T | null> {
+	const own = byIdRequest(id, request);
+	const batch = transport.batches.find(transport.keyOf(own));
+	if (batch !== undefined) {
+		const held = entryIn<T>(
+			await transport.storedFresh({ ...batch, options: request.options }),
+			idText(id),
+			request.resource,
+			transport,
+		);
+		if (held !== undefined) return held;
+	}
+	const envelope = await transport.get(own);
 	const entries = stampList<T>(
 		(envelope as { data?: unknown } | null)?.data,
 		request.resource,
@@ -77,35 +141,56 @@ export async function fetchByIds<T extends { id: string; type: string }>(
 		ordered.push(text);
 	}
 	if (ordered.length === 0) return [];
-	// Validated before any request, like the ids.
-	transport.storefrontOf(request.options);
+	// Validated before any request, like the ids. Every chunk carries the call's ticket: the
+	// chunks of one call are served together, not behind every call that started after it.
+	const options = withCallTicket(request.options);
+	const read: ByIdRequest = { ...request, options };
+	transport.storefrontOf(options);
 
-	const sorted = [...ordered].sort();
+	const byId = new Map<string, T>();
+	// What a read with these options already holds fresh is not asked for again.
+	const looked = new Map<TransportRequest, Promise<unknown>>();
+	const stored = await Promise.all(ordered.map((id) => storedEntry<T>(transport, id, read, looked)));
+	const lacking: string[] = [];
+	ordered.forEach((id, index) => {
+		const entry = stored[index];
+		if (entry === undefined) lacking.push(id);
+		else byId.set(id, entry);
+	});
+
+	const sorted = [...lacking].sort();
 	const chunks: string[][] = [];
 	for (let start = 0; start < sorted.length; start += chunkSize) {
 		chunks.push(sorted.slice(start, start + chunkSize));
 	}
 	// In parallel; the client's semaphore is what bounds the requests.
-	const envelopes = await Promise.all(
-		chunks.map((chunk) =>
-			transport.get({
+	const answers = await Promise.all(
+		chunks.map(async (chunk) => {
+			const batch: TransportRequest = {
 				path: `/${resource}`,
 				query: { ...request.query, ids: chunk },
-				options: request.options,
+				options,
 				ttlMs: request.ttlMs,
 				expect: 'data',
-			}),
-		),
+			};
+			return { batch, envelope: await transport.get(batch) };
+		}),
 	);
 
-	const byId = new Map<string, T>();
-	for (const envelope of envelopes) {
+	for (const { batch, envelope } of answers) {
 		const entries = stampList<T>(
 			(envelope as { data?: unknown } | null)?.data,
 			resource,
 			transport.logger,
 		);
-		for (const entry of entries) if (!byId.has(entry.id)) byId.set(entry.id, entry);
+		for (const entry of entries) {
+			if (byId.has(entry.id)) continue;
+			byId.set(entry.id, entry);
+			// Only an id that was asked for: the note must point where the resource really is.
+			if (chunkHas(batch, entry.id)) {
+				transport.batches.note(transport.keyOf(byIdRequest(entry.id, read)), batch);
+			}
+		}
 	}
 	const result: T[] = [];
 	for (const id of ordered) {
@@ -121,4 +206,9 @@ export async function fetchByIds<T extends { id: string; type: string }>(
 		});
 	}
 	return result;
+}
+
+function chunkHas(batch: TransportRequest, id: string): boolean {
+	const ids = batch.query?.ids;
+	return Array.isArray(ids) && ids.includes(id);
 }
