@@ -355,3 +355,90 @@ describe('an orphan add-on at a venue without a name', () => {
 		).toHaveLength(1);
 	});
 });
+
+describe('what counts as an upsell listing', () => {
+	it('keeps a concert whose title holds a marker word: two programmes of one orchestra on one day', () => {
+		const acts = ['Harborview Symphony'];
+		const mahler = listing('E1', 'Mahler 5', { acts });
+		const bach = listing('E2', 'Bach: Orchestral Suites', { acts });
+		const collapsed = collapseTicketmasterUpsells([mahler, bach]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1', 'E2']);
+		expect(collapsed[0]?.packages).toBeUndefined();
+		expect(collapsed[1]?.isPackageListing).toBeUndefined();
+	});
+
+	it('does not flag a lone concert whose title holds marker words', () => {
+		expect(isTicketmasterUpsellName('Premium Sake Night with DJ Suite')).toBe(false);
+		const lone = listing('E3', 'Premium Sake Night with DJ Suite', { acts: ['DJ Suite'] });
+		expect(collapseTicketmasterUpsells([lone])).toEqual([lone]);
+	});
+
+	it('takes a marker billed in a segment of its own, in brackets, or as the whole name', () => {
+		expect(isTicketmasterUpsellName('Nova Lark | VIP Packages')).toBe(true);
+		expect(isTicketmasterUpsellName('Box Seats - Nova Lark')).toBe(true);
+		expect(isTicketmasterUpsellName('Nova Lark (Platinum)')).toBe(true);
+		expect(isTicketmasterUpsellName('Nova Lark [Upgrade]')).toBe(true);
+		expect(isTicketmasterUpsellName('Nova Lark – Premium')).toBe(true);
+		expect(isTicketmasterUpsellName('VIP Packages')).toBe(true);
+		expect(isTicketmasterUpsellName('Nova Lark: Platinum')).toBe(false);
+	});
+
+	it('reads a caller pattern with the global flag the same on every call', () => {
+		const pattern = /\bgold\b/gi;
+		for (let call = 0; call < 3; call++) {
+			expect(isTicketmasterUpsellName('Nova Lark | Gold', pattern)).toBe(true);
+		}
+	});
+
+	it('never groups an undated listing, even one with a placeholder day', () => {
+		const placeholder = event({
+			id: 'E9',
+			name: 'Nova Lark | VIP Packages',
+			dates: { start: { dateTBD: true, localDate: '2027-03-05' } },
+			venue: rawVenue({ id: 'V1', city: { name: 'Harborview' } }),
+			attractions: [rawAttraction({ id: 'A-Nova Lark-0', name: 'Nova Lark' })],
+		});
+		const collapsed = collapseTicketmasterUpsells([STANDARD, placeholder]);
+		expect(collapsed.map((entry) => entry.id)).toEqual(['E1', 'E9']);
+		expect(collapsed[0]?.packages).toBeUndefined();
+	});
+});
+
+describe('which standard a package is folded onto', () => {
+	function show(id: string, name: string, localTime: string, venueId = 'V1'): TicketmasterEvent {
+		return event({
+			id,
+			name,
+			dates: { start: { localDate: '2027-03-05', localTime, dateTime: '2027-03-05T18:00:00Z' } },
+			venue: rawVenue({ id: venueId, city: { name: 'Harborview' } }),
+			attractions: [rawAttraction({ id: 'A1', name: 'Nova Lark' })],
+		});
+	}
+
+	it('takes the show at the same start time over an earlier one of the same act', () => {
+		const early = show('EARLY', 'Nova Lark', '18:00:00');
+		const late = show('LATE', 'Nova Lark (late)', '22:00:00');
+		const vip = show('VIP', 'Nova Lark (late) | VIP Package', '22:00:00');
+		const collapsed = collapseTicketmasterUpsells([early, late, vip]);
+		expect(collapsed.find((entry) => entry.id === 'LATE')?.packages?.map((entry) => entry.id)).toEqual([
+			'VIP',
+		]);
+		expect(collapsed.find((entry) => entry.id === 'EARLY')?.packages).toBeUndefined();
+	});
+
+	it('takes the show at the same venue first', () => {
+		const elsewhere = show('OTHER', 'Nova Lark', '20:00:00', 'V2');
+		const here = show('HERE', 'Nova Lark', '19:00:00', 'V1');
+		const vip = show('VIP', 'Nova Lark | VIP Package', '20:00:00', 'V1');
+		const collapsed = collapseTicketmasterUpsells([elsewhere, here, vip]);
+		expect(collapsed.find((entry) => entry.id === 'HERE')?.packages?.[0]?.id).toBe('VIP');
+	});
+
+	it('takes the show whose title the package names, other things equal', () => {
+		const matinee = show('MATINEE', 'Nova Lark Matinee', '20:00:00');
+		const evening = show('EVENING', 'Nova Lark Evening Gala', '20:00:00');
+		const vip = show('VIP', 'Nova Lark Evening Gala | VIP Package', '20:00:00');
+		const collapsed = collapseTicketmasterUpsells([matinee, evening, vip]);
+		expect(collapsed.find((entry) => entry.id === 'EVENING')?.packages?.[0]?.id).toBe('VIP');
+	});
+});

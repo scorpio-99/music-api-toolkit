@@ -101,9 +101,9 @@ export {
 export {
 	isSameTicketmasterArtistName,
 	isTicketmasterNamesakeEvent,
-	isTicketmasterTributeAct,
 	matchTicketmasterAttraction,
 } from './artist-match';
+export { TICKETMASTER_TRIBUTE_PATTERN, isTicketmasterTributeAct } from './tribute';
 export { compareTicketmasterEventsByStart, ticketmasterEventStartMs } from './dates';
 export { ticketmasterDistanceKm } from './geo';
 export { dedupeTicketmasterVenues } from './venues';

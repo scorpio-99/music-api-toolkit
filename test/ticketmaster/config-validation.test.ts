@@ -1,0 +1,108 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ConfigError } from '../../src/core/index';
+import { createTicketmasterClient } from '../../src/ticketmaster/index';
+import type { TicketmasterClientConfig } from '../../src/ticketmaster/index';
+import { API_KEY, eventsBody, rawEvent, respond } from './fixtures';
+
+function create(config: Partial<TicketmasterClientConfig>): void {
+	createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), ...config });
+}
+
+describe('the factory refuses an option of the wrong type with ConfigError', () => {
+	const cases: [string, Record<string, unknown>][] = [
+		["images: 'small'", { images: 'small' }],
+		['images: [5]', { images: [5] }],
+		['an image pick with an unknown field', { images: [{ maxWidht: 300 }] }],
+		["an image pick with outOfBand 'far'", { images: [{ outOfBand: 'far' }] }],
+		["an image pick with prefer 'big'", { images: [{ prefer: 'big' }] }],
+		['an image pick with a negative width', { images: [{ minWidth: -1 }] }],
+		['an image pick with a numeric ratio', { images: [{ ratio: 16 }] }],
+		["collapseUpsells: 'no'", { collapseUpsells: 'no' }],
+		['collapseUpsells: 5', { collapseUpsells: 5 }],
+		["collapseUpsells.upsellPattern: 'vip'", { collapseUpsells: { upsellPattern: 'vip' } }],
+		["collapseUpsells.dropOrphanAddOns: 'yes'", { collapseUpsells: { dropOrphanAddOns: 'yes' } }],
+		['locale: 5', { locale: 5 }],
+		["locale: ''", { locale: '' }],
+		['segmentId: 7', { segmentId: 7 }],
+		["onQuota: 'x'", { onQuota: 'x' }],
+		['onRateLimit: {}', { onRateLimit: {} }],
+		['onStale: true', { onStale: true }],
+		['getArtistGenres: []', { getArtistGenres: [] }],
+		["fetch: 'fetch'", { fetch: 'fetch' }],
+		["tributePattern: 'tribute'", { tributePattern: 'tribute' }],
+		["allowLoopbackHttp: 'yes'", { allowLoopbackHttp: 'yes' }],
+		['baseUrl: 5', { baseUrl: 5 }],
+	];
+	for (const [what, config] of cases) {
+		it(what, () => {
+			expect(() => {
+				create(config);
+			}).toThrow(ConfigError);
+		});
+	}
+
+	it('and accepts the valid forms', () => {
+		expect(() => {
+			create({
+				images: [
+					{ minWidth: 100, maxWidth: Number.POSITIVE_INFINITY, ratio: ['16_9'], outOfBand: 'none' },
+				],
+				collapseUpsells: { upsellPattern: /vip/i, dropOrphanAddOns: false },
+				locale: 'en-us',
+				segmentId: null,
+				tributePattern: null,
+				onQuota: () => undefined,
+			});
+		}).not.toThrow();
+	});
+});
+
+describe('baseUrl', () => {
+	const refused = [
+		'http://app.ticketmaster.com/discovery/v2',
+		'//evil.example/v2',
+		'javascript:alert(1)',
+		'ftp://proxy.example/v2',
+		'   ',
+		'https://proxy.example/?q=1',
+		'https://proxy.example/v2#top',
+		'https://user:secret@proxy.example/v2',
+		'http://localhost:8080/v2',
+	];
+	for (const baseUrl of refused) {
+		it(`refuses ${JSON.stringify(baseUrl)}`, () => {
+			expect(() => {
+				create({ baseUrl });
+			}).toThrow(ConfigError);
+		});
+	}
+
+	it('names the provider and never quotes a credential in the refusal', () => {
+		const error = (() => {
+			try {
+				create({ baseUrl: 'https://user:secret@proxy.example/v2' });
+			} catch (caught) {
+				return caught as ConfigError;
+			}
+			return undefined;
+		})();
+		expect(error?.provider).toBe('ticketmaster');
+		expect(error?.message).not.toContain('secret');
+	});
+
+	it('accepts plain http only for a loopback host and only when the client allows it', async () => {
+		const fetch = vi.fn(async (_url: string) => respond(200, eventsBody([rawEvent()])));
+		const client = createTicketmasterClient({
+			apiKey: API_KEY,
+			fetch,
+			baseUrl: 'http://127.0.0.1:8080/tm/',
+			allowLoopbackHttp: true,
+			rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+		});
+		await client.getEventsByVenue('V1');
+		expect(String(fetch.mock.calls[0]?.[0])).toMatch(/^http:\/\/127\.0\.0\.1:8080\/tm\/events\.json\?/);
+		expect(() => {
+			create({ baseUrl: 'http://proxy.example/tm', allowLoopbackHttp: true });
+		}).toThrow(ConfigError);
+	});
+});

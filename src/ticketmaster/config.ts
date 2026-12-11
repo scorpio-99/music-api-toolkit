@@ -2,6 +2,7 @@ import {
 	ConfigError,
 	DEFAULT_BACKOFF_MAX_MS,
 	DEFAULT_TIMEOUT_MS,
+	assertBaseUrl,
 	resolveStaleOnError,
 	silentLogger,
 } from '../core/index';
@@ -11,6 +12,7 @@ import { TICKETMASTER_PROVIDER } from './errors';
 import { resolveTicketmasterGenreRules } from './genre-conflict';
 import type { ResolvedTicketmasterGenreRules, TicketmasterGenreRules } from './genre-conflict';
 import { DEFAULT_BASE_URL } from './params';
+import { TICKETMASTER_TRIBUTE_PATTERN } from './tribute';
 import type {
 	TicketmasterArtistRef,
 	TicketmasterCollapseUpsellOptions,
@@ -112,12 +114,22 @@ export interface TicketmasterClientConfig {
 	cache?: Cache | false;
 	/** Default: silent. A logger that throws never fails a read. */
 	logger?: Logger;
-	/** The clock every age and every "upcoming" filter is read from, epoch ms. Default
-	 *  `Date.now`. The pacing of requests is not on it: waits are measured on the runtime's
+	/** The clock of the client's own memory (event index, package memo, search memo), of the
+	 *  "upcoming" filter and of the age the client stamps on what it stores, epoch ms. Default
+	 *  `Date.now`. A cache keeps its own clock (the default in-memory cache reads `Date.now`),
+	 *  and the pacing of requests is not on it either: waits are measured on the runtime's
 	 *  own clocks. */
 	now?: () => number;
-	/** Default 'https://app.ticketmaster.com/discovery/v2'. */
+	/** The API root every request goes to, the API key with it. Default
+	 *  'https://app.ticketmaster.com/discovery/v2'. Must be `https://host[:port][/path]`
+	 *  without user name, password, query or fragment (`ConfigError` otherwise); trailing
+	 *  slashes are dropped. `http:` only for a loopback host and only with
+	 *  `allowLoopbackHttp`. */
 	baseUrl?: string;
+	/** Accept an `http:` `baseUrl` on a loopback host (`localhost`, `127.x.x.x`, `[::1]`): a
+	 *  local test server or proxy. Default false. Every other host needs `https:`, so the key
+	 *  never travels in clear text. */
+	allowLoopbackHttp?: boolean;
 	/** Discovery `locale`. Default '*': with a single locale, venues of events that cross
 	 *  ticketing systems come back without a name. `*` returns the best locale per field. */
 	locale?: string;
@@ -155,9 +167,14 @@ export interface TicketmasterClientConfig {
 	 *  the lists name them (see `TicketmasterGenreRules`). A field given here replaces the
 	 *  default list of that field. */
 	genreRules?: Partial<TicketmasterGenreRules>;
+	/** Names of tribute and cover acts, which the attraction resolve never picks by name.
+	 *  Default `TICKETMASTER_TRIBUTE_PATTERN` (English and French billing habits, a starting
+	 *  selection); `null` treats no candidate as a tribute act. Not part of any cache key: the
+	 *  verdict is never stored. */
+	tributePattern?: RegExp | null;
 	/** Genres of the asking artist, for the same-name guard. Default: none; without it and
-	 *  without `artist.genres` the guard has no signal and never rejects. A rejection rejects
-	 *  `resolveAttraction`. */
+	 *  without `artist.genres` the guard has no signal and never rejects. A rejection (or a
+	 *  throw) rejects `resolveAttraction`; an answer that is not an array counts as no genres. */
 	getArtistGenres?: (artist: TicketmasterArtistRef) => Promise<readonly string[]>;
 	/** Called for every response that carries rate-limit headers. Default: none. Like every
 	 *  callback here it may be `async`; what it throws or rejects with is logged (`warn`) and
@@ -177,8 +194,11 @@ export interface TicketmasterClientConfig {
 	 *  `'reads-and-refresh'`: a failed `refresh` is answered from the stored copy too, for a
 	 *  reload that keeps showing what it had. `'never'`: every failure surfaces. In every mode
 	 *  the copy is at most `ttl.maxStaleMs` old (24 hours at most), never answers after a 401
-	 *  or 403, is never a stored miss, and `onStale` is told. The keyword searches are never
-	 *  answered stale. Anything else is a `ConfigError`. */
+	 *  or 403, is never a stored miss, and `onStale` is told. The searches kept in instance
+	 *  memory (`searchEvents`/`listEvents` with a `keyword`, `searchAttractions`,
+	 *  `searchVenues`) are never answered stale; the attraction candidates and the keyword
+	 *  fallback of `getEventsForArtist` are cache entries and are. Anything else is a
+	 *  `ConfigError`. */
 	staleOnError?: StaleOnError;
 	/** Events asked for by the ONE request of the keyword fallback of `getEventsForArtist`.
 	 *  Default 50. A whole number from 1 to 200, the API's page size range (`ConfigError`
@@ -207,6 +227,7 @@ export interface ResolvedTicketmasterConfig {
 	collapseUpsells: boolean | TicketmasterCollapseUpsellOptions;
 	images: TicketmasterImageSelection;
 	genreRules: ResolvedTicketmasterGenreRules;
+	tributePattern: RegExp | null;
 	getArtistGenres?: (artist: TicketmasterArtistRef) => Promise<readonly string[]>;
 	onQuota?: (quota: TicketmasterQuotaSnapshot) => unknown;
 	onRateLimit?: (event: TicketmasterRateLimitEvent) => unknown;
@@ -241,6 +262,7 @@ const CONFIG_FIELDS: readonly string[] = [
 	'logger',
 	'now',
 	'baseUrl',
+	'allowLoopbackHttp',
 	'locale',
 	'segmentId',
 	'timeoutMs',
@@ -251,6 +273,7 @@ const CONFIG_FIELDS: readonly string[] = [
 	'collapseUpsells',
 	'images',
 	'genreRules',
+	'tributePattern',
 	'getArtistGenres',
 	'onQuota',
 	'onRateLimit',
@@ -350,6 +373,104 @@ function coordinateDecimals(value: number | undefined): number {
 	return resolved;
 }
 
+function nonEmptyString(name: string, value: unknown, fallback: string): string {
+	if (value === undefined) return fallback;
+	if (typeof value !== 'string' || value.trim() === '') fail(`\`${name}\` must be a non-empty string.`);
+	return value;
+}
+
+function optionalFunction<T>(name: string, value: T | undefined): T | undefined {
+	if (value !== undefined && typeof value !== 'function') fail(`\`${name}\` must be a function.`);
+	return value;
+}
+
+function isRegExp(value: unknown): value is RegExp {
+	return Object.prototype.toString.call(value) === '[object RegExp]';
+}
+
+function optionalRegExp(name: string, value: unknown): void {
+	if (value !== undefined && !isRegExp(value)) fail(`\`${name}\` must be a RegExp.`);
+}
+
+function optionalBoolean(name: string, value: unknown): void {
+	if (value !== undefined && typeof value !== 'boolean') fail(`\`${name}\` must be true or false.`);
+}
+
+function segmentId(value: unknown): string | null {
+	if (value === undefined) return TICKETMASTER_MUSIC_SEGMENT_ID;
+	if (value !== null && typeof value !== 'string') fail('`segmentId` must be a string or null.');
+	return value;
+}
+
+function tributePattern(value: unknown): RegExp | null {
+	if (value === undefined) return TICKETMASTER_TRIBUTE_PATTERN;
+	if (value !== null && !isRegExp(value)) fail('`tributePattern` must be a RegExp or null.');
+	return value;
+}
+
+function collapseUpsells(
+	value: boolean | TicketmasterCollapseUpsellOptions | undefined,
+): boolean | TicketmasterCollapseUpsellOptions {
+	if (value === undefined) return true;
+	if (typeof value === 'boolean') return value;
+	const options = optionalObject('collapseUpsells', value, COLLAPSE_UPSELL_FIELDS);
+	if (options === undefined) fail('`collapseUpsells` must be true, false or an object.');
+	optionalRegExp('collapseUpsells.upsellPattern', options.upsellPattern);
+	optionalRegExp('collapseUpsells.addOnPattern', options.addOnPattern);
+	optionalBoolean('collapseUpsells.dropOrphanAddOns', options.dropOrphanAddOns);
+	return options;
+}
+
+const PICK_FIELDS: readonly string[] = [
+	'minWidth',
+	'maxWidth',
+	'outOfBand',
+	'ratio',
+	'prefer',
+	'excludeFallback',
+];
+
+/** One image pick, checked field by field: a wrong one would surface only inside a read. */
+function imagePick(where: string, pick: unknown): void {
+	if (typeof pick !== 'object' || pick === null || Array.isArray(pick))
+		fail(`\`${where}\` must be an object.`);
+	assertKnownFields(`${where}.`, pick, PICK_FIELDS);
+	const { minWidth, maxWidth, outOfBand, ratio, prefer, excludeFallback } = pick as Record<string, unknown>;
+	for (const [field, width] of [
+		['minWidth', minWidth],
+		['maxWidth', maxWidth],
+	] as const) {
+		if (width !== undefined && (typeof width !== 'number' || Number.isNaN(width) || width < 0)) {
+			fail(`\`${where}.${field}\` must be a non-negative number.`);
+		}
+	}
+	if (outOfBand !== undefined && outOfBand !== 'nearest' && outOfBand !== 'none') {
+		fail(`\`${where}.outOfBand\` must be 'nearest' or 'none'.`);
+	}
+	if (prefer !== undefined && prefer !== 'largest' && prefer !== 'smallest') {
+		fail(`\`${where}.prefer\` must be 'largest' or 'smallest'.`);
+	}
+	if (
+		ratio !== undefined &&
+		typeof ratio !== 'string' &&
+		!(Array.isArray(ratio) && ratio.every((entry) => typeof entry === 'string'))
+	) {
+		fail(`\`${where}.ratio\` must be a string or an array of strings.`);
+	}
+	optionalBoolean(`${where}.excludeFallback`, excludeFallback);
+}
+
+function images(value: TicketmasterImageSelection | undefined): TicketmasterImageSelection {
+	if (value === undefined) return 'all';
+	if (value === 'all' || value === 'none') return value;
+	const picks: unknown = value;
+	if (!Array.isArray(picks)) fail("`images` must be 'all', 'none' or an array of image picks.");
+	picks.forEach((pick: unknown, index) => {
+		imagePick(`images[${String(index)}]`, pick);
+	});
+	return value;
+}
+
 function keywordFallbackPageSize(value: number | undefined): number {
 	const resolved = positiveInteger('keywordFallbackPageSize', value, 50);
 	if (resolved > 200) fail('`keywordFallbackPageSize` must be a whole number from 1 to 200.');
@@ -365,9 +486,11 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 	const rateLimit = optionalObject('rateLimit', config.rateLimit, RATE_LIMIT_FIELDS);
 	const retry = optionalObject('retry', config.retry, RETRY_FIELDS);
 	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
-	if (typeof config.collapseUpsells === 'object') {
-		optionalObject('collapseUpsells', config.collapseUpsells, COLLAPSE_UPSELL_FIELDS);
-	}
+	optionalBoolean('allowLoopbackHttp', config.allowLoopbackHttp);
+	optionalFunction('getArtistGenres', config.getArtistGenres);
+	optionalFunction('onQuota', config.onQuota);
+	optionalFunction('onRateLimit', config.onRateLimit);
+	optionalFunction('onStale', config.onStale);
 
 	const maxPerSecond = rateLimit?.maxPerSecond ?? 2;
 	if (!Number.isInteger(maxPerSecond) || maxPerSecond < 1) {
@@ -383,9 +506,12 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 		logger: guardLogger(config.logger ?? silentLogger),
 		now,
 		keep: config.cache !== false,
-		baseUrl: (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, ''),
-		locale: config.locale ?? '*',
-		segmentId: config.segmentId === undefined ? TICKETMASTER_MUSIC_SEGMENT_ID : config.segmentId,
+		baseUrl: assertBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, {
+			provider: TICKETMASTER_PROVIDER,
+			allowLoopbackHttp: config.allowLoopbackHttp === true,
+		}),
+		locale: nonEmptyString('locale', config.locale, '*'),
+		segmentId: segmentId(config.segmentId),
 		timeoutMs,
 		rateLimit: {
 			maxPerSecond,
@@ -428,9 +554,10 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 			maxStaleMs: eventContentMs('ttl.maxStaleMs', ttl?.maxStaleMs, 24 * HOUR_MS),
 		},
 		coordinateDecimals: coordinateDecimals(config.coordinateDecimals),
-		collapseUpsells: config.collapseUpsells ?? true,
-		images: config.images ?? 'all',
+		collapseUpsells: collapseUpsells(config.collapseUpsells),
+		images: images(config.images),
 		genreRules: genreRules(config.genreRules),
+		tributePattern: tributePattern(config.tributePattern),
 		getArtistGenres: config.getArtistGenres,
 		onQuota: config.onQuota,
 		onRateLimit: config.onRateLimit,

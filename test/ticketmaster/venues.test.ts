@@ -181,3 +181,56 @@ describe('dedupeTicketmasterVenues', () => {
 		expect(dedupeTicketmasterVenues(venues)).toHaveLength(2);
 	});
 });
+
+describe('dedupeTicketmasterVenues: what is one hall', () => {
+	const venue = (id: string, overrides: Parameters<typeof rawVenue>[0]) =>
+		toTicketmasterVenue(rawVenue({ id, name: 'Civic Center', ...overrides }));
+
+	it('keeps same-name venues in different states or countries apart', () => {
+		const illinois = venue('V1', { city: { name: 'Springfield' }, state: { stateCode: 'IL' } });
+		const massachusetts = venue('V2', { city: { name: 'Springfield' }, state: { stateCode: 'MA' } });
+		const abroad = venue('V3', { city: { name: 'Springfield' }, country: { countryCode: 'CA' } });
+		expect(dedupeTicketmasterVenues([illinois, massachusetts, abroad]).map((entry) => entry.id)).toEqual([
+			'V1',
+			'V2',
+			'V3',
+		]);
+	});
+
+	it('keeps same-name venues without a city apart', () => {
+		const one = venue('V1', { city: undefined, country: { countryCode: 'AT' } });
+		const two = venue('V2', { city: undefined, country: { countryCode: 'AT' } });
+		expect(dedupeTicketmasterVenues([one, two])).toHaveLength(2);
+	});
+
+	it('still merges the same hall written with other case and accents', () => {
+		const one = venue('V1', {
+			name: 'Stadthalle Wien',
+			city: { name: 'Wien' },
+			upcomingEvents: { _total: 1 },
+		});
+		const two = venue('V2', {
+			name: 'stadthalle wien ',
+			city: { name: 'WIEN' },
+			upcomingEvents: { _total: 9 },
+		});
+		expect(dedupeTicketmasterVenues([one, two]).map((entry) => entry.id)).toEqual(['V2']);
+	});
+});
+
+describe('a venue page', () => {
+	it('is sent as `page` and kept under a key of its own', async () => {
+		const { client, calls } = testClient(({ params }) =>
+			respond(200, venuesBody([rawVenue({ id: `V-page-${params.get('page') ?? '0'}` })])),
+		);
+		const near = { latitude: 52.5, longitude: 13.4, radius: 10 };
+		const first = await settle(client.getVenuesNear(near));
+		const second = await settle(client.getVenuesNear(near, { page: 2 }));
+		const searched = await settle(client.searchVenues('arena', { page: 3 }));
+		expect(calls.map((call) => call.params.get('page'))).toEqual([null, '2', '3']);
+		expect(first.items[0]?.id).toBe('V-page-0');
+		expect(second.items[0]?.id).toBe('V-page-2');
+		expect(searched.items[0]?.id).toBe('V-page-3');
+		expect(second.page.number).toBe(2);
+	});
+});

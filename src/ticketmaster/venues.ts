@@ -1,4 +1,4 @@
-import { pageInfo } from './attractions';
+import { foldName } from '../core/index';
 import type { TicketmasterContext } from './context';
 import type {
 	TicketmasterReadOptions,
@@ -7,28 +7,35 @@ import type {
 	TicketmasterVenue,
 	TicketmasterVenueSearchOptions,
 } from './model';
-import { assertPageAllowed, clampPageSize } from './paging';
-import { geoParams } from './params';
+import { assertPageAllowed, clampPageSize, pageInfo } from './paging';
+import { countryCodeOf, geoParams, resourceId } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawCollection, TicketmasterRawVenue } from './raw';
 import { toTicketmasterVenue } from './transform';
 
 const SEARCH_PAGE_SIZE = 20;
 
+function keyPart(value: string | undefined): string {
+	return typeof value === 'string' ? foldName(value) : '';
+}
+
 /**
  * The venue index holds dead and duplicate records of one hall. Merges venues with the same
- * name and city (lower-cased, trimmed) and keeps the record with the larger
- * `upcomingEventsTotal`; a venue without a name is kept as it is. Order: first appearance.
+ * name, city, state and country (compared after `foldName`: case, diacritics, outer
+ * whitespace) and keeps the record with the larger `upcomingEventsTotal`. A venue without a
+ * name or without a city is kept as it is: "same name, place unknown" is no evidence of one
+ * hall. Order: first appearance.
  */
 export function dedupeTicketmasterVenues(venues: readonly TicketmasterVenue[]): TicketmasterVenue[] {
 	const byKey = new Map<string, TicketmasterVenue>();
-	let nameless = 0;
+	let unplaced = 0;
 	for (const venue of venues) {
-		const name = venue.name?.trim().toLowerCase();
+		const name = keyPart(venue.name);
+		const city = keyPart(venue.city);
 		const key =
-			name === undefined || name === ''
-				? `#${String(nameless++)}`
-				: `${name}|${(venue.city ?? '').trim().toLowerCase()}`;
+			name === '' || city === ''
+				? `#${String(unplaced++)}`
+				: [name, city, keyPart(venue.stateCode), keyPart(venue.countryCode)].join('|');
 		const previous = byKey.get(key);
 		if (
 			previous === undefined ||
@@ -52,8 +59,8 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		const number = options?.page ?? 0;
 		assertPageAllowed(size, number);
 		const params: TicketmasterParams = { locale: config.locale, ...lead };
-		if (options?.countryCode !== undefined && options.countryCode !== '')
-			params.countryCode = options.countryCode;
+		const countryCode = countryCodeOf(options?.countryCode);
+		if (countryCode !== undefined) params.countryCode = countryCode;
 		if (options?.sort !== undefined) params.sort = options.sort;
 		params.size = String(size);
 		if (number > 0) params.page = String(number);
@@ -81,6 +88,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		keyword: string,
 		options?: TicketmasterVenueSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterVenue>> {
+		if (typeof keyword !== 'string') throw new TypeError('ticketmaster: the keyword must be a string.');
 		const { params, size, number } = pageParams({ keyword: keyword.trim() }, options);
 		const { value } = await store.memoized(
 			keys.imageKey('venues:search', params),
@@ -114,12 +122,13 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		id: string,
 		options?: TicketmasterReadOptions,
 	): Promise<TicketmasterVenue | null> {
+		const venueId = resourceId(id);
 		const { value } = await store.cached<TicketmasterVenue | null>(
-			keys.imageKey('venue', { id, locale: config.locale }),
+			keys.imageKey('venue', { id: venueId, locale: config.locale }),
 			config.ttl.venuesMs,
 			async () => {
 				const data = (await transport.get(
-					`/venues/${encodeURIComponent(id)}.json`,
+					`/venues/${encodeURIComponent(venueId)}.json`,
 					{ locale: config.locale },
 					{ priority: options?.priority, retry: options?.retry, goneIsNull: true },
 				)) as TicketmasterRawVenue | null;

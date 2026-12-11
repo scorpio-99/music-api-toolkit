@@ -11,6 +11,7 @@ import {
 	toHttpError,
 } from '../core/index';
 import type { FetchLike, JsonResponse } from '../core/index';
+import { assertRetryOverride } from './arguments';
 import { notifyCaller } from './callback';
 import type { ResolvedTicketmasterConfig } from './config';
 import { TICKETMASTER_PROVIDER } from './errors';
@@ -60,7 +61,9 @@ export interface TicketmasterTransport {
  * callback payloads carry the path only, and what a `fetch` implementation rejects with never
  * travels on (core's `NetworkError` keeps a redacted summary of it as `cause`, not the object).
  * The key is also handed to core BY VALUE (`secrets`), so text the library does not write (a
- * rejection message, the gateway's error code) is cleaned of it wherever it stands.
+ * rejection message, the gateway's error code) is cleaned of it in the spellings `redactText`
+ * knows (as written, percent-encoded, base64); a key cut, re-cased or otherwise transformed
+ * by a server is beyond what redaction can find.
  */
 export function createTicketmasterTransport(
 	config: ResolvedTicketmasterConfig,
@@ -87,8 +90,26 @@ export function createTicketmasterTransport(
 		return { kind: throttle.kind, errorCode: redactText(throttle.errorCode, url, secrets) };
 	}
 
-	function readQuota(response: JsonResponse): TicketmasterQuotaSnapshot | null {
-		const reading = parseTicketmasterRateLimitHeaders(response.headers, config.now());
+	/** A header read that cannot throw past the transport: a `headers.get` of an injected
+	 *  `fetch` that throws would otherwise escape as its own, unredacted error object. */
+	function guardedHeaders<T>(read: () => T, url: string): T {
+		try {
+			return read();
+		} catch (error) {
+			throw new NetworkError('ticketmaster: the response headers could not be read', {
+				provider: TICKETMASTER_PROVIDER,
+				url,
+				cause: error,
+				secrets,
+			});
+		}
+	}
+
+	function readQuota(response: JsonResponse, url: string): TicketmasterQuotaSnapshot | null {
+		const reading = guardedHeaders(
+			() => parseTicketmasterRateLimitHeaders(response.headers, config.now()),
+			url,
+		);
 		if (reading === null) return null;
 		lastQuota = reading;
 		notify('onQuota', config.onQuota, reading);
@@ -116,28 +137,16 @@ export function createTicketmasterTransport(
 	}
 
 	/** The client's policy under a read's own bounds: a call can lower a figure, never raise
-	 *  it. A call argument, so a wrong one is a `RangeError`. */
+	 *  it. A call argument, so a wrong type is a `TypeError` and a wrong figure a `RangeError`
+	 *  (`assertRetryOverride`). */
 	function policyFor(override: TicketmasterRetryOverride | undefined): TicketmasterRetryConfig {
+		assertRetryOverride(override);
 		if (override === undefined) return config.retry;
-		if (typeof override !== 'object' || override === null || Array.isArray(override)) {
-			throw new TypeError('ticketmaster: `retry` must be an object.');
-		}
 		function sends(name: 'attempts' | 'throttleAttempts'): number {
 			const value = override?.[name];
-			if (value === undefined) return config.retry[name];
-			if (!Number.isInteger(value) || value < 1) {
-				throw new RangeError(
-					`ticketmaster: \`retry.${name}\` must be a whole number of at least 1, got ${String(value)}.`,
-				);
-			}
-			return Math.min(value, config.retry[name]);
+			return value === undefined ? config.retry[name] : Math.min(value, config.retry[name]);
 		}
 		const { maxDelayMs } = override;
-		if (maxDelayMs !== undefined && (!Number.isFinite(maxDelayMs) || maxDelayMs < 0)) {
-			throw new RangeError(
-				`ticketmaster: \`retry.maxDelayMs\` must be a non-negative number, got ${String(maxDelayMs)}.`,
-			);
-		}
 		return {
 			...config.retry,
 			attempts: sends('attempts'),
@@ -161,14 +170,14 @@ export function createTicketmasterTransport(
 				timeoutMs: config.timeoutMs,
 				secrets,
 			});
-			const reading = readQuota(response);
+			const reading = readQuota(response, url);
 			logger.debug(`ticketmaster: GET ${path} answered ${String(response.status)}`);
 			if (response.status !== 429) return response;
 
 			const { kind, errorCode } = throttleOf(response, reading, url);
 			const event: TicketmasterRateLimitEvent = { kind, errorCode, path, willRetry: false };
 			if (kind === 'quota') {
-				const header = response.headers.get('Rate-Limit-Reset');
+				const header = guardedHeaders(() => response.headers.get('Rate-Limit-Reset'), url);
 				const reset = header === null || header.trim() === '' ? undefined : Number(header);
 				const error = limiter.blockForQuota(reset, url, errorCode ?? undefined);
 				event.resetAt = error.resetAt;

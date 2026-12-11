@@ -83,3 +83,59 @@ describe('the venue day', () => {
 		expect(ticketmasterEventStartMs(dateOnly('2027-03-05T19:00:00Z'))).toBeNaN();
 	});
 });
+
+describe('compareTicketmasterEventsByStart, whatever the time zone of the process', () => {
+	// A show on the evening of 4 March at a venue eight hours west of UTC, and a date-only event
+	// on 5 March. The instant of the show is already 5 March in UTC.
+	const eveningShow = event({
+		id: 'EVENING-0304',
+		dates: {
+			start: { localDate: '2027-03-04', localTime: '19:00:00', dateTime: '2027-03-05T03:00:00Z' },
+		},
+	});
+	const nextDay = dateOnly('2027-03-05');
+
+	for (const zone of ['UTC', 'America/Los_Angeles', 'Pacific/Auckland', 'Asia/Tokyo']) {
+		it(`puts the evening before the next day under TZ=${zone}`, () => {
+			vi.stubEnv('TZ', zone);
+			const sorted = [nextDay, eveningShow].sort(compareTicketmasterEventsByStart);
+			expect(sorted.map((entry) => entry.id)).toEqual(['EVENING-0304', nextDay.id]);
+		});
+	}
+
+	it('orders by the venue day and wall time, a date-only event first in its day', () => {
+		const late = event({
+			id: 'LATE',
+			dates: {
+				start: { localDate: '2027-03-05', localTime: '21:00:00', dateTime: '2027-03-05T20:00:00Z' },
+			},
+		});
+		const early = event({
+			id: 'EARLY',
+			dates: {
+				start: { localDate: '2027-03-05', localTime: '18:30', dateTime: '2027-03-06T02:30:00Z' },
+			},
+		});
+		const sorted = [late, early, nextDay].sort(compareTicketmasterEventsByStart);
+		expect(sorted.map((entry) => entry.id)).toEqual([nextDay.id, 'EARLY', 'LATE']);
+	});
+
+	it('breaks a tie of day and wall time by the instant', () => {
+		const east = event({
+			id: 'EAST',
+			dates: {
+				start: { localDate: '2027-03-05', localTime: '20:00:00', dateTime: '2027-03-05T19:00:00Z' },
+			},
+		});
+		const west = event({
+			id: 'WEST',
+			dates: {
+				start: { localDate: '2027-03-05', localTime: '20:00:00', dateTime: '2027-03-06T04:00:00Z' },
+			},
+		});
+		expect([west, east].sort(compareTicketmasterEventsByStart).map((entry) => entry.id)).toEqual([
+			'EAST',
+			'WEST',
+		]);
+	});
+});

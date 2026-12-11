@@ -1,4 +1,6 @@
 import { TicketmasterDeepPagingError } from './errors';
+import type { TicketmasterPageInfo } from './model';
+import type { TicketmasterRawPage } from './raw';
 
 /** The API refuses `size * page >= 1000`; nothing past item 1000 can be read. */
 const DEEP_PAGING_ITEMS = 1000;
@@ -32,9 +34,15 @@ export function ticketmasterMaxPagesFor(size: number): number {
 	return Math.floor(DEEP_PAGING_ITEMS / clampPageSize(size, 1));
 }
 
-/** Throws `TicketmasterDeepPagingError` for a page the API would answer with a 400. */
+/** Throws `RangeError` for a page number that is not a whole number >= 0 (a call argument),
+ *  and `TicketmasterDeepPagingError` for a page the API would answer with a 400. */
 export function assertPageAllowed(size: number, page: number): void {
-	if (!Number.isInteger(page) || page < 0 || (page + 1) * size > DEEP_PAGING_ITEMS) {
+	if (!Number.isInteger(page) || page < 0) {
+		throw new RangeError(
+			`ticketmaster: \`page\` must be a whole number of at least 0, got ${String(page)}.`,
+		);
+	}
+	if ((page + 1) * size > DEEP_PAGING_ITEMS) {
 		throw new TicketmasterDeepPagingError(
 			`ticketmaster: page ${String(page)} at size ${String(size)} is past the deep-paging cap ((page + 1) * size must be <= 1000)`,
 			{ size, page },
@@ -52,8 +60,33 @@ function yieldToEventLoop(): Promise<void> {
 
 export interface PageBatch<T> {
 	items: T[];
+	/** Records the response carried, the ones the transform skipped included: what decides
+	 *  whether the page was a full one. Default `items.length`. */
+	received?: number;
 	/** `page.totalElements`, when the response reported it. */
 	total?: number;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** The `page` object of a collection, or one built from what was read where the API sent
+ *  none or sent a field that is not a finite number. */
+export function pageInfo(
+	page: TicketmasterRawPage | null | undefined,
+	size: number,
+	number: number,
+	count: number,
+): TicketmasterPageInfo {
+	const raw: Partial<Record<keyof TicketmasterRawPage, unknown>> =
+		typeof page === 'object' && page !== null ? page : {};
+	return {
+		size: finiteNumber(raw.size) ?? size,
+		number: finiteNumber(raw.number) ?? number,
+		totalElements: finiteNumber(raw.totalElements) ?? count,
+		totalPages: finiteNumber(raw.totalPages) ?? (count > 0 ? number + 1 : 0),
+	};
 }
 
 export interface CollectPagesOptions<T> {
@@ -103,7 +136,8 @@ export async function collectPages<T>(
 		if (page > 0) await onPageBoundary();
 		const batch = await fetchPage(page);
 		if (page === 0) total = batch.total;
-		read += batch.items.length;
+		const received = batch.received ?? batch.items.length;
+		read += received;
 		for (const item of batch.items) {
 			const key = dedupeKey?.(item);
 			if (key !== undefined) {
@@ -112,7 +146,7 @@ export async function collectPages<T>(
 			}
 			items.push(item);
 		}
-		if (batch.items.length < pageSize || (total !== undefined && read >= total)) {
+		if (received < pageSize || (total !== undefined && read >= total)) {
 			complete = true;
 			break;
 		}

@@ -40,10 +40,21 @@ function finite(value: unknown): number | undefined {
 	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function coordinate(value: unknown): number | undefined {
+/** A web address the result may carry: `http:` or `https:` only. Provider text is
+ *  untrusted, and a `javascript:` or `data:` URL handed on as a link is a script a caller
+ *  renders. */
+function webUrl(value: unknown): string | undefined {
+	const url = text(value);
+	return url !== undefined && /^https?:\/\/\S/i.test(url) ? url : undefined;
+}
+
+/** A coordinate the whole of `value` spells (`'52.5'`, `13.4`), inside `-limit..limit`;
+ *  anything else (`'999abc'`, `''`, 95 for a latitude) is no coordinate. */
+function coordinate(value: unknown, limit: number): number | undefined {
+	if (typeof value === 'string' && value.trim() === '') return undefined;
 	if (typeof value !== 'string' && typeof value !== 'number') return undefined;
-	const parsed = typeof value === 'number' ? value : Number.parseFloat(value);
-	return Number.isFinite(parsed) ? parsed : undefined;
+	const parsed = Number(value);
+	return Number.isFinite(parsed) && Math.abs(parsed) <= limit ? parsed : undefined;
 }
 
 function list<T>(value: T[] | undefined): T[] {
@@ -104,25 +115,32 @@ function venueNameFromUrl(url: string | undefined): string | undefined {
 	return words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 }
 
+/** A MusicBrainz id: a UUID in its 8-4-4-4-12 form, nothing around it. */
+const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The same form inside a URL, not part of a longer hex run. */
+const MBID_IN_TEXT =
+	/(?:^|[^0-9a-f-])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f-])/i;
+
 /**
  * MusicBrainz artist ids of an attraction, lower-case: the `id` of each
- * `externalLinks.musicbrainz` entry and the first UUID-shaped run in its `url`. The link is
- * not a documented guarantee and most attractions have none.
+ * `externalLinks.musicbrainz` entry and the first UUID in its `url`, each only when it is a
+ * well-formed UUID (anything else is no id, not an error). The link is not a documented
+ * guarantee and most attractions have none.
  */
 function mbidsOf(links: TicketmasterRawExternalLinks | undefined): string[] {
 	const ids = new Set<string>();
 	for (const link of list(links?.musicbrainz)) {
-		const id = text(link?.id);
-		if (id !== undefined) ids.add(id.toLowerCase());
-		const inUrl = text(link?.url)?.match(/[0-9a-f-]{36}/i)?.[0];
+		const id = text(link?.id)?.trim();
+		if (id !== undefined && MBID.test(id)) ids.add(id.toLowerCase());
+		const inUrl = text(link?.url)?.match(MBID_IN_TEXT)?.[1];
 		if (inUrl !== undefined) ids.add(inUrl.toLowerCase());
 	}
 	return [...ids];
 }
 
-function toImage(raw: TicketmasterRawImage): TicketmasterImage {
+function toImage(raw: TicketmasterRawImage, url: string): TicketmasterImage {
 	return compact({
-		url: raw.url,
+		url,
 		width: finite(raw.width),
 		height: finite(raw.height),
 		ratio: text(raw.ratio),
@@ -136,9 +154,11 @@ function toImages(
 	selection: TicketmasterImageSelection = 'all',
 ): TicketmasterImage[] {
 	if (selection === 'none') return [];
-	const all = list(raw)
-		.filter((image) => text(image?.url) !== undefined)
-		.map(toImage);
+	const all: TicketmasterImage[] = [];
+	for (const image of list(raw)) {
+		const url = webUrl(image?.url);
+		if (url !== undefined) all.push(toImage(image, url));
+	}
 	if (selection === 'all') return all;
 	const picked: TicketmasterImage[] = [];
 	for (const options of selection) {
@@ -152,7 +172,8 @@ function toImages(
 // string is written.
 function toEventVenue(raw: TicketmasterRawVenue): TicketmasterEventVenue {
 	const name = text(raw.name);
-	const derived = name === undefined ? venueNameFromUrl(text(raw.url)) : undefined;
+	const url = webUrl(raw.url);
+	const derived = name === undefined ? venueNameFromUrl(url) : undefined;
 	return compact({
 		id: text(raw.id),
 		name: name ?? derived,
@@ -163,10 +184,10 @@ function toEventVenue(raw: TicketmasterRawVenue): TicketmasterEventVenue {
 		countryCode: text(raw.country?.countryCode),
 		addressLine1: text(raw.address?.line1),
 		postalCode: text(raw.postalCode),
-		latitude: coordinate(raw.location?.latitude),
-		longitude: coordinate(raw.location?.longitude),
+		latitude: coordinate(raw.location?.latitude, 90),
+		longitude: coordinate(raw.location?.longitude, 180),
 		timezone: text(raw.timezone),
-		url: text(raw.url),
+		url,
 	});
 }
 
@@ -176,7 +197,9 @@ export function toTicketmasterVenue(
 ): TicketmasterVenue {
 	return compact({
 		...toEventVenue(raw),
-		id: raw.id,
+		// The type says string; a record without one comes out with '' (off contract), as an
+		// event does.
+		id: text(raw.id) ?? '',
 		images: toImages(raw.images, options?.images),
 		upcomingEventsTotal: finite(raw.upcomingEvents?._total),
 	});
@@ -187,16 +210,28 @@ export function toTicketmasterAttraction(
 	options?: TicketmasterTransformOptions,
 ): TicketmasterAttraction {
 	const externalLinks: Record<string, string[]> = {};
-	for (const [kind, links] of Object.entries(raw.externalLinks ?? {})) {
-		const urls = list(links)
-			.map((link) => text(link?.url))
-			.filter((url): url is string => url !== undefined);
-		if (urls.length > 0) externalLinks[kind] = urls;
+	const rawLinks: unknown = raw.externalLinks;
+	if (typeof rawLinks === 'object' && rawLinks !== null && !Array.isArray(rawLinks)) {
+		for (const [kind, links] of Object.entries(rawLinks as TicketmasterRawExternalLinks)) {
+			const urls = list(links)
+				.map((link) => webUrl(link?.url))
+				.filter((url): url is string => url !== undefined);
+			// Defined, not assigned: a provider key `__proto__` must stay a key like any other
+			// and never become the object's prototype.
+			if (urls.length > 0) {
+				Object.defineProperty(externalLinks, kind, {
+					value: urls,
+					enumerable: true,
+					writable: true,
+					configurable: true,
+				});
+			}
+		}
 	}
 	return compact({
-		id: raw.id,
+		id: text(raw.id) ?? '',
 		name: text(raw.name) ?? '',
-		url: text(raw.url),
+		url: webUrl(raw.url),
 		classification: toClassification(raw.classifications),
 		images: toImages(raw.images, options?.images),
 		mbids: mbidsOf(raw.externalLinks),
@@ -241,7 +276,7 @@ function toLineup(raw: TicketmasterRawAttraction[] | undefined): TicketmasterEve
 				id: text(attraction.id),
 				name,
 				...classificationGenres(attraction.classifications),
-				url: text(attraction.url),
+				url: webUrl(attraction.url),
 			}),
 		);
 	}
@@ -307,7 +342,7 @@ export function toTicketmasterEvent(
 	return compact({
 		id: text(raw.id) ?? '',
 		name: text(raw.name) ?? '',
-		url: text(raw.url),
+		url: webUrl(raw.url),
 		start: toStart(raw.dates?.start),
 		end: Object.keys(end).length === 0 ? undefined : end,
 		timezone: text(raw.dates?.timezone) ?? venue?.timezone,
@@ -324,7 +359,7 @@ export function toTicketmasterEvent(
 		description: text(raw.description),
 		info: text(raw.info),
 		pleaseNote: text(raw.pleaseNote),
-		seatmapUrl: text(raw.seatmap?.staticUrl),
+		seatmapUrl: webUrl(raw.seatmap?.staticUrl),
 		ticketLimit: text(raw.ticketLimit?.info),
 		ageRestricted: raw.ageRestrictions?.legalAgeEnforced === true ? true : undefined,
 		allInclusivePricing: raw.ticketing?.allInclusivePricing?.enabled === true ? true : undefined,
