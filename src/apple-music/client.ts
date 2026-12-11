@@ -1,5 +1,6 @@
 import {
 	ConfigError,
+	assertBaseUrl,
 	createSemaphore,
 	resolveCache,
 	resolveFetch,
@@ -20,7 +21,7 @@ import {
 	type AppleMusicRetryPolicy,
 	type AppleMusicTtlConfig,
 } from './options';
-import { parseCatalogHref } from './paging';
+import { parseCatalogHref, withoutOwnOrigin } from './paging';
 import { createPlaylistMethods, type PlaylistMethods } from './playlists';
 import { createPreviewMethods, type PreviewMethods } from './previews';
 import { createSearchMethods, type SearchMethods } from './search';
@@ -40,6 +41,11 @@ const DEFAULT_TOKEN_REFRESH_MARGIN_MS = 300_000;
  * A typed client for the Apple Music CATALOG, authorised by a developer token alone: no
  * Music User Token, no library, no playback. Failures throw (core's error classes and
  * `AppleMusicError`); `null` and an empty list are answers, never a swallowed error.
+ *
+ * Every result is deep-frozen (core's `deepFreeze` rule): callers that read the same entry
+ * share one object, so a caller that wants to change a result copies it first; writing to it
+ * throws in strict-mode code. URLs in a result (`attributes.url`, artwork templates, preview
+ * URLs) are Apple's text, passed through: check the scheme before putting one into a link.
  *
  * The 404 rule of the typed methods. A method that reads ONE resource by id (`getAlbum`,
  * `getSong`, `getArtist`, `getPlaylist`, `getMusicVideo`, `getStorefront`) resolves `null` for
@@ -66,7 +72,9 @@ export interface AppleMusicClient
 	 * Any GET through the same pipeline (token, queue, retries, 401 renewal, errors). `path` is
 	 * what follows the storefront (`'/albums/123'`), a `next` href exactly as Apple returned
 	 * it, or a route outside the catalog written from the API root (`'/v1/storefronts'`): a
-	 * path that starts with `/v1/` is never appended to the storefront.
+	 * path that starts with `/v1/` is never appended to the storefront. An absolute URL is
+	 * accepted only when it starts with the client's `baseUrl`; any other one, and a path with
+	 * a `.` or `..` segment, throws `TypeError` before a request.
 	 *
 	 * Resolves with the parsed document untouched; every non-ok answer throws, a 404 included
 	 * (see `isAppleMusicEmptyRelationship`). Not cached unless `cache: { ttlMs }` is passed, and then
@@ -75,6 +83,29 @@ export interface AppleMusicClient
 	 * read its entries.
 	 */
 	request<T = unknown>(path: string, options?: AppleMusicRawRequestOptions): Promise<T>;
+}
+
+/**
+ * `value` with the containers a method built for this call frozen as well, so that a result is
+ * deep-frozen whole (core's `deepFreeze` rule) and not only in the parts it shares with the
+ * cache. A frozen object is taken as frozen throughout and not walked: what the transport hands
+ * out was frozen children first, so a frozen node has no open child, and the walk costs only
+ * the containers of this call.
+ */
+function freezeResult<T>(value: T): T {
+	if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
+	for (const key of Object.keys(value)) freezeResult((value as Record<string, unknown>)[key]);
+	return Object.freeze(value);
+}
+
+/** `methods` with every result frozen by `freezeResult` before a caller sees it. */
+function withFrozenResults<M extends object>(methods: M): M {
+	const wrapped: Record<string, unknown> = {};
+	for (const [name, method] of Object.entries(methods)) {
+		const call = method as (...args: unknown[]) => Promise<unknown>;
+		wrapped[name] = (...args: unknown[]) => call(...args).then(freezeResult);
+	}
+	return wrapped as M;
 }
 
 function configError(message: string): ConfigError {
@@ -114,7 +145,9 @@ function positive(name: string, value: number): number {
 	return value;
 }
 
-const CONFIG_FIELDS: readonly string[] = [
+/** Every field of `AppleMusicClientConfig`; `MissingConfigField` below fails to compile when
+ *  a field is added to the type and not here, where it would be refused at run time. */
+const CONFIG_FIELDS = [
 	'token',
 	'getToken',
 	'onUnauthorized',
@@ -133,7 +166,12 @@ const CONFIG_FIELDS: readonly string[] = [
 	'staleOnError',
 	'onStale',
 	'baseUrl',
-];
+	'allowLoopbackHttp',
+] as const satisfies readonly (keyof AppleMusicClientConfig)[];
+
+type MissingConfigField = Exclude<keyof AppleMusicClientConfig, (typeof CONFIG_FIELDS)[number]>;
+const everyConfigFieldListed: [MissingConfigField] extends [never] ? true : MissingConfigField = true;
+void everyConfigFieldListed;
 
 /** An option under a name the client does not read is a mistake the caller cannot see: the
  *  default would apply without a word. */
@@ -168,8 +206,14 @@ function resolveRetry(given: Partial<AppleMusicRetryPolicy> | undefined): AppleM
 	nonNegative('retry.baseDelayMs', policy.baseDelayMs);
 	nonNegative('retry.maxDelayMs', policy.maxDelayMs);
 	nonNegative('retry.jitterMs', policy.jitterMs);
-	if (!Array.isArray(policy.retryStatuses)) {
-		throw configError('apple-music: `retry.retryStatuses` must be an array of status codes.');
+	if (
+		!Array.isArray(policy.retryStatuses) ||
+		!policy.retryStatuses.every((status) => Number.isInteger(status) && status >= 100 && status <= 599)
+	) {
+		// A status given as the string '429' would never match and silently never be retried.
+		throw configError(
+			'apple-music: `retry.retryStatuses` must be an array of HTTP status codes (integers 100-599).',
+		);
 	}
 	if (policy.onLongRetryAfter !== 'fail' && policy.onLongRetryAfter !== 'clamp') {
 		throw configError(
@@ -222,9 +266,15 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 		'tokenRefreshMarginMs',
 		config.tokenRefreshMarginMs ?? DEFAULT_TOKEN_REFRESH_MARGIN_MS,
 	);
-	const givenBaseUrl = config.baseUrl ?? DEFAULT_BASE_URL;
-	const baseUrl = typeof givenBaseUrl === 'string' ? givenBaseUrl.replace(/\/+$/, '') : '';
-	if (baseUrl === '') throw configError('apple-music: `baseUrl` must be a non-empty string.');
+	if (config.allowLoopbackHttp !== undefined && typeof config.allowLoopbackHttp !== 'boolean') {
+		throw configError('apple-music: `allowLoopbackHttp` must be a boolean.');
+	}
+	// The developer token follows this URL: https only, and nothing that could send it to
+	// another host than the one written.
+	const baseUrl = assertBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, {
+		provider: APPLE_MUSIC_PROVIDER,
+		allowLoopbackHttp: config.allowLoopbackHttp === true,
+	});
 	if (config.onUnauthorized !== undefined && typeof config.onUnauthorized !== 'function') {
 		throw configError('apple-music: `onUnauthorized` must be a function.');
 	}
@@ -250,7 +300,7 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 
 	const transport = createTransport({
 		fetch: resolveFetch(config.fetch),
-		cache: resolveCache(config.cache),
+		cache: resolveCache(config.cache, APPLE_MUSIC_PROVIDER),
 		logger,
 		semaphore: createSemaphore(concurrency),
 		tokens: createTokenState({
@@ -275,7 +325,14 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 	});
 
 	async function request<T = unknown>(path: string, options?: AppleMusicRawRequestOptions): Promise<T> {
-		const href = parseCatalogHref(path, transport.storefrontOf(options));
+		const own = typeof path === 'string' ? withoutOwnOrigin(path, transport.baseUrl) : path;
+		if (own === null) {
+			// Never sent anywhere but `baseUrl`, and never silently re-pointed there either.
+			throw new TypeError(
+				`apple-music: an absolute URL for \`request\` must start with the client's baseUrl ${transport.baseUrl}.`,
+			);
+		}
+		const href = parseCatalogHref(own, transport.storefrontOf(options));
 		const envelope = await transport.get({
 			root: href.root,
 			path: href.path,
@@ -288,7 +345,7 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 		return envelope as T;
 	}
 
-	return {
+	return withFrozenResults({
 		...createSearchMethods(transport),
 		...createChartsMethods(transport),
 		...createAlbumMethods(transport),
@@ -300,5 +357,5 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 		...createStorefrontMethods(transport),
 		...createPreviewMethods(transport),
 		request,
-	};
+	});
 }

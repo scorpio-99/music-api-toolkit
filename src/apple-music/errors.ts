@@ -18,8 +18,10 @@ export interface AppleMusicErrorOptions {
 }
 
 /** A non-ok catalog response left after the retries; a final 429 is `AppleMusicRateLimitError`
- *  with the same fields (`isAppleMusicError` accepts both). Never carries the token: not in
- *  the message, not in a field — what the body quotes of it is replaced. */
+ *  with the same fields (`isAppleMusicError` accepts both). The token is not put into the
+ *  message or a field, and what the body quotes of it is replaced in the spellings core's
+ *  `redactText` finds (as sent, percent-encoded, base64); another letter case or a cut-off
+ *  piece of it is not recognised. */
 export class AppleMusicError extends HttpError {
 	/** The marker both error classes of this module carry. */
 	declare readonly provider: typeof APPLE_MUSIC_PROVIDER;

@@ -6,7 +6,7 @@ import {
 	type AppleMusicReadOptions,
 } from './options';
 import { stampList } from './paging';
-import { idSegment, type Query, type Transport } from './transport';
+import { idSegment, idText, type Query, type Transport } from './transport';
 import type { AppleMusicId } from './types';
 
 interface ByIdRequest {
@@ -31,6 +31,7 @@ export async function fetchById<T extends { id: string; type: string }>(
 		options: request.options,
 		ttlMs: request.ttlMs,
 		miss: 'resource',
+		expect: 'data',
 	});
 	const entries = stampList<T>(
 		(envelope as { data?: unknown } | null)?.data,
@@ -68,7 +69,7 @@ export async function fetchByIds<T extends { id: string; type: string }>(
 	const seen = new Set<string>();
 	for (const id of ids as readonly AppleMusicId[]) {
 		// Validated like a path segment, sent as a query value.
-		const text = decodeURIComponent(idSegment(id));
+		const text = idText(id);
 		if (text.includes(','))
 			throw new TypeError(`apple-music: an id cannot contain a comma: ${JSON.stringify(id)}.`);
 		if (seen.has(text)) continue;
@@ -92,6 +93,7 @@ export async function fetchByIds<T extends { id: string; type: string }>(
 				query: { ...request.query, ids: chunk },
 				options: request.options,
 				ttlMs: request.ttlMs,
+				expect: 'data',
 			}),
 		),
 	);

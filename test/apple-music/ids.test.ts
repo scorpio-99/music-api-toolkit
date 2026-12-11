@@ -70,6 +70,17 @@ describe('apple-music id batching', () => {
 		expect(single.urls.map((url) => idsOf(url).length)).toEqual([250]);
 	});
 
+	it('rejects an id with a comma and ids that are not an array before any fetch', async () => {
+		const echo = echoFetch((id) => song({ id }));
+		const client = testClient(echo.fetch);
+		await expect(client.getSongs(['1,2'])).rejects.toThrow(
+			'apple-music: an id cannot contain a comma: "1,2".',
+		);
+		await expect(client.getSongs(['1', ' 2,3 '])).rejects.toBeInstanceOf(TypeError);
+		await expect(client.getSongs('1,2' as never)).rejects.toThrow('apple-music: `ids` must be an array.');
+		expect(echo.urls).toHaveLength(0);
+	});
+
 	it('rejects a chunkSize above the cap of the resource before any fetch', async () => {
 		const echo = echoFetch((id) => artist({ id }));
 		const client = testClient(echo.fetch);

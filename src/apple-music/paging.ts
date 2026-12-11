@@ -39,20 +39,20 @@ function splitPathAndQuery(pathWithQuery: string): Omit<ParsedHref, 'root'> {
 }
 
 /**
- * A path as the transport wants it, from any form a caller holds: the path after the
- * storefront (`/albums/123`), a `next` href exactly as Apple returned it
+ * A path as the transport wants it, from any server-relative form a caller holds: the path
+ * after the storefront (`/albums/123`), a `next` href exactly as Apple returned it
  * (`/v1/catalog/de/artists/1/albums?offset=25`), or a route outside the catalog written from
- * the API root (`/v1/storefronts`). A catalog href is server-relative and names its
- * storefront; one that names ANOTHER storefront than the request's throws, because following
- * it would file one country's page under another's cache key. A path that starts with `/v1/`
- * and is not a catalog href is sent as it stands, never appended to the storefront.
+ * the API root (`/v1/storefronts`). A catalog href names its storefront; one that names
+ * ANOTHER storefront than the request's throws, because following it would file one
+ * country's page under another's cache key. A path that starts with `/v1/` and is not a
+ * catalog href is sent as it stands, never appended to the storefront. A `.` or `..` segment
+ * throws: a fetch resolves it, and the request would go to another route than the one named.
  */
 export function parseCatalogHref(href: string, storefront: string): ParsedHref {
 	if (typeof href !== 'string' || href === '') {
 		throw new TypeError('apple-music: a path or `next` href must be a non-empty string.');
 	}
-	// Tolerates an absolute URL: only what follows the host matters.
-	const relative = href.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '');
+	const relative = href;
 	const prefixed = /^\/v1\/catalog\/([^/?#]+)(.*)$/.exec(relative);
 	let rest = relative;
 	let root: ParsedHref['root'] = 'catalog';
@@ -70,7 +70,20 @@ export function parseCatalogHref(href: string, storefront: string): ParsedHref {
 	if (!rest.startsWith('/')) {
 		throw new TypeError(`apple-music: a path starts with '/', got ${JSON.stringify(href)}.`);
 	}
-	return { root, ...splitPathAndQuery(rest) };
+	const parts = splitPathAndQuery(rest);
+	if (hasDotSegment(parts.path)) {
+		throw new TypeError(`apple-music: a path has no '.' or '..' segment, got ${JSON.stringify(href)}.`);
+	}
+	return { root, ...parts };
+}
+
+/** A `.` or `..` segment, spelt out or percent-encoded. */
+function hasDotSegment(path: string): boolean {
+	for (const segment of path.split('/')) {
+		const plain = segment.replace(/%2e/gi, '.');
+		if (plain === '.' || plain === '..') return true;
+	}
+	return false;
 }
 
 /** The top-level entries the types can promise something about: an `attributes` object with a
@@ -106,7 +119,7 @@ function nextOf(envelope: unknown): string | undefined {
 	return typeof next === 'string' && next !== '' ? next : undefined;
 }
 
-function assertCount(name: string, value: number | undefined, minimum: number): void {
+export function assertCount(name: string, value: number | undefined, minimum: number): void {
 	if (value !== undefined && (!Number.isInteger(value) || value < minimum)) {
 		throw new RangeError(
 			`apple-music: \`${name}\` must be an integer >= ${minimum}, got ${String(value)}.`,
@@ -135,19 +148,24 @@ const UNSAFE_IN_HREF = /[\u0000-\u0020\u007f\\]/;
  */
 function ownPathOf(next: string, baseUrl: string): string | null {
 	if (UNSAFE_IN_HREF.test(next)) return null;
-	let rest = next;
-	if (/^[a-z][a-z0-9+.-]*:/i.test(next) || next.startsWith('//')) {
-		if (next.slice(0, baseUrl.length).toLowerCase() !== baseUrl.toLowerCase()) return null;
-		rest = next.slice(baseUrl.length);
-	}
-	if (!rest.startsWith('/v1/')) return null;
+	const rest = withoutOwnOrigin(next, baseUrl);
+	if (rest === null || !rest.startsWith('/v1/')) return null;
 	const end = rest.search(/[?#]/);
-	const path = end === -1 ? rest : rest.slice(0, end);
-	for (const segment of path.split('/')) {
-		const plain = segment.replace(/%2e/gi, '.');
-		if (plain === '.' || plain === '..') return null;
-	}
+	if (hasDotSegment(end === -1 ? rest : rest.slice(0, end))) return null;
 	return rest;
+}
+
+/**
+ * What follows `baseUrl` in an absolute URL (`https://…`, `//…`), the text itself for a path,
+ * and `null` for an absolute URL anywhere else: another host, port, scheme or userinfo, or
+ * the right host without the path prefix `baseUrl` carries.
+ */
+export function withoutOwnOrigin(href: string, baseUrl: string): string | null {
+	if (!/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith('//')) return href;
+	if (href.slice(0, baseUrl.length).toLowerCase() !== baseUrl.toLowerCase()) return null;
+	const rest = href.slice(baseUrl.length);
+	// `https://api.music.apple.com.evil.example/…` starts with the base URL too.
+	return rest === '' || /^[/?#]/.test(rest) ? rest : null;
 }
 
 /** One spelling per request, so that a `next` which lists its parameters in another order is
@@ -187,8 +205,9 @@ interface FollowRequest<T> {
  * THE `next` loop: from a page already held (`{ data, next }`, an answer or a relationship
  * inside one), through `next` until `maxPages` pages are in the result. Stops at a missing
  * `next`, at an empty page, at a `next` that was already followed (a page that points to
- * itself, a cycle) and at a `next` that is not a path under `/v1/` of the client's own host.
- * The returned `next` is the href that was NOT followed, if any. Entries are kept as the pages
+ * itself, a cycle), at a `next` that is not a path under `/v1/` of the client's own host or
+ * names another storefront, and at a follow-up page that answers 404. The returned `next` is
+ * the href that was NOT followed, or the one whose page was not found. Entries are kept as the pages
  * list them, repeats included: a playlist may hold one song twice. Each followed page is a
  * cache entry of its own.
  */
@@ -204,7 +223,16 @@ async function followPages<T>(
 	const visited = new Set<string>();
 	if (request.first) visited.add(visitKey('catalog', request.first.path, request.first.query));
 	let page = firstPage;
+	/** The href the current page was read from; `undefined` for the page handed in. */
+	let followed: string | undefined;
 	for (let fetched = 1; ; fetched++) {
+		// A follow-up page that answered 404: the list goes on somewhere, and is not whole.
+		if (page === null && followed !== undefined) {
+			transport.logger.warn('apple-music: a `next` page was not found; the list ends early', {
+				next: redactUrl(followed),
+			});
+			return { data, next: followed };
+		}
 		const raw = (page as { data?: unknown } | null)?.data;
 		data.push(...request.entriesOf(raw));
 		const next = nextOf(page);
@@ -219,7 +247,17 @@ async function followPages<T>(
 			});
 			return { data, next };
 		}
-		const href = parseCatalogHref(own, storefront);
+		let href: ParsedHref;
+		try {
+			href = parseCatalogHref(own, storefront);
+		} catch {
+			// Another storefront's page, or a path with nothing after the storefront: the pages
+			// already read are the answer, as for any `next` the walk refuses.
+			transport.logger.warn('apple-music: a `next` the walk cannot follow was not followed', {
+				next: redactUrl(next),
+			});
+			return { data, next };
+		}
 		// Apple's `next` drops the `limit` the first page was asked with (and may drop `l`,
 		// which the transport re-appends): without it the follow-up falls back to the default
 		// page size. Whether it keeps `sort` is unverified against the live API, and a page
@@ -237,11 +275,13 @@ async function followPages<T>(
 			return { data, next };
 		}
 		visited.add(visit);
+		followed = next;
 		page = await transport.get({
 			options,
 			ttlMs: request.ttlMs,
 			// 404 + 40403 is how the API says "none": an answer, and worth remembering as one.
 			miss: 'relationship',
+			expect: 'data',
 			root: href.root,
 			path: href.path,
 			query,
@@ -251,8 +291,8 @@ async function followPages<T>(
 
 /**
  * A relationship or view route, followed through `next` for up to `maxPages` pages (default
- * 1). Stops at a missing `next` and at an empty page. The returned `next` is the href that was
- * NOT followed, if any. Each page is a cache entry of its own.
+ * 1). Stops where `followPages` does. The returned `next` is the href that was NOT followed,
+ * if any. Each page is a cache entry of its own.
  */
 export async function collectPages<T extends { type: string }>(
 	transport: Transport,
@@ -272,6 +312,7 @@ export async function collectPages<T extends { type: string }>(
 		options,
 		ttlMs: request.ttlMs,
 		miss: 'relationship',
+		expect: 'data',
 		path: request.path,
 		query: firstQuery,
 	});
@@ -292,14 +333,20 @@ export async function collectPages<T extends { type: string }>(
 }
 
 /** The mixed `tracks` entries of an album or a playlist as returned: `type` comes from the
- *  wire here (it is the discriminator), and an entry without one reads as a song. */
+ *  wire here (it is the discriminator), an entry without one reads as a song, and an entry of
+ *  any other type (a library song, a number) is dropped: the types promise one of the two. */
 function keepTracks(entries: unknown, logger: Logger): AppleMusicTrackResource[] {
-	return keepNamed<Record<string, unknown>>(entries, logger).map(
-		(track) =>
-			(track.type === undefined
-				? { ...track, type: 'songs' }
-				: track) as unknown as AppleMusicTrackResource,
-	);
+	const tracks: AppleMusicTrackResource[] = [];
+	for (const track of keepNamed<Record<string, unknown>>(entries, logger)) {
+		if (track.type === undefined) {
+			tracks.push({ ...track, type: 'songs' } as unknown as AppleMusicTrackResource);
+		} else if (track.type === 'songs' || track.type === 'music-videos') {
+			tracks.push(track as unknown as AppleMusicTrackResource);
+		} else {
+			logger.debug('apple-music: dropped a track of another type', { id: track.id });
+		}
+	}
+	return tracks;
 }
 
 interface TracksRequest {
@@ -333,7 +380,7 @@ export async function collectTracks(
 		},
 		resource.relationships?.tracks ?? null,
 	);
-	// A `next` left over is the cap's doing, a page that came back empty or a `next` the walk
-	// refused: either way the list is not known to be whole.
+	// A `next` left over is the cap's doing, a page that came back empty, a page that was not
+	// found or a `next` the walk refused: either way the list is not known to be whole.
 	return { ...page, truncated: page.next !== undefined };
 }

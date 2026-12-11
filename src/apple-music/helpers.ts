@@ -127,7 +127,11 @@ export function parseAppleMusicReleaseDate(
 /**
  * Plain text from editorial notes and playlist descriptions, which carry inline HTML and
  * entities: `<br>` and the end of a paragraph become line breaks, every other tag is dropped,
- * entities are decoded. `null` when nothing is left.
+ * entities are decoded. `null` when nothing is left. A `<` that opens no tag (`1 < 2`) is
+ * text and stays.
+ *
+ * Not HTML-safe: decoded entities give back `<`, `>` and `&` (`&lt;b&gt;` becomes `<b>`).
+ * Escape the result before putting it into markup.
  */
 export function appleMusicEditorialText(html: string | undefined | null): string | null {
 	if (typeof html !== 'string') return null;
@@ -135,8 +139,9 @@ export function appleMusicEditorialText(html: string | undefined | null): string
 		html
 			.replace(/<br\s*\/?>/gi, '\n')
 			.replace(/<\/p\s*>/gi, '\n\n')
-			// Tags go before the entities are decoded: an encoded `&lt;b&gt;` is text.
-			.replace(/<[^>]*>/g, ''),
+			// Tags go before the entities are decoded: an encoded `&lt;b&gt;` is text. A tag
+			// starts with a letter (or `/` and a letter) and holds no second `<`.
+			.replace(/<\/?[a-z][^<>]*>/gi, ''),
 	)
 		.replace(/[^\S\n]+/g, ' ')
 		.replace(/ ?\n ?/g, '\n')

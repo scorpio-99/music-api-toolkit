@@ -227,9 +227,13 @@ describe('apple-music tokenFreshness', () => {
 		const client = testClient(fake.fetch, { getToken, tokenFreshness: 'supplier' });
 		await client.getAlbum('1');
 		// The first request with a held token asks; the ones inside the minute after it do not.
+		// The asking request goes out with the held token; the answer serves the next one.
 		await client.getAlbum('2');
 		expect(requests.map((request) => request.reason)).toEqual(['initial', 'recheck']);
-		expect(bearer(fake.calls[1])).toBe(`Bearer ${second}`);
+		expect(bearer(fake.calls[1])).toBe(`Bearer ${first}`);
+		await client.getAlbum('2b');
+		expect(bearer(fake.calls[2])).toBe(`Bearer ${second}`);
+		expect(getToken).toHaveBeenCalledTimes(2);
 		vi.setSystemTime(Date.now() + 59_999);
 		await client.getAlbum('3');
 		expect(getToken).toHaveBeenCalledTimes(2);
@@ -246,7 +250,31 @@ describe('apple-music tokenFreshness', () => {
 		await client.getAlbum('1');
 		await Promise.all([client.getAlbum('2'), client.getAlbum('3'), client.getAlbum('4')]);
 		expect(getToken).toHaveBeenCalledTimes(2);
-		expect(fake.calls.slice(1).map(bearer)).toEqual(Array(3).fill(`Bearer ${second}`));
+		// None of them waited for the ask; every request after it sends its answer.
+		expect(fake.calls.slice(1).map(bearer)).toEqual(Array(3).fill(`Bearer ${first}`));
+		await client.getAlbum('5');
+		expect(bearer(fake.calls[4])).toBe(`Bearer ${second}`);
+	});
+
+	it("'supplier': a recheck that never settles holds up no request with a valid token", async () => {
+		let calls = 0;
+		const getToken = vi.fn(() => {
+			calls++;
+			return calls === 1 ? first : new Promise<string>(() => {});
+		});
+		const fake = fakeFetch([{ ...OK, repeat: true }]);
+		const client = testClient(fake.fetch, { getToken, tokenFreshness: 'supplier' });
+		await client.getAlbum('1');
+		let settled = false;
+		const pending = client.getAlbum('2').then(() => {
+			settled = true;
+		});
+		// No time passes: the request does not wait for the supplier's deadline (15 s).
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).toBe(true);
+		await pending;
+		expect(getToken).toHaveBeenCalledTimes(2);
+		expect(bearer(fake.calls[1])).toBe(`Bearer ${first}`);
 	});
 
 	it("'supplier': a failed ask keeps the held token", async () => {

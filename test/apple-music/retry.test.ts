@@ -14,6 +14,27 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
+describe('apple-music retry lane: 401', () => {
+	it('never retries a 401, even when retryStatuses names it', async () => {
+		const fake = fakeFetch([{ status: 401, repeat: true }]);
+		const client = testClient(fake.fetch, { retry: { retryStatuses: [401, 503], baseDelayMs: 0 } });
+		await expect(client.getAlbum('5001')).rejects.toMatchObject({ status: 401 });
+		expect(fake.calls).toHaveLength(1);
+		// With a supplier: one renewal, and the 401 of the renewed token ends the request.
+		const supplied = fakeFetch([{ status: 401, repeat: true }]);
+		let issued = 0;
+		const renewing = testClient(supplied.fetch, {
+			getToken: () => `token-number-${String(++issued)}`,
+			retry: { retryStatuses: [401, 503], baseDelayMs: 0 },
+		});
+		const result = renewing.getAlbum('5001').catch((error: unknown) => error);
+		// Time for any back-off a retry would take: none is taken.
+		await vi.advanceTimersByTimeAsync(1000);
+		await expect(result).resolves.toMatchObject({ status: 401 });
+		expect(supplied.calls).toHaveLength(2);
+	});
+});
+
 describe('apple-music retry lane', () => {
 	it('repeats after a 429 and waits exactly the Retry-After seconds', async () => {
 		const fake = fakeFetch([{ status: 429, headers: { 'Retry-After': '2' } }, OK]);

@@ -12,6 +12,8 @@ export interface AppleMusicArtworkSize {
 	crop?: string;
 }
 
+const FORMATS: readonly unknown[] = ['jpg', 'png', 'webp'];
+
 function pixels(name: string, value: number): string {
 	if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
 		throw new RangeError(
@@ -40,6 +42,11 @@ export function appleMusicArtworkUrl(
 	const width = pixels('width', options?.width);
 	const height = pixels('height', options.height ?? options.width);
 	const format = options.format ?? 'jpg';
+	if (!FORMATS.includes(format)) {
+		throw new TypeError(
+			`apple-music: artwork format must be one of ${FORMATS.join(', ')}, got ${JSON.stringify(format)}.`,
+		);
+	}
 	const crop = options.crop ?? 'bb';
 	if (typeof crop !== 'string' || !/^[A-Za-z0-9]+$/.test(crop)) {
 		throw new TypeError(

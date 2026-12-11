@@ -2,6 +2,33 @@ import { describe, expect, it } from 'vitest';
 import type { AppleMusicChartsOptions } from '../../src/apple-music/index';
 import { album, chart, fakeFetch, musicVideo, playlist, song, testClient, withoutType } from './fixtures';
 
+describe('apple-music charts: arguments and buckets', () => {
+	it.each([[{ limit: Number.NaN }], [{ limit: 0 }], [{ offset: -1 }]])(
+		'throws RangeError for %j before a request',
+		async (options) => {
+			const fake = fakeFetch([]);
+			await expect(
+				testClient(fake.fetch).getCharts({ types: ['songs'], ...options }),
+			).rejects.toBeInstanceOf(RangeError);
+			expect(fake.calls).toHaveLength(0);
+		},
+	);
+
+	it('drops a bucket without a chart id instead of making one up', async () => {
+		const fake = fakeFetch([
+			{
+				body: {
+					results: {
+						songs: [chart([song({ id: '1' })]), { name: 'No Id', data: [song({ id: '2' })] }],
+					},
+				},
+			},
+		]);
+		const result = await testClient(fake.fetch).getCharts({ types: ['songs'] });
+		expect(result.songs.map((entry) => entry.chart)).toEqual(['most-played']);
+	});
+});
+
 describe('apple-music charts', () => {
 	it('requires a non-empty types list', async () => {
 		const fake = fakeFetch([]);

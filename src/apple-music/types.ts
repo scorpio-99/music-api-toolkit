@@ -87,8 +87,10 @@ export interface AppleMusicPage<T> {
 	missing?: true;
 }
 
-/** The tracks of an album or a playlist, in the shape of a page: `truncated` says the page cap
- *  cut the list, and `next` is then Apple's href for the first page that was not read. */
+/** The tracks of an album or a playlist, in the shape of a page: `truncated` says the list is
+ *  not known to be whole — the page cap cut it, a page came back empty or was not found, or
+ *  the walk refused a `next` — and `next` is then Apple's href of the first page that was not
+ *  read. */
 export interface AppleMusicTrackList extends AppleMusicPage<AppleMusicTrackResource> {
 	truncated: boolean;
 }

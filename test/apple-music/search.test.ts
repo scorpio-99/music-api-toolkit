@@ -84,6 +84,17 @@ describe('apple-music search', () => {
 	});
 });
 
+describe('apple-music search: arguments', () => {
+	it.each([[{ limit: Number.NaN }], [{ limit: 0 }], [{ limit: 2.5 }], [{ offset: -3 }], [{ offset: 1.5 }]])(
+		'throws RangeError for %j before a request',
+		async (options) => {
+			const fake = fakeFetch([]);
+			await expect(testClient(fake.fetch).search('term', options)).rejects.toBeInstanceOf(RangeError);
+			expect(fake.calls).toHaveLength(0);
+		},
+	);
+});
+
 describe('apple-music search suggestions', () => {
 	it('rejects a limit above 10 before any fetch', async () => {
 		const fake = fakeFetch([]);

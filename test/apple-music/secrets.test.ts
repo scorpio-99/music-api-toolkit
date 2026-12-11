@@ -103,6 +103,28 @@ describe('apple-music secrets: a token quoted in an error body', () => {
 		expectNoToken([logger.warn.mock.calls, logger.debug.mock.calls], TOKEN);
 	});
 
+	it('removes the token from code, title and detail in the spellings redactText knows', async () => {
+		const base64 = Buffer.from(TOKEN).toString('base64');
+		const fake = fakeFetch([
+			{
+				status: 400,
+				body: errorBody(
+					`C-${encodeURIComponent(TOKEN)}`,
+					`Header was Authorization: Bearer ${TOKEN}`,
+					`echo ${base64} end`,
+				),
+			},
+		]);
+		const error = (await testClient(fake.fetch, { token: TOKEN })
+			.getAlbum('1')
+			.catch((caught: unknown) => caught)) as AppleMusicError;
+		expect(error).toBeInstanceOf(AppleMusicError);
+		expect(error.detail).toBe('echo [redacted] end');
+		expect(error.detail).not.toContain(base64);
+		expect(error.code).not.toContain(encodeURIComponent(TOKEN));
+		expectNoToken(error, TOKEN, base64, encodeURIComponent(TOKEN));
+	});
+
 	it('still removes a token the client has replaced since', async () => {
 		let sent = 0;
 		const fetch: FetchLike = async (_url, init) => {
@@ -297,17 +319,22 @@ describe('apple-music: user callbacks never break a read', () => {
 	});
 
 	it('an async logger and an async onUnauthorized that reject leave no unhandled rejection', async () => {
+		// Plain functions, not `vi.fn`: a mock attaches its own handlers to a returned promise,
+		// and the rejection would never be unhandled whatever the client does.
+		const counts = { warn: 0, observer: 0 };
 		const logger = {
-			debug: vi.fn(async () => {
+			async debug(): Promise<void> {
 				throw new Error('debug sink rejected');
-			}),
-			warn: vi.fn(async () => {
+			},
+			async warn(): Promise<void> {
+				counts.warn++;
 				throw new Error('warn sink rejected');
-			}),
+			},
 		};
-		const onUnauthorized = vi.fn(async () => {
+		async function onUnauthorized(): Promise<void> {
+			counts.observer++;
 			throw new Error('observer rejected');
-		});
+		}
 		const fake = fakeFetch([{ status: 401, body: errorBody('40100', 'Unauthorized') }]);
 		const unhandled = await unhandledDuring(async () => {
 			const client = createAppleMusicClient({
@@ -318,8 +345,8 @@ describe('apple-music: user callbacks never break a read', () => {
 			});
 			await expect(client.getAlbum('1')).rejects.toMatchObject({ status: 401 });
 		});
-		expect(onUnauthorized).toHaveBeenCalledTimes(1);
-		expect(logger.warn).toHaveBeenCalled();
+		expect(counts.observer).toBe(1);
+		expect(counts.warn).toBeGreaterThan(0);
 		expect(unhandled).toEqual([]);
 	});
 
@@ -336,11 +363,12 @@ describe('apple-music: user callbacks never break a read', () => {
 	it('a token supplier that throws or rejects fails only the requests that need its answer', async () => {
 		const fake = fakeFetch([{ body: page([album()]), repeat: true }]);
 		let mode: 'throw' | 'reject' | 'ok' = 'throw';
-		const getToken = vi.fn((): string | Promise<string> => {
+		// A plain function, for the reason given above.
+		function getToken(): string | Promise<string> {
 			if (mode === 'throw') throw new Error('supplier threw');
 			if (mode === 'reject') return Promise.reject(new Error('supplier rejected'));
 			return TOKEN;
-		});
+		}
 		const unhandled = await unhandledDuring(async () => {
 			const client = testClient(fake.fetch, { getToken });
 			await expect(client.getAlbum('5001')).rejects.toThrow('supplier threw');

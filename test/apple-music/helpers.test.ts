@@ -158,6 +158,12 @@ describe('appleMusicEditorialText', () => {
 		expect(appleMusicEditorialText('one<BR>two<br >three')).toBe('one\ntwo\nthree');
 	});
 
+	it('keeps a < or > that opens no tag', () => {
+		expect(appleMusicEditorialText('1 < 2 and 3 > 2')).toBe('1 < 2 and 3 > 2');
+		expect(appleMusicEditorialText('<3 for <b>this</b> & <<that>>')).toBe('<3 for this & <>');
+		expect(appleMusicEditorialText('a <i class="x">b</i> c</P>d')).toBe('a b c\n\nd');
+	});
+
 	it('answers null when nothing is left', () => {
 		expect(appleMusicEditorialText('')).toBeNull();
 		expect(appleMusicEditorialText('<p> </p><br>')).toBeNull();

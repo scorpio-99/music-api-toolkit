@@ -44,6 +44,14 @@ describe('apple-music storefronts', () => {
 		expect(fake.calls).toHaveLength(1);
 	});
 
+	it('returns an empty list but does not store it', async () => {
+		const fake = fakeFetch([{ body: page([]) }, { body: page([DE, US]) }]);
+		const client = testClient(fake.fetch);
+		await expect(client.listStorefronts()).resolves.toEqual([]);
+		await expect(client.listStorefronts()).resolves.toHaveLength(2);
+		expect(fake.calls).toHaveLength(2);
+	});
+
 	it('caches the list independently of the storefront of the call', async () => {
 		const fake = fakeFetch([{ body: page([DE, US]), repeat: true }]);
 		const client = testClient(fake.fetch);

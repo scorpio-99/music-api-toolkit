@@ -1,4 +1,4 @@
-import { TimeoutError, withTimeout, type Logger } from '../core/index';
+import { ConfigError, TimeoutError, withTimeout, type Logger } from '../core/index';
 import { ignoreRejection } from './callbacks';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 import type { AppleMusicTokenRequest, AppleMusicUnauthorizedEvent } from './options';
@@ -6,10 +6,10 @@ import type { SecretScrubber } from './secrets';
 import { decodeAppleMusicDeveloperToken } from './token';
 
 /** The least time between two asks for a token that is held (`expiring`, `recheck`), whatever
- *  the first one brought: a failure, or a
- *  token that is still inside the margin (a device clock running fast, a supplier that vends a
- *  short lifetime or its stored copy). Without it each of these asks the supplier, often a
- *  network call, on every request. A 401 is not paced: it starts a renewal at once. */
+ *  the first one brought: a failure, or a token that is still inside the margin (a device clock
+ *  running fast, a supplier that vends a short lifetime or its stored copy). Without it each of
+ *  these asks the supplier, often a network call, on every request. A 401 is not paced: it
+ *  starts a renewal at once. */
 const HELD_TOKEN_ASK_PACING_MS = 60_000;
 
 interface TokenStateConfig {
@@ -29,8 +29,9 @@ interface TokenStateConfig {
 
 export interface TokenState {
 	/** The token for the next request. Asks the supplier only when nothing usable is held or
-	 *  the held token nears its `exp` (`freshness: 'supplier'`: also for any held token, paced). May wait for the supplier: call it BEFORE taking a
-	 *  request slot. */
+	 *  the held token nears its `exp`; with `freshness: 'supplier'` it also starts a paced
+	 *  `recheck` of a held token, which it does not wait for. May wait for the supplier: call
+	 *  it BEFORE taking a request slot. */
 	current(): Promise<string>;
 	/** What a request that got `token` from `current()` and then waited for its slot should be
 	 *  sent with, decided without asking: the token held at that moment (the wait may have
@@ -43,10 +44,16 @@ export interface TokenState {
 	renew(rejected: string, path: string): Promise<string | null>;
 }
 
-function assertToken(value: unknown): asserts value is string {
+/** A supplier that resolves with no token is misconfigured, like a missing `token`: a
+ *  `ConfigError`, not the `TypeError` of an invalid call argument. Trimmed: a token read from a
+ *  file ends in a line break, which is no part of a header value. */
+function tokenFrom(value: unknown): string {
 	if (typeof value !== 'string' || value.trim() === '') {
-		throw new TypeError('apple-music: `getToken` must resolve with a non-empty developer token.');
+		throw new ConfigError('apple-music: `getToken` must resolve with a non-empty developer token.', {
+			provider: APPLE_MUSIC_PROVIDER,
+		});
 	}
+	return value.trim();
 }
 
 /** The per-client token memo. All state lives in the returned object's closure. */
@@ -55,7 +62,7 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 	const marginMs = config.refreshMarginMs;
 	secrets.remember(config.token);
 
-	let heldToken: string | undefined = getToken ? undefined : config.token;
+	let heldToken: string | undefined = getToken ? undefined : config.token?.trim();
 	/** `exp` of `heldToken` in epoch ms; `undefined` when the payload does not decode — such a
 	 *  token is used until Apple rejects it. */
 	let heldExpiresAt: number | undefined;
@@ -93,10 +100,10 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 			});
 		}
 		if ('error' in outcome) throw outcome.error;
-		assertToken(outcome.token);
+		const token = tokenFrom(outcome.token);
 		// Before anyone can send it: an answer that quotes it must find it known.
-		secrets.remember(outcome.token);
-		return outcome.token;
+		secrets.remember(token);
+		return token;
 	}
 
 	function askOnce(reason: 'initial' | 'expiring' | 'recheck'): Promise<string> {
@@ -142,16 +149,31 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 		if (heldToken === undefined) return askOnce('initial');
 		const now = Date.now();
 		const expiring = heldExpiresAt !== undefined && heldExpiresAt - now <= marginMs;
-		if (expiring || config.freshness === 'supplier') {
+		if (!expiring && config.freshness === 'supplier') {
+			// The held token is valid by its own `exp`: the request goes out with it now, and
+			// the answer is held for the requests after it. Awaited, a supplier that is slow or
+			// hangs would cost a request with nothing wrong up to `tokenTimeoutMs`; a token the
+			// source has revoked meanwhile is caught by the 401 lane.
+			if (asking === undefined && !paced(now)) {
+				lastHeldAskAt = now;
+				askOnce('recheck').catch(() => {
+					logger.warn(
+						'apple-music: the token supplier failed for a held token; keeping the held one',
+					);
+				});
+			}
+			return heldToken;
+		}
+		if (expiring) {
 			// An ask in flight is joined; a new one starts only once per pacing interval.
 			if (asking === undefined && paced(now)) return heldToken;
 			if (asking === undefined) lastHeldAskAt = now;
 			const fallback = heldToken;
 			try {
-				return await askOnce(expiring ? 'expiring' : 'recheck');
+				return await askOnce('expiring');
 			} catch {
 				logger.warn(
-					`apple-music: the token supplier failed for ${expiring ? 'an expiring' : 'a held'} token; keeping the held one`,
+					'apple-music: the token supplier failed for an expiring token; keeping the held one',
 				);
 				// Still the best there is; if it has run out, Apple's 401 starts a renewal.
 				return heldToken ?? fallback;

@@ -1,5 +1,7 @@
 import {
+	ParseError,
 	backoffDelay,
+	deepFreeze,
 	parseRetryAfter,
 	redactUrl,
 	requestJson,
@@ -67,6 +69,11 @@ interface TransportRequest {
 	shouldStore?: (envelope: unknown) => boolean;
 	/** `false` keeps a high-cardinality key (a typed search term) out of durable storage. */
 	persist?: boolean;
+	/** The member an ok answer of this route must carry: `data` (an array) for the resource,
+	 *  list and relationship routes, `results` (an object) for search and charts. Anything else
+	 *  (a gateway's own JSON, a JSON `null`) is a `ParseError`, never stored: read as an empty
+	 *  answer it would be remembered as "not there". Left out by the escape hatch only. */
+	expect?: 'data' | 'results';
 }
 
 export interface Transport {
@@ -77,8 +84,8 @@ export interface Transport {
 	readonly ttl: Readonly<AppleMusicTtlConfig>;
 	/** The storefront a call with these options goes to. Validates. */
 	storefrontOf(options?: AppleMusicReadOptions): string;
-	/** The parsed envelope as Apple sent it, or what `miss` names for a 404. Callers treat it
-	 *  as read-only: the cache may hand every caller the same object. */
+	/** The parsed envelope as Apple sent it, or what `miss` names for a 404; deep-frozen
+	 *  (core's `deepFreeze` rule): the cache hands every caller the same object. */
 	get(request: TransportRequest): Promise<unknown>;
 }
 
@@ -126,20 +133,38 @@ function assertPerCallTtl(cache: unknown): void {
 	}
 }
 
-/** An id as a path segment. */
-export function idSegment(id: unknown): string {
+/** An id as the caller means it: trimmed and validated, not yet encoded. */
+export function idText(id: unknown): string {
 	const text = typeof id === 'number' ? String(id) : id;
 	if (typeof text !== 'string' || text.trim() === '') {
 		throw new TypeError(
 			`apple-music: an id must be a non-empty string or a number, got ${JSON.stringify(id)}.`,
 		);
 	}
-	return encodeURIComponent(text.trim());
+	const trimmed = text.trim();
+	// As a path segment a fetch resolves `.` and `..`: the request would leave the resource.
+	if (trimmed === '.' || trimmed === '..') {
+		throw new TypeError(`apple-music: ${JSON.stringify(trimmed)} is not an id.`);
+	}
+	try {
+		encodeURIComponent(trimmed);
+	} catch {
+		// A lone surrogate has no UTF-8 form, in a path or in a query.
+		throw new TypeError(`apple-music: an id must be well-formed text, got ${JSON.stringify(id)}.`);
+	}
+	return trimmed;
+}
+
+/** An id as a path segment. */
+export function idSegment(id: unknown): string {
+	return encodeURIComponent(idText(id));
 }
 
 function encodeValue(value: string | number): string {
-	// Spaces as `+`, the form the search endpoints are documented with.
-	return encodeURIComponent(String(value)).replace(/%20/g, '+');
+	// Spaces as `+`. A comma stays literal: it is the list separator of Apple's parameters
+	// (`ids`, `types`, `include`), and a list that arrives as one string (a `next` href, a path
+	// handed to `request`) must go out in the form a list is sent in.
+	return encodeURIComponent(String(value)).replace(/%20/g, '+').replace(/%2C/gi, ',');
 }
 
 /** `name=value` pairs sorted by name; list values de-duplicated, sorted and comma-joined, so
@@ -166,6 +191,14 @@ function canonicalQuery(query: Query | undefined): string {
 function isEmptyList(envelope: unknown): boolean {
 	const data = (envelope as { data?: unknown } | null)?.data;
 	return Array.isArray(data) && data.length === 0;
+}
+
+/** Whether an ok answer has the member its route promises (`TransportRequest.expect`). */
+function hasExpectedShape(envelope: unknown, expect: 'data' | 'results'): boolean {
+	if (typeof envelope !== 'object' || envelope === null || Array.isArray(envelope)) return false;
+	const member = (envelope as Record<string, unknown>)[expect];
+	if (expect === 'data') return Array.isArray(member);
+	return typeof member === 'object' && member !== null && !Array.isArray(member);
 }
 
 /** An ok answer that must not be stored travels through the cache as a throw: the one thing
@@ -310,9 +343,10 @@ export function createTransport(config: TransportConfig): Transport {
 	async function execute(
 		target: Target,
 		rank: number,
-		miss: TransportRequest['miss'],
+		request: Pick<TransportRequest, 'miss' | 'expect'>,
 		flight?: Flight,
 	): Promise<unknown> {
+		const { miss, expect } = request;
 		let renewed = false;
 		/** Set after a renewal: the repeat goes out with exactly the token it produced. */
 		let nextToken: string | undefined;
@@ -349,7 +383,13 @@ export function createTransport(config: TransportConfig): Transport {
 				flight,
 			);
 			if (response === null) continue;
-			if (response.ok) return response.data;
+			if (response.ok) {
+				// Checked here, before `null` can mean anything: a JSON `null` is no 404.
+				if (expect !== undefined && !hasExpectedShape(response.data, expect)) {
+					throw shapeError(target, expect);
+				}
+				return response.data;
+			}
 
 			const { status } = response;
 			const retryAfterMs = retryAfterOf(response);
@@ -407,6 +447,18 @@ export function createTransport(config: TransportConfig): Transport {
 		}
 	}
 
+	/** An ok answer without the member its route promises: thrown, so nothing stores it. */
+	function shapeError(target: Target, expect: 'data' | 'results'): ParseError {
+		logger.warn('apple-music: an ok answer without its document', {
+			path: redactUrl(target.path),
+			expected: expect,
+		});
+		return new ParseError(
+			`apple-music: the answer on ${redactUrl(target.path)} has no \`${expect}\` member`,
+			{ provider: APPLE_MUSIC_PROVIDER, url: target.url },
+		);
+	}
+
 	async function get(request: TransportRequest): Promise<unknown> {
 		const target = resolve(request);
 		const options = request.options;
@@ -417,18 +469,23 @@ export function createTransport(config: TransportConfig): Transport {
 		const perCall = options?.cache;
 		if (perCall !== undefined && perCall !== false) assertPerCallTtl(perCall);
 		const ttlMs = perCall === undefined || perCall === false ? request.ttlMs : perCall.ttlMs;
-		if (perCall === false || ttlMs === null) return execute(target, rank, request.miss);
+		if (perCall === false || ttlMs === null) return deepFreeze(await execute(target, rank, request));
 
 		const missTtlMs = perCall === undefined ? Math.min(ttl.notFoundMs, ttlMs) : ttlMs;
+		const explicitRefresh = options?.refresh === true;
+		let refresh = explicitRefresh;
 		let flight = flights.get(target.key);
-		// The cache joins a reader to whatever is in flight for its key, and that may be a
-		// `refresh` of an entry that is still fresh. Such an entry answers a reader; only one
-		// that asked for the network itself waits for it.
-		if (flight !== undefined && options?.refresh !== true) {
+		// A per-call `cache: { ttlMs }` is this call's lifetime for reading as well: an entry
+		// older than it is no answer here, however long it was stored for. And the cache joins a
+		// reader to whatever is in flight for its key, which may be a `refresh` of an entry that
+		// is still fresh: such an entry answers a reader; only one that asked for the network
+		// itself waits for it.
+		if (!refresh && (perCall !== undefined || flight !== undefined)) {
 			const stored = await cache.peek<unknown>(target.key).catch(() => null);
 			if (stored !== null && stored.ageMs < (stored.value === null ? missTtlMs : ttlMs)) {
-				return stored.value;
+				return deepFreeze(stored.value);
 			}
+			if (stored !== null && perCall !== undefined) refresh = true;
 			flight = flights.get(target.key);
 		}
 		// A reader of a key in flight JOINS that flight, whatever its priority: one key is one
@@ -444,14 +501,15 @@ export function createTransport(config: TransportConfig): Transport {
 		shared.readers++;
 
 		try {
-			return await wrapWithStaleOnError<unknown>(
+			// Frozen on the way in and on the way out: an injected cache may hand back a copy.
+			const value = await wrapWithStaleOnError<unknown>(
 				cache,
 				target.key,
 				ttlMs,
 				async () => {
 					// The flight's rank, not this reader's: whoever's fetcher the cache runs, it
 					// fetches for all of them.
-					const envelope = await execute(target, shared.rank, request.miss, shared);
+					const envelope = deepFreeze(await execute(target, shared.rank, request, shared));
 					if (envelope !== null && request.shouldStore?.(envelope) === false) {
 						logger.debug('apple-music: answer not stored', { path: redactUrl(target.path) });
 						throw new Unstored(envelope);
@@ -459,12 +517,16 @@ export function createTransport(config: TransportConfig): Transport {
 					return envelope;
 				},
 				{
-					refresh: options?.refresh === true,
+					refresh,
 					persist: request.persist,
 					ttlFor: (value) => (value === null ? missTtlMs : ttlMs),
 					// By default a failure always surfaces: an outage must not be papered over with
 					// an old answer the caller cannot tell from a fresh one.
-					staleOnError: config.staleOnError,
+					// A refresh the per-call lifetime forced is still a plain read for this rule.
+					staleOnError:
+						refresh && !explicitRefresh && config.staleOnError === 'reads'
+							? 'reads-and-refresh'
+							: config.staleOnError,
 					maxStaleMs: ttl.maxStaleMs,
 					credentialed: true,
 					// An ok answer that only travels as a throw is no failure to answer.
@@ -473,6 +535,7 @@ export function createTransport(config: TransportConfig): Transport {
 					onStale: config.onStale,
 				},
 			);
+			return deepFreeze(value);
 		} catch (error) {
 			if (error instanceof Unstored) return error.value;
 			throw error;

@@ -17,7 +17,7 @@ export interface AlbumMethods {
 	 *  each entry checked (a name, a `type`). The first page shares the cache entry of
 	 *  `getAlbum(id, { include: ['tracks'] })`; a `next` of the relationship is followed for up
 	 *  to `maxPages` pages (default `APPLE_MUSIC_DEFAULT_TRACK_PAGES`), each a cache entry of its own.
-	 *  `truncated: true` (with the unread `next`) when the cap cut the list; `{ data: [],
+	 *  `truncated: true` (with the unread `next`) when the list is not known to be whole (see `AppleMusicTrackList`); `{ data: [],
 	 *  truncated: false, missing: true }` for an unknown album. The `next` of an included relationship is per
 	 *  Apple documentation, unverified against the live API. */
 	getAlbumTracks(id: AppleMusicId, options?: AppleMusicTracksOptions): Promise<AppleMusicTrackList>;
