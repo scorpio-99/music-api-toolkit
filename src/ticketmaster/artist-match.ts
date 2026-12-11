@@ -347,10 +347,11 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 							isSameTicketmasterArtistName(attraction.name, name),
 						),
 					),
-					// ONE page is read. A full page (counted as the API sent it, records the
-					// transform skipped included), or a total beyond it, means the search had more
-					// hits than were looked at.
-					truncated: batch.received >= pageSize || (batch.total ?? 0) > pageSize,
+					// ONE page is read. The reported total decides whether the search had more hits
+					// than were looked at (records counted as the API sent them, the ones the
+					// transform skipped included); without one, a full page is taken to mean more.
+					truncated:
+						batch.total === undefined ? batch.received >= pageSize : batch.total > batch.received,
 				};
 			},
 			{

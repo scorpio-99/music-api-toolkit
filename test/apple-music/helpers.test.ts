@@ -141,9 +141,14 @@ describe('parseAppleMusicReleaseDate', () => {
 		expect(new Date(parts!.year, parts!.month! - 1, parts!.day).getFullYear()).toBe(2026);
 	});
 
-	it('gives the same parts east of UTC', () => {
+	it('gives the same parts east of UTC, where a local date read back as UTC does not', () => {
 		vi.stubEnv('TZ', 'Pacific/Auckland');
-		expect(parseAppleMusicReleaseDate('2026-12-31')).toEqual({ year: 2026, month: 12, day: 31 });
+		// The trap east of UTC (and the proof that the zone moved): local midnight is the day
+		// before in UTC.
+		expect(new Date(2026, 11, 31).toISOString().slice(0, 10)).toBe('2026-12-30');
+		const parts = parseAppleMusicReleaseDate('2026-12-31');
+		expect(parts).toEqual({ year: 2026, month: 12, day: 31 });
+		expect(new Date(parts!.year, parts!.month! - 1, parts!.day).getDate()).toBe(31);
 	});
 });
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APPLE_MUSIC_DEFAULT_CHUNK_SIZES, APPLE_MUSIC_ID_CAPS } from '../../src/apple-music/index';
 import type { FetchLike } from '../../src/core/index';
 import { fakeResponse } from '../core/helpers';
-import { artist, fakeFetch, page, song, testClient } from './fixtures';
+import { apiResponse, artist, fakeFetch, page, recordingLogger, song, testClient } from './fixtures';
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -124,7 +124,7 @@ describe('apple-music id batching', () => {
 		const fetch: FetchLike = async (url) => {
 			urls.push(url);
 			const asked = idsOf(url);
-			if (failing && asked.includes(bad)) return fakeResponse({ status: 500 });
+			if (failing && asked.includes(bad)) return apiResponse({ status: 500 });
 			return fakeResponse({ body: page(asked.map((id) => artist({ id }))) });
 		};
 		const client = testClient(fetch);
@@ -148,7 +148,7 @@ describe('apple-music id batching', () => {
 
 describe('apple-music id batching: entries that were not asked for', () => {
 	it('leaves out an entry under an unrequested id and says so at debug', async () => {
-		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const logger = recordingLogger();
 		const fake = fakeFetch([{ body: page([artist({ id: '4' }), artist({ id: '777' })]) }]);
 		const result = await testClient(fake.fetch, { logger }).getArtists(['30', '4']);
 		expect(result.map((entry) => entry.id)).toEqual(['4']);

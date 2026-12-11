@@ -7,7 +7,6 @@ import {
 	RateLimitError,
 	TimeoutError,
 } from '../../src/core/index';
-import type { Logger } from '../../src/core/index';
 import {
 	TICKETMASTER_MUSIC_SEGMENT_ID,
 	TicketmasterQuotaError,
@@ -20,9 +19,12 @@ import {
 	BASE_URL,
 	NOW,
 	attractionsBody,
+	errorsBody,
 	eventsBody,
+	faultBody,
 	rawEvent,
 	rawVenue,
+	recordingLogger,
 	respond,
 	settle,
 	testClient,
@@ -31,15 +33,6 @@ import {
 } from './fixtures';
 
 const HOUR = 60 * 60 * 1000;
-
-function recordingLogger() {
-	const lines: string[] = [];
-	function record(message: string, context?: Record<string, unknown>): void {
-		lines.push(`${message} ${JSON.stringify(context ?? {})}`);
-	}
-	const logger: Logger = { debug: record, warn: record };
-	return { logger, lines };
-}
 
 async function failure(promise: Promise<unknown>): Promise<unknown> {
 	return settle(promise).then(
@@ -84,6 +77,12 @@ describe('configuration', () => {
 				ttl: { maxStaleMs: Number.NaN },
 			}),
 		).toThrow(ConfigError);
+		for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '4000' as never]) {
+			expect(
+				() => createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), timeoutMs }),
+				String(timeoutMs),
+			).toThrow(ConfigError);
+		}
 	});
 
 	it('throws RangeError, not ConfigError, for a bad argument of a call', async () => {
@@ -128,6 +127,15 @@ describe('request hygiene', () => {
 		await settle(pinned.client.searchAttractions('Nova Lark', { segmentId: null }));
 		await settle(pinned.client.searchAttractions('The Harbor Lights', { segmentId: 'SEG-2' }));
 		expect(pinned.calls.map((call) => call.params.get('segmentId'))).toEqual([null, null, 'SEG-2']);
+	});
+
+	it('sends the key without the white space around it', async () => {
+		const { client, calls } = testClient(() => respond(200, eventsBody([])), {
+			apiKey: ` ${API_KEY}\n`,
+		});
+		await settle(client.searchEvents({ countryCode: 'DE' }));
+		expect(calls[0]?.params.get('apikey')).toBe(API_KEY);
+		expect(calls[0]?.url).toContain(`apikey=${API_KEY}&`);
 	});
 
 	it('sends no segment on venue requests, and the locale on every endpoint', async () => {
@@ -382,6 +390,12 @@ describe('429 handling', () => {
 				'Rate-Limit-Available': '12',
 				'Rate-Limit-Reset': String(NOW + 2 * HOUR),
 			},
+			// One unit left is budget left.
+			{
+				'Rate-Limit': '5000',
+				'Rate-Limit-Available': '1',
+				'Rate-Limit-Reset': String(NOW + 2 * HOUR),
+			},
 			{ 'Rate-Limit': '5000', 'Rate-Limit-Available': '0', 'Rate-Limit-Reset': String(NOW - HOUR) },
 			{
 				'Rate-Limit': '5000',
@@ -426,11 +440,7 @@ describe('429 handling', () => {
 describe('status mapping', () => {
 	it('throws HttpError for 401 and 403 without a re-send', async () => {
 		for (const status of [401, 403]) {
-			const { client, calls } = testClient(() =>
-				respond(status, {
-					fault: { faultstring: 'Invalid ApiKey', detail: { errorcode: 'oauth.v2.InvalidApiKey' } },
-				}),
-			);
+			const { client, calls } = testClient(() => respond(status, faultBody('oauth.v2.InvalidApiKey')));
 			const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as HttpError;
 			expect(error).toBeInstanceOf(HttpError);
 			expect(error.status).toBe(status);
@@ -447,6 +457,27 @@ describe('status mapping', () => {
 			expect(error.status).toBe(status);
 			expect(calls).toHaveLength(1);
 		}
+	});
+
+	it("maps the API's own error body (`errors[]`) by its status, never as a throttle", async () => {
+		const notFound = errorsBody('DIS1004', 'Resource not found with provided criteria', 404);
+		const badQuery = errorsBody('DIS1015', 'Query param with name size has invalid value', 400);
+		for (const [status, body] of [
+			[404, notFound],
+			[400, badQuery],
+		] as const) {
+			const { client, calls } = testClient(() => respond(status, body));
+			const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as HttpError;
+			expect(error).toBeInstanceOf(HttpError);
+			expect(error).not.toBeInstanceOf(RateLimitError);
+			expect(error.status).toBe(status);
+			expect(error.message).not.toContain(API_KEY);
+			expect(calls).toHaveLength(1);
+			expect(client.quotaBlockedUntil()).toBe(0);
+		}
+		// On a single resource the 404 is "gone".
+		const gone = testClient(() => respond(404, notFound));
+		expect(await settle(gone.client.getEvent('E404'))).toBeNull();
 	});
 
 	it('re-sends a 500 once by default, then throws it', async () => {
@@ -588,10 +619,14 @@ describe('pacing in the client', () => {
 		});
 		await settle(client.searchEvents({ countryCode: 'DE' }));
 		const before = Date.now();
-		// No timer is advanced here: a hit that queued behind the limiter would never resolve.
-		await client.searchEvents({ countryCode: 'DE' });
-		await client.searchEvents({ countryCode: 'DE' });
+		// No time is advanced: a hit that queued behind the limiter would still be pending.
+		let answered = 0;
+		const hits = [client.searchEvents({ countryCode: 'DE' }), client.searchEvents({ countryCode: 'DE' })];
+		for (const hit of hits) void hit.then(() => (answered += 1));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(answered).toBe(2);
 		expect(Date.now()).toBe(before);
+		await settle(Promise.all(hits));
 	});
 
 	it('serves a waiting request before waiting ones of a lower lane', async () => {

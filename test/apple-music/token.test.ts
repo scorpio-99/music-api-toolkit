@@ -1,5 +1,5 @@
 import { KeyObject, verify as nodeVerify, webcrypto } from 'node:crypto';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
 	APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS,
 	decodeAppleMusicDeveloperToken,
@@ -43,6 +43,10 @@ function parts(token: string): {
 let keyPair: webcrypto.CryptoKeyPair;
 let privateKeyPem: string;
 let options: AppleMusicDeveloperTokenOptions;
+
+afterEach(() => {
+	vi.useRealTimers();
+});
 
 beforeAll(async () => {
 	keyPair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
@@ -121,9 +125,7 @@ describe('signAppleMusicDeveloperToken', () => {
 	it('defaults iat to now', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date('2026-03-14T12:00:00.900Z'));
-		const token = signAppleMusicDeveloperToken({ ...options, issuedAtMs: undefined });
-		vi.useRealTimers();
-		const { payload } = parts(await token);
+		const { payload } = parts(await signAppleMusicDeveloperToken({ ...options, issuedAtMs: undefined }));
 		expect(payload.iat).toBe(Math.floor(Date.parse('2026-03-14T12:00:00Z') / 1000));
 		expect(payload.exp).toBe((payload.iat as number) + 3600);
 	});
@@ -193,12 +195,22 @@ describe('signAppleMusicDeveloperToken', () => {
 	});
 
 	it('rejects a missing or malformed team id and key id', async () => {
-		await expect(signAppleMusicDeveloperToken({ ...options, teamId: '' })).rejects.toBeInstanceOf(
-			TypeError,
-		);
-		await expect(
-			signAppleMusicDeveloperToken({ ...options, keyId: 'KEY 000001' }),
-		).rejects.toBeInstanceOf(TypeError);
+		for (const field of ['teamId', 'keyId'] as const) {
+			const without: Partial<AppleMusicDeveloperTokenOptions> = { ...options };
+			delete without[field];
+			for (const given of [without, { ...options, [field]: '' }, { ...options, [field]: undefined }]) {
+				await expect(
+					signAppleMusicDeveloperToken(given as typeof options),
+					field,
+				).rejects.toBeInstanceOf(TypeError);
+			}
+			for (const value of ['TEAM 00001', ' TEAM00001', 'TEAM00001\n', 5, null]) {
+				await expect(
+					signAppleMusicDeveloperToken({ ...options, [field]: value as string }),
+					`${field}=${String(value)}`,
+				).rejects.toBeInstanceOf(TypeError);
+			}
+		}
 	});
 
 	it('refuses a team id or key id that has not the 10 characters Apple issues, as a call-argument error', async () => {
@@ -391,13 +403,22 @@ describe('signAppleMusicDeveloperToken', () => {
 	});
 
 	it('uses the platform crypto.subtle by default and an injected one when given', async () => {
-		const sign = vi.fn((...args: Parameters<typeof subtle.sign>) => subtle.sign(...args));
+		// Bound before the spy replaces the platform method: the injected one does not reach it.
+		const platformSignOriginal = subtle.sign.bind(subtle);
+		const sign = vi.fn((...args: Parameters<typeof subtle.sign>) => platformSignOriginal(...args));
 		const injected = {
 			importKey: subtle.importKey.bind(subtle),
 			sign,
 		} as unknown as AppleMusicSubtleCrypto;
+		const platformSign = vi.spyOn(globalThis.crypto.subtle, 'sign');
+
+		await signAppleMusicDeveloperToken(options);
+		expect(platformSign).toHaveBeenCalledTimes(1);
+		expect(sign).not.toHaveBeenCalled();
+
 		await signAppleMusicDeveloperToken({ ...options, subtle: injected });
 		expect(sign).toHaveBeenCalledTimes(1);
+		expect(platformSign).toHaveBeenCalledTimes(1);
 		expect(sign.mock.calls[0]?.[0]).toEqual({ name: 'ECDSA', hash: 'SHA-256' });
 	});
 });

@@ -55,6 +55,25 @@ describe('searchAttractions', () => {
 		expect(recorded.keys).toEqual([]);
 	});
 
+	it('drops a record without an id, and keeps the page the API reported', async () => {
+		const { client } = testClient(() =>
+			respond(
+				200,
+				attractionsBody(
+					[
+						rawAttraction({ id: undefined, name: 'Nova Lark Live' }),
+						rawAttraction({ id: '', name: 'Nova Lark Duo' }),
+						rawAttraction({ id: 'A2', name: 'Nova Larkspur' }),
+					],
+					{ totalElements: 3 },
+				),
+			),
+		);
+		const page = await settle(client.searchAttractions('Nova Lark'));
+		expect(page.items.map((attraction) => attraction.id)).toEqual(['A2']);
+		expect(page.page).toEqual({ size: 20, totalElements: 3, totalPages: 1, number: 0 });
+	});
+
 	it('returns an empty page for no result and throws on a failure', async () => {
 		const empty = testClient(() => respond(200, {}));
 		expect(await settle(empty.client.searchAttractions('Nobody'))).toEqual({

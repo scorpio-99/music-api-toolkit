@@ -33,6 +33,17 @@ describe('pickTicketmasterImage', () => {
 		).toBe(500);
 	});
 
+	it('counts both bounds of the band as inside it', () => {
+		// Exactly maxWidth is in the band and outranks a wider image of a better ratio above it.
+		expect(
+			pickTicketmasterImage([image(1024, '3_2'), image(650, '1_1'), image(700, '1_1')], CARD)?.width,
+		).toBe(700);
+		// Exactly minWidth is in the band: it is taken before the nearest image outside the band.
+		expect(
+			pickTicketmasterImage([image(150, '3_2'), image(200, '1_1'), image(900, '3_2')], CARD)?.width,
+		).toBe(200);
+	});
+
 	it('takes the largest of one ratio by default', () => {
 		expect(
 			pickTicketmasterImage([image(305, '3_2'), image(640, '3_2'), image(500, '3_2')], CARD)?.width,

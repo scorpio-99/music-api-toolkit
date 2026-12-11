@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Logger } from '../../src/core/index';
 import type { TicketmasterClientConfig } from '../../src/ticketmaster/index';
-import { NOW, eventsBody, rawEvent, respond, settle, testClient, throttled } from './fixtures';
+import { unhandledRejectionsOf } from '../core/helpers';
+import {
+	NOW,
+	eventsBody,
+	rawEvent,
+	recordingLogger,
+	respond,
+	settle,
+	testClient,
+	throttled,
+} from './fixtures';
 import type { Router } from './fixtures';
 
 const HOUR = 60 * 60 * 1000;
@@ -23,41 +33,24 @@ function throttledThenDown(): Router {
 	};
 }
 
-function recordingLogger(): { logger: Logger; lines: string[] } {
-	const lines: string[] = [];
-	function record(message: string, context?: Record<string, unknown>): void {
-		lines.push(`${message} ${JSON.stringify(context ?? {})}`);
-	}
-	return { logger: { debug: record, warn: record }, lines };
-}
-
 /** Runs one fresh read (429, then the answer) and one stale answer with `callbacks`, and
  *  returns the rejections nobody handled. */
 async function unhandledAfter(
 	callbacks: Partial<TicketmasterClientConfig>,
 ): Promise<{ unhandled: unknown[]; lines: string[]; answers: number[] }> {
-	const unhandled: unknown[] = [];
-	function note(reason: unknown): void {
-		unhandled.push(reason);
-	}
-	process.on('unhandledRejection', note);
-	try {
-		const { logger, lines } = recordingLogger();
+	const { logger, lines } = recordingLogger();
+	const answers: number[] = [];
+	const unhandled = await unhandledRejectionsOf(async () => {
 		const { client } = testClient(throttledThenDown(), {
 			retry: { attempts: 1 },
 			logger,
 			...callbacks,
 		});
-		const fresh = await settle(client.getEventsByVenue('V1'));
+		answers.push((await settle(client.getEventsByVenue('V1'))).events.length);
 		vi.setSystemTime(NOW + 4 * HOUR);
-		const stale = await settle(client.getEventsByVenue('V1'));
-		// The runtime reports an unhandled rejection on a turn of the REAL event loop.
-		vi.useRealTimers();
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		return { unhandled, lines, answers: [fresh.events.length, stale.events.length] };
-	} finally {
-		process.off('unhandledRejection', note);
-	}
+		answers.push((await settle(client.getEventsByVenue('V1'))).events.length);
+	});
+	return { unhandled, lines, answers };
 }
 
 beforeEach(() => {
@@ -124,6 +117,27 @@ describe('a callback of the caller', () => {
 		expect(unhandled).toEqual([]);
 	});
 
+	it('may be a thenable that is not a promise and rejects', async () => {
+		const rejecting = (reason: string) => ({
+			then(_resolve: unknown, reject: (error: unknown) => void): void {
+				reject(new Error(reason));
+			},
+		});
+		const { unhandled, lines, answers } = await unhandledAfter({
+			onStale: () => rejecting('stale thenable down'),
+			onQuota: () => rejecting('quota thenable down'),
+			onRateLimit: () => rejecting('rate thenable down'),
+		});
+		expect(answers).toEqual([1, 1]);
+		expect(unhandled).toEqual([]);
+		for (const reason of ['stale thenable down', 'quota thenable down', 'rate thenable down']) {
+			expect(
+				lines.some((line) => line.includes('callback threw') && line.includes(reason)),
+				reason,
+			).toBe(true);
+		}
+	});
+
 	it('may be a logger that throws or rejects, also while a callback failure is being logged', async () => {
 		const throwing: Logger = {
 			debug: () => {
@@ -138,7 +152,6 @@ describe('a callback of the caller', () => {
 			warn: () => Promise.reject(new Error('warn sink down')),
 		} as unknown as Logger;
 		for (const logger of [throwing, rejecting]) {
-			vi.useFakeTimers();
 			vi.setSystemTime(NOW);
 			const { unhandled, answers } = await unhandledAfter({
 				logger,

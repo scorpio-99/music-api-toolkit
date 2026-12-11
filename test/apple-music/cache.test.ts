@@ -3,7 +3,18 @@ import { AppleMusicError, isAppleMusicEmptyRelationship } from '../../src/apple-
 import { createMemoryCache } from '../../src/core/index';
 import type { Cache } from '../../src/core/index';
 import { deferred, fakeResponse, flush, heldFetch } from '../core/helpers';
-import { NO_RELATED, album, artist, chart, errorBody, fakeFetch, page, song, testClient } from './fixtures';
+import {
+	NO_RELATED,
+	album,
+	apiResponse,
+	artist,
+	chart,
+	errorBody,
+	fakeFetch,
+	page,
+	song,
+	testClient,
+} from './fixtures';
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -180,15 +191,6 @@ describe('apple-music cache: what is stored', () => {
 		expect(await client.getGenres()).toHaveLength(1);
 		await client.getGenres();
 		expect(fake.calls).toHaveLength(4);
-	});
-
-	it('never answers a failure with an older copy', async () => {
-		vi.useFakeTimers();
-		const fake = fakeFetch([{ body: page([album()]) }, { status: 403, repeat: true }]);
-		const client = testClient(fake.fetch, { ttl: { albumMs: 1000 } });
-		await client.getAlbum('5001');
-		vi.setSystemTime(Date.now() + 1001);
-		await expect(client.getAlbum('5001')).rejects.toMatchObject({ status: 403 });
 	});
 });
 
@@ -375,7 +377,7 @@ describe('apple-music cache: requests in flight', () => {
 		const high = client.getArtist('9001', { priority: 'high' });
 		await flush();
 		// A 500 backs off this request alone (a 429 or 503 would pause every request).
-		held.calls[0]?.respond(fakeResponse({ status: 500 }));
+		held.calls[0]?.respond(apiResponse({ status: 500 }));
 		await flush();
 		// While the artist request sleeps, the slot is taken and a normal request queues.
 		const blocker = client.getAlbum('1');

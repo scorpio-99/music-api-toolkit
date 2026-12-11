@@ -22,6 +22,7 @@ import {
 	attractionsBody,
 	event,
 	eventsBody,
+	pagelessEventsBody,
 	rawAttraction,
 	rawEvent,
 	rawVenue,
@@ -99,11 +100,16 @@ describe('name rules', () => {
 			'Celebrating Nova Lark',
 			'Salute to Nova Lark',
 			'The Nova Lark Experience',
+			'Homage to Nova Lark',
+			'A Celebration of Nova Lark',
+			'Songs in the Style of Nova Lark',
+			'Nova Lark Cover Band',
+			'Nova Lark Tributes',
 		]) {
 			expect(isTicketmasterTributeAct(name, 'Nova Lark'), name).toBe(true);
 		}
 		expect(isTicketmasterTributeAct('Nova Lark', 'Nova Lark')).toBe(false);
-		expect(isTicketmasterTributeAct('The Jimi Hendrix Experience', 'The Jimi Hendrix Experience')).toBe(
+		expect(isTicketmasterTributeAct('The Vexa Lumen Experience', 'The Vexa Lumen Experience')).toBe(
 			false,
 		);
 	});
@@ -135,11 +141,8 @@ describe('matchTicketmasterAttraction', () => {
 	});
 
 	it('resolves an act whose own name carries a tribute marker to itself', () => {
-		const list = attractions(
-			candidate('X1', 'The Jimi Hendrix Experience'),
-			candidate('X2', 'Jimi Hendrix'),
-		);
-		expect(matchTicketmasterAttraction(list, { name: 'The Jimi Hendrix Experience' }, [])).toMatchObject({
+		const list = attractions(candidate('X1', 'The Vexa Lumen Experience'), candidate('X2', 'Vexa Lumen'));
+		expect(matchTicketmasterAttraction(list, { name: 'The Vexa Lumen Experience' }, [])).toMatchObject({
 			attraction: { id: 'X1' },
 			matchedBy: 'exact-name',
 		});
@@ -238,6 +241,20 @@ describe('matchTicketmasterAttraction', () => {
 			candidate('N3', 'Nova Lark', { upcomingEvents: undefined }),
 		);
 		expect(matchTicketmasterAttraction(list, { name: 'Nova Lark' }, [])?.attraction.id).toBe('N2');
+	});
+
+	it('keeps the first of equal upcoming counts: the API answers in relevance order', () => {
+		const list = attractions(
+			candidate('N1', 'Nova Lark', { upcomingEvents: { _total: 7 } }),
+			candidate('N2', 'Nova Lark', { upcomingEvents: { _total: 7 } }),
+			candidate('N3', 'Nova Lark', { upcomingEvents: { _total: 7 } }),
+		);
+		expect(matchTicketmasterAttraction(list, { name: 'Nova Lark' }, [])?.attraction.id).toBe('N1');
+		const unknown = attractions(
+			candidate('U1', 'Nova Lark', { upcomingEvents: undefined }),
+			candidate('U2', 'Nova Lark', { upcomingEvents: { _total: 0 } }),
+		);
+		expect(matchTicketmasterAttraction(unknown, { name: 'Nova Lark' }, [])?.attraction.id).toBe('U1');
 	});
 
 	it('returns null without a tier, never the first candidate', () => {
@@ -837,11 +854,12 @@ describe('the keyword fallback: one page', () => {
 		return Array.from({ length: count }, (_, index) => rawEvent({ id: `K${String(index)}` }));
 	}
 
-	function fallbackRouter(events: ReturnType<typeof rawEvent>[], total?: number): Router {
+	/** `total` 'none': an answer without `page` (off contract). */
+	function fallbackRouter(events: ReturnType<typeof rawEvent>[], total?: number | 'none'): Router {
 		return ({ path }) =>
 			path === '/attractions.json'
 				? respond(200, attractionsBody([]))
-				: respond(200, eventsBody(events, total));
+				: respond(200, total === 'none' ? pagelessEventsBody(events) : eventsBody(events, total));
 	}
 
 	it('reports truncated for a full page and for a total beyond the page', async () => {
@@ -852,7 +870,7 @@ describe('the keyword fallback: one page', () => {
 		expect(result.truncated).toBe(true);
 		expect(full.calls.at(-1)?.params.get('size')).toBe('50');
 
-		const fullWithoutTotal = testClient(fallbackRouter(hits(50)));
+		const fullWithoutTotal = testClient(fallbackRouter(hits(50), 'none'));
 		expect(
 			(await settle(fullWithoutTotal.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated,
 		).toBe(true);
@@ -867,8 +885,13 @@ describe('the keyword fallback: one page', () => {
 		expect((await settle(complete.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated).toBe(
 			false,
 		);
-		const bare = testClient(fallbackRouter(hits(3)));
+		const bare = testClient(fallbackRouter(hits(3), 'none'));
 		expect((await settle(bare.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated).toBe(false);
+		// A full page whose total says it is all there is.
+		const exactlyFull = testClient(fallbackRouter(hits(50), 50));
+		expect((await settle(exactlyFull.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated).toBe(
+			false,
+		);
 
 		const cached = testClient(fallbackRouter(hits(50), 400));
 		await settle(cached.client.getEventsForArtist({ name: 'Nova Lark' }));

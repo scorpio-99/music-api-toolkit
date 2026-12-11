@@ -1,5 +1,5 @@
 import { inspect } from 'node:util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
 	AppleMusicError,
 	AppleMusicRateLimitError,
@@ -9,15 +9,11 @@ import {
 import type { AppleMusicClientConfig, AppleMusicTokenRequest } from '../../src/apple-music/index';
 import { NetworkError, ParseError } from '../../src/core/index';
 import type { FetchLike } from '../../src/core/index';
-import { fakeResponse } from '../core/helpers';
-import { album, errorBody, fakeFetch, page, testClient } from './fixtures';
+import { fakeResponse, unhandledRejectionsOf } from '../core/helpers';
+import { album, apiResponse, errorBody, fakeFetch, page, recordingLogger, testClient } from './fixtures';
 
 const TOKEN = 'TOKEN-SECRET-abc123.payload-ZZZ.sig-QQQ';
 const OLD_TOKEN = 'TOKEN-OLDER-def456.payload-YYY.sig-PPP';
-
-afterEach(() => {
-	vi.useRealTimers();
-});
 
 /** Every string reachable from `value` (own properties of any kind, the cause chain, the
  *  stack) plus what a logger or a crash reporter would print of it. */
@@ -83,7 +79,7 @@ describe('apple-music secrets: a token quoted in an error body', () => {
 			[400, 401, 403, 429, 500].map((status) => [status, label, credentials] as const),
 		),
 	)('never reaches the error of an HTTP %i with %s', async (status, _label, credentials) => {
-		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const logger = recordingLogger();
 		const client = testClient(echoing(status, { 'retry-after': '99999' }), {
 			...credentials,
 			logger,
@@ -131,7 +127,7 @@ describe('apple-music secrets: a token quoted in an error body', () => {
 			sent++;
 			// The first answer rejects the old token; the second, to the renewed request, is a
 			// late complaint that quotes the OLD one.
-			if (sent === 1) return fakeResponse({ status: 401 });
+			if (sent === 1) return apiResponse({ status: 401 });
 			expect(init?.headers?.Authorization).toBe(`Bearer ${TOKEN}`);
 			return fakeResponse({
 				status: 400,
@@ -157,7 +153,7 @@ describe('apple-music secrets: a token quoted in an error body', () => {
 		let quoted = '';
 		const fetch: FetchLike = async () =>
 			quoted === ''
-				? fakeResponse({ status: 401 })
+				? apiResponse({ status: 401 })
 				: fakeResponse({ status: 400, body: errorBody('40000', quoted, 'none') });
 		const client = testClient(fetch, { getToken: () => tokens[asked++] as string });
 		// Eleven rejected tokens later the twelfth is held.
@@ -281,22 +277,6 @@ describe('apple-music: its two error classes', () => {
 });
 
 describe('apple-music: user callbacks never break a read', () => {
-	/** Resolves with the unhandled rejections seen until the next macrotask turns are over. */
-	async function unhandledDuring(run: () => Promise<void>): Promise<unknown[]> {
-		const seen: unknown[] = [];
-		const listener = (reason: unknown): void => {
-			seen.push(reason);
-		};
-		process.on('unhandledRejection', listener);
-		try {
-			await run();
-			for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => setTimeout(resolve, 0));
-		} finally {
-			process.off('unhandledRejection', listener);
-		}
-		return seen;
-	}
-
 	it('a logger that throws fails neither a retried request nor a failing one', async () => {
 		const logger = {
 			debug: vi.fn(() => {
@@ -336,7 +316,7 @@ describe('apple-music: user callbacks never break a read', () => {
 			throw new Error('observer rejected');
 		}
 		const fake = fakeFetch([{ status: 401, body: errorBody('40100', 'Unauthorized') }]);
-		const unhandled = await unhandledDuring(async () => {
+		const unhandled = await unhandledRejectionsOf(async () => {
 			const client = createAppleMusicClient({
 				token: TOKEN,
 				fetch: fake.fetch,
@@ -369,7 +349,7 @@ describe('apple-music: user callbacks never break a read', () => {
 			if (mode === 'reject') return Promise.reject(new Error('supplier rejected'));
 			return TOKEN;
 		}
-		const unhandled = await unhandledDuring(async () => {
+		const unhandled = await unhandledRejectionsOf(async () => {
 			const client = testClient(fake.fetch, { getToken });
 			await expect(client.getAlbum('5001')).rejects.toThrow('supplier threw');
 			mode = 'reject';

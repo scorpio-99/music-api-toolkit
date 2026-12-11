@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppleMusicError } from '../../src/apple-music/index';
 import type { AppleMusicTokenRequest } from '../../src/apple-music/index';
 import { ConfigError, RateLimitError, type StaleAnswerEvent } from '../../src/core/index';
-import { NO_RELATED, album, errorBody, fakeFetch, page, testClient, unsignedToken } from './fixtures';
+import { unhandledRejectionsOf } from '../core/helpers';
+import { NO_RELATED, album, bearer, errorBody, fakeFetch, page, testClient, unsignedToken } from './fixtures';
 
 const HOUR = 60 * 60_000;
 const OK = { body: page([album()]) };
@@ -95,12 +96,18 @@ describe('apple-music staleOnError', () => {
 		await expect(client.getArtistAlbums('9001')).rejects.toBeInstanceOf(AppleMusicError);
 	});
 
-	it('an onStale that throws or rejects does not fail the read', async () => {
+	it('an onStale that throws or rejects does not fail the read, nor leaves a rejection unhandled', async () => {
+		// Plain functions, not `vi.fn`: a mock attaches its own handlers to a returned promise.
+		let calls = 0;
 		for (const onStale of [
-			() => {
-				throw new Error('observer');
+			(): never => {
+				calls++;
+				throw new Error('observer threw');
 			},
-			() => Promise.reject(new Error('observer')),
+			async (): Promise<never> => {
+				calls++;
+				throw new Error('observer rejected');
+			},
 		]) {
 			const client = testClient(fakeFetch([OK, DOWN]).fetch, {
 				retry: once,
@@ -109,8 +116,12 @@ describe('apple-music staleOnError', () => {
 			});
 			await client.getAlbum('5001');
 			vi.setSystemTime(Date.now() + 6 * HOUR + 1);
-			await expect(client.getAlbum('5001')).resolves.toMatchObject({ id: '5001' });
+			const unhandled = await unhandledRejectionsOf(async () => {
+				await expect(client.getAlbum('5001')).resolves.toMatchObject({ id: '5001' });
+			});
+			expect(unhandled).toEqual([]);
 		}
+		expect(calls).toBe(2);
 	});
 
 	it('refuses an unknown mode and an onStale that is no function', () => {
@@ -206,9 +217,6 @@ describe('apple-music tokenFreshness', () => {
 		});
 		return { getToken, requests };
 	}
-
-	const bearer = (call: { headers: Record<string, string> } | undefined): string | undefined =>
-		call?.headers.Authorization;
 
 	it("'expiry' (the default) never asks again for a token far from its exp", async () => {
 		const { getToken } = supplier([first, second]);

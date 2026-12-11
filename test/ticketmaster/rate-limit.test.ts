@@ -41,6 +41,21 @@ describe('parseTicketmasterRateLimitHeaders', () => {
 	it('ignores a reading without the headers, instead of reading them as zero', () => {
 		expect(parseTicketmasterRateLimitHeaders(headers({}), 0)).toBeNull();
 		expect(parseTicketmasterRateLimitHeaders(headers({ 'Rate-Limit': '5000' }), 0)).toBeNull();
+		// An empty or blank value is no reading either: `Number('')` would be 0, "nothing left".
+		for (const value of ['', '  ']) {
+			expect(
+				parseTicketmasterRateLimitHeaders(
+					headers({ 'Rate-Limit': '5000', 'Rate-Limit-Available': value }),
+					0,
+				),
+			).toBeNull();
+			expect(
+				parseTicketmasterRateLimitHeaders(
+					headers({ 'Rate-Limit': value, 'Rate-Limit-Available': '3' }),
+					0,
+				),
+			).toBeNull();
+		}
 	});
 
 	it('reports resetAtMs 0 when the reset header is absent', () => {

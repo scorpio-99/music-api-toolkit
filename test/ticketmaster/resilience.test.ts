@@ -362,8 +362,11 @@ describe('a call keeps its place in the queue', () => {
 		const { client, calls } = testClient(({ params }) => {
 			const venue = params.get('venueId') ?? '';
 			return params.get('page') === null
-				? respond(200, eventsBody(page(`${venue}-0-`, 200)))
-				: respond(200, eventsBody(page(`${venue}-1-`, 3)));
+				? respond(200, eventsBody(page(`${venue}-0-`, 200), { totalElements: 203, size: 200 }))
+				: respond(
+						200,
+						eventsBody(page(`${venue}-1-`, 3), { totalElements: 203, size: 200, number: 1 }),
+					);
 		}, PACED);
 		await settle(
 			Promise.all([client.listEvents({ venueId: 'V1' }), client.listEvents({ venueId: 'V2' })]),

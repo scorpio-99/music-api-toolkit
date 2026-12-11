@@ -5,14 +5,14 @@ describe('apple-music songs', () => {
 	it('keeps the performers of include=artists in credit order', async () => {
 		// One band whose name contains a comma, and one collaboration of two artists.
 		const band = {
-			...song({ id: '1', artistName: 'Earth, Wind & Fire' }),
+			...song({ id: '1', artistName: 'Test Band, Strings & Co' }),
 			relationships: {
 				artists: {
 					data: [
 						{
 							id: '501',
 							type: 'artists',
-							attributes: { name: 'Earth, Wind & Fire', artwork: ARTWORK },
+							attributes: { name: 'Test Band, Strings & Co', artwork: ARTWORK },
 						},
 					],
 				},

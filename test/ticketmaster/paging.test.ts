@@ -145,17 +145,17 @@ describe('the deep-paging cap in the client', () => {
 
 	it('refuses a page past the cap without a fetch', async () => {
 		const { client, calls } = testClient(() => respond(200, eventsBody([])));
-		await expect(client.searchEvents({ size: 100, page: 10 })).rejects.toBeInstanceOf(
+		await expect(settle(client.searchEvents({ size: 100, page: 10 }))).rejects.toBeInstanceOf(
 			TicketmasterDeepPagingError,
 		);
-		await expect(client.searchEvents({ size: 200, page: 5 })).rejects.toMatchObject({
+		await expect(settle(client.searchEvents({ size: 200, page: 5 }))).rejects.toMatchObject({
 			size: 200,
 			page: 5,
 		});
-		await expect(client.searchAttractions('Nova Lark', { size: 200, page: 5 })).rejects.toBeInstanceOf(
-			TicketmasterDeepPagingError,
-		);
-		await expect(client.searchVenues('arena', { size: 50, page: 20 })).rejects.toBeInstanceOf(
+		await expect(
+			settle(client.searchAttractions('Nova Lark', { size: 200, page: 5 })),
+		).rejects.toBeInstanceOf(TicketmasterDeepPagingError);
+		await expect(settle(client.searchVenues('arena', { size: 50, page: 20 }))).rejects.toBeInstanceOf(
 			TicketmasterDeepPagingError,
 		);
 		expect(calls).toHaveLength(0);
@@ -164,13 +164,29 @@ describe('the deep-paging cap in the client', () => {
 		expect(calls[0]?.params.get('page')).toBe('9');
 	});
 
+	it('refuses a page reaching past item 1000 at a size that does not divide 1000', async () => {
+		const { client, calls } = testClient(() => respond(200, eventsBody([])));
+		// Size 150: page 6 holds items 900..1049, page 5 items 750..899.
+		await expect(settle(client.searchEvents({ size: 150, page: 6 }))).rejects.toMatchObject({
+			size: 150,
+			page: 6,
+		});
+		await expect(settle(client.searchVenues('arena', { size: 150, page: 6 }))).rejects.toBeInstanceOf(
+			TicketmasterDeepPagingError,
+		);
+		expect(calls).toHaveLength(0);
+		await settle(client.searchEvents({ size: 150, page: 5 }));
+		await settle(client.searchAttractions('Nova Lark', { size: 150, page: 5 }));
+		expect(calls.map((call) => call.params.get('page'))).toEqual(['5', '5']);
+	});
+
 	it('stops a drain at the cap and reports the list as truncated', async () => {
 		const { client, calls } = testClient(({ params }) => {
 			const page = Number(params.get('page') ?? '0');
 			const events = Array.from({ length: 200 }, (_, index) =>
 				rawEvent({ id: `E${String(page)}-${String(index)}` }),
 			);
-			return respond(200, eventsBody(events));
+			return respond(200, eventsBody(events, { totalElements: 2400, size: 200, number: page }));
 		});
 		const list = await settle(client.listEvents({ countryCode: 'DE', size: 200 }));
 		expect(calls).toHaveLength(5);
@@ -211,10 +227,11 @@ describe('the deep-paging cap in the client', () => {
 	it('stops at maxItems, rounded up to whole pages, and says so', async () => {
 		const { client, calls } = testClient(({ params }) => {
 			const page = Number(params.get('page') ?? '0');
-			const events = Array.from({ length: Number(params.get('size')) }, (_, index) =>
+			const size = Number(params.get('size'));
+			const events = Array.from({ length: size }, (_, index) =>
 				rawEvent({ id: `E${String(page)}-${String(index)}` }),
 			);
-			return respond(200, eventsBody(events));
+			return respond(200, eventsBody(events, { totalElements: 1000, size, number: page }));
 		});
 		const list = await settle(client.listEvents({ countryCode: 'DE' }, { maxItems: 250 }));
 		expect(calls.map((call) => call.params.get('size'))).toEqual(['200', '200']);
@@ -230,6 +247,7 @@ describe('the deep-paging cap in the client', () => {
 					Array.from({ length: Number(params.get('size')) }, (_, index) =>
 						rawEvent({ id: `E${String(index)}` }),
 					),
+					{ totalElements: 600, size: Number(params.get('size')) },
 				),
 			),
 		);

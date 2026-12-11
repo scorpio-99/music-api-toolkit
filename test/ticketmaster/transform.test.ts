@@ -233,7 +233,7 @@ describe('venue', () => {
 	it('carries id, parsed coordinates and the country code', () => {
 		expect(toTicketmasterEvent(rawEvent()).venue).toEqual({
 			id: 'V1',
-			name: 'Northgate Arena',
+			name: 'Quillmere Arena',
 			city: 'Harborview',
 			country: 'Germany',
 			countryCode: 'DE',
@@ -242,13 +242,13 @@ describe('venue', () => {
 			latitude: 52.5,
 			longitude: 13.4,
 			timezone: 'Europe/Berlin',
-			url: 'https://tickets.example/venue/northgate-arena-tickets/V1',
+			url: 'https://tickets.example/venue/quillmere-arena-tickets/V1',
 		});
 	});
 
 	it('gives a nameless venue the URL slug, marked as derived', () => {
 		const venue = toTicketmasterEvent(rawEvent({ venue: rawVenue({ name: undefined }) })).venue;
-		expect(venue).toMatchObject({ name: 'Northgate Arena', nameDerivedFromUrl: true });
+		expect(venue).toMatchObject({ name: 'Quillmere Arena', nameDerivedFromUrl: true });
 		expect(toTicketmasterEvent(rawEvent()).venue?.nameDerivedFromUrl).toBeUndefined();
 	});
 
@@ -279,11 +279,11 @@ describe('venue', () => {
 	});
 });
 
-describe('venueNameFromUrl', () => {
+describe('a venue without a name', () => {
 	it('recovers a title-cased name from the slug', () => {
 		expect(
-			venueNameFromUrl('https://tickets.example/venue/northgate-arena-harborview-tickets/abc/753'),
-		).toBe('Northgate Arena Harborview');
+			venueNameFromUrl('https://tickets.example/venue/quillmere-arena-harborview-tickets/abc/753'),
+		).toBe('Quillmere Arena Harborview');
 	});
 
 	it('strips each localised sales word', () => {
@@ -412,13 +412,35 @@ describe('what must survive the transform', () => {
 		});
 	});
 
+	it('maps the whole end of a show and takes the first promoter when no single one is named', () => {
+		const event = toTicketmasterEvent(
+			rawEvent({
+				promoters: [{ name: 'Harbor Live' }, { name: 'Quay Concerts' }],
+				dates: {
+					start: {
+						localDate: '2027-03-05',
+						localTime: '20:00:00',
+						dateTime: '2027-03-05T19:00:00Z',
+					},
+					end: { localDate: '2027-03-05', localTime: '23:30:00', dateTime: '2027-03-05T22:30:00Z' },
+				},
+			}),
+		);
+		expect(event.promoter).toBe('Harbor Live');
+		expect(event.end).toEqual({
+			localDate: '2027-03-05',
+			localTime: '23:30:00',
+			dateTime: '2027-03-05T22:30:00Z',
+		});
+	});
+
 	it('produces plain JSON', () => {
 		const event = toTicketmasterEvent(rawEvent());
 		expect(JSON.parse(JSON.stringify(event))).toEqual(event);
 	});
 });
 
-describe('mbidsOf and attractions', () => {
+describe('the MusicBrainz ids of an attraction', () => {
 	it('reads the id of a MusicBrainz link', () => {
 		expect(mbidsOf({ musicbrainz: [{ id: MBID }] })).toEqual([MBID]);
 	});
