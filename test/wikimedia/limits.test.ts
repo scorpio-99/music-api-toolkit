@@ -42,11 +42,12 @@ function held(limits: WikimediaLimits) {
 }
 
 describe('limits.maxConcurrent: one ceiling across the lanes', () => {
-	it('is off by default: the three lanes run side by side, five requests at once', async () => {
+	it('is off by default: the three lanes run side by side, four requests at once', async () => {
 		const { client, calls } = held({ requestsPerSecond: false });
 		const reads = burst(client, 4).map(settle);
 		await tick(0);
-		expect(calls).toHaveLength(5);
+		// Action 1, REST 2, metrics 1: REST and metrics together at the published REST limit of 3.
+		expect(calls).toHaveLength(4);
 		for (const call of calls.splice(0)) call.respond(fakeResponse({ body: {} }));
 		await tick(0);
 		for (let turn = 0; turn < 10 && calls.length > 0; turn++) {

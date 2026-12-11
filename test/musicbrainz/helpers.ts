@@ -5,6 +5,7 @@ export const TEST_USER_AGENT = 'example-app/1.0 ( https://example.org/contact )'
 
 export const MBID_A = '00000000-0000-4000-8000-00000000000a';
 export const MBID_B = '00000000-0000-4000-8000-00000000000b';
+export const MBID_C = '00000000-0000-4000-8000-00000000000c';
 
 export interface SentRequest {
 	url: string;

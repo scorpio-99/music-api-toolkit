@@ -69,6 +69,7 @@ export function createWikidataClient(config: WikidataClientConfig): WikidataClie
 		staleOnError: resolveStaleOnError(config.staleOnError, 'never', 'wikidata'),
 		maxStaleMs,
 		onStale: config.onStale,
+		searches: new Map(),
 	};
 
 	return {

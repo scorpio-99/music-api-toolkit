@@ -25,14 +25,19 @@ export async function getGenres(
 		throw new RangeError('wikidata: `limit` must be a positive integer.');
 	// A refresh reaches the claims: the assembled list is only as new as what it is built from.
 	// The labels of the genre items stay cached reads; a label is not what a refresh is after.
-	const { priority, refresh } = options;
+	const { priority, refresh, ticket, maxQueueMs } = options;
 	const parts = partsContext(context);
 
 	return cachedRead(
 		context,
 		genresKey(languages, limit, qid),
 		async () => {
-			const claims = await getClaims(parts, qid, GENRE_PROPERTY, { priority, refresh });
+			const claims = await getClaims(parts, qid, GENRE_PROPERTY, {
+				priority,
+				refresh,
+				ticket,
+				maxQueueMs,
+			});
 			const genreIds: string[] = [];
 			for (const claim of claims) {
 				const id = wikidataItemIdOf(claim.value);
@@ -40,7 +45,7 @@ export async function getGenres(
 			}
 			const kept = genreIds.slice(0, limit);
 			if (kept.length === 0) return [];
-			const labels = await getLabels(parts, kept, { languages, priority });
+			const labels = await getLabels(parts, kept, { languages, priority, ticket, maxQueueMs });
 			const genres: WikidataEntityLabel[] = [];
 			for (const id of kept) {
 				const label = labels[id];

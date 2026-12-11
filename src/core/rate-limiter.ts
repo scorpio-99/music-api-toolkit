@@ -1,6 +1,8 @@
 import { createClock, elapsedMs, remainingMs, type Countdown, type Instant } from './clock';
 import { ConfigError } from './errors';
+import { resolvePlace, type QueuePlace } from './queue';
 import { MAX_TIMER_MS } from './timeout';
+import { armDeadline, createWaitQueue, resolveAgingMs } from './wait-queue';
 
 /** The default `marginMs`: above the one-millisecond resolution of a coarse clock at both ends
  *  of a measurement, with room for the moment between a turn being handed out and the request
@@ -27,14 +29,23 @@ export interface RateLimiterOptions {
 	 * `windowMs` after the oldest), which is right only on a clock a test drives itself.
 	 */
 	marginMs?: number;
+	/** A priority that has waiters and has seen others get a turn ahead of it for this long
+	 *  gets the next turn, whatever waits above it. Default `DEFAULT_AGING_MS` (10 000 ms); a
+	 *  positive number, or `false` for strict priority. */
+	agingMs?: number | false;
 }
 
 export interface RateLimiter {
 	/** Resolves when the caller may send ONE request. Call it for real network requests only;
 	 *  a cache hit must never wait here. Send at once: the limits are kept between the moments
-	 *  the turns are handed out, and a caller that sits on its turn sends outside them. Waiters are served by ascending `priority` (default 0),
-	 *  first come first served within one. Rejects while the limiter is blocked. */
-	acquire(priority?: number): Promise<void>;
+	 *  the turns are handed out, and a caller that sits on its turn sends outside them.
+	 *
+	 *  Waiters are served by ascending priority (`place`, or its `priority`; default 0); within
+	 *  one priority by the call their `ticket` belongs to (the call this limiter saw first goes
+	 *  first), then first come first served; a priority passed over for `agingMs` gets the next
+	 *  turn. Rejects while the limiter is blocked, and with the deadline's `TimeoutError` when a
+	 *  `deadline` is spent before the turn comes (the waiter is then taken out of the queue). */
+	acquire(place?: number | QueuePlace): Promise<void>;
 	/** No dispatch for `ms` from now (the longer of this and a pause already in force). */
 	pause(ms: number): void;
 	/** Until `untilEpochMs`, every waiter already queued and every new `acquire` rejects with
@@ -47,7 +58,6 @@ export interface RateLimiter {
 }
 
 interface Waiter {
-	priority: number;
 	resolve(): void;
 	reject(error: Error): void;
 }
@@ -80,6 +90,7 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	if (maxPerWindow === undefined && minSpacingMs === 0) {
 		throw new ConfigError('A rate limiter needs `maxPerWindow` or a positive `minSpacingMs`.');
 	}
+	const agingMs = resolveAgingMs(options.agingMs, '');
 
 	// Spacing, window, pause and block are all measured as time PASSED since a reading of the
 	// clock (see `elapsedMs`), never as a comparison with a stored wall-clock time: a system
@@ -88,8 +99,7 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	/** What a dispatch must be older than to leave the window, and what two must be apart. */
 	const guardedWindowMs = windowMs + marginMs;
 	const guardedSpacingMs = minSpacingMs > 0 ? minSpacingMs + marginMs : 0;
-	/** Sorted by priority, arrival order within one. */
-	const queue: Waiter[] = [];
+	const queue = createWaitQueue<Waiter>(agingMs);
 	/** Dispatch times still inside the window, oldest first. Only kept with `maxPerWindow`. */
 	const dispatched: Instant[] = [];
 	let lastDispatch: Instant | undefined;
@@ -120,7 +130,7 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	// callers that re-poll let chance decide who goes next, and a foreground read starves.
 	function pump(): void {
 		if (timer !== undefined) return;
-		while (queue.length > 0) {
+		while (queue.size > 0) {
 			const now = clock.now();
 			const wait = waitAt(now);
 			if (wait > 0) {
@@ -136,7 +146,7 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 				);
 				return;
 			}
-			const next = queue.shift() as Waiter;
+			const next = queue.shift(now) as Waiter;
 			lastDispatch = now;
 			if (maxPerWindow !== undefined) dispatched.push(now);
 			next.resolve();
@@ -155,14 +165,35 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 		return left > 0 ? Math.ceil(now.wall + left) : 0;
 	}
 
-	function acquire(priority = 0): Promise<void> {
+	function acquire(place?: number | QueuePlace): Promise<void> {
+		const { priority, ticket, deadline } = resolvePlace(place);
 		if (blocked !== undefined && remainingMs(blocked, clock.now()) > 0) {
 			return Promise.reject(blocked.error);
 		}
+		if (deadline !== undefined && !(deadline.remainingMs() > 0)) return Promise.reject(deadline.error());
 		return new Promise<void>((resolve, reject) => {
-			let index = queue.length;
-			while (index > 0 && (queue[index - 1] as Waiter).priority > priority) index--;
-			queue.splice(index, 0, { priority, resolve, reject });
+			let disarm: (() => void) | undefined;
+			const entry = queue.push(
+				{
+					resolve() {
+						disarm?.();
+						resolve();
+					},
+					reject(error) {
+						disarm?.();
+						reject(error);
+					},
+				},
+				priority,
+				ticket,
+			);
+			if (deadline !== undefined) {
+				disarm = armDeadline(queue, entry, deadline, () => {
+					reject(deadline.error());
+					// No timer outlives the last waiter.
+					if (queue.size === 0) stopTimer();
+				});
+			}
 			pump();
 		});
 	}
@@ -184,8 +215,9 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 		// A second refusal that names an earlier end (or falls back to a default) must not cut
 		// short what the first one established.
 		if (ms > remainingMs(blocked, now)) blocked = { at: now, ms, error };
+		const refusal = blocked?.error ?? error;
 		stopTimer();
-		for (const waiter of queue.splice(0)) waiter.reject(blocked?.error ?? error);
+		for (const waiter of queue.drain()) waiter.reject(refusal);
 	}
 
 	return { acquire, pause, block, blockedUntil };

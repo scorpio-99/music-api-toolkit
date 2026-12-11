@@ -1,4 +1,4 @@
-import type { Cache, Logger, StaleAnswerEvent, StaleOnError } from '../core/index';
+import type { Cache, Logger, QueueTicket, StaleAnswerEvent, StaleOnError } from '../core/index';
 import type { WikimediaClient, WikimediaRequestPriority } from '../wikimedia/index';
 
 export interface WikidataClientConfig {
@@ -56,6 +56,13 @@ export interface WikidataReadOptions {
 	 *  A failure rejects, unless the client's `staleOnError` is `'reads-and-refresh'`. No effect
 	 *  on `searchEntities`, which is not cached. */
 	refresh?: boolean;
+	/** The logical call the read belongs to, passed to the Wikimedia client with every request
+	 *  of the read (`WikimediaReadOptions.ticket`). A read answered from the cache sends
+	 *  nothing; one that joins a read in flight shares its request and that request's place. */
+	ticket?: QueueTicket;
+	/** The queue bound of every request of the read (`WikimediaReadOptions.maxQueueMs`).
+	 *  Default: the Wikimedia client's. */
+	maxQueueMs?: number | false;
 }
 
 /** An item that carries an external-id statement, and its TOTAL sitelink count: every
@@ -63,7 +70,9 @@ export interface WikidataReadOptions {
  *  it is not the number of Wikipedia articles and not a figure to display. */
 export interface WikidataExternalIdMatch {
 	qid: string;
-	sitelinkCount: number;
+	/** `null` when the search answer carried no count: unknown, not zero. Read the sitelinks
+	 *  (`getSitelinks`) for what the item has. */
+	sitelinkCount: number | null;
 }
 
 /** Wikipedia article titles of one item, keyed by edition subdomain (`en`, `pt`,
@@ -156,8 +165,9 @@ export interface WikidataClient {
 
 	/**
 	 * `wbsearchentities` for items by label or alias in one language, at most `limit`
-	 * (default 7, at most 50). Not cached: the caller caches its verdict. Rejects when the
-	 * answer carries no result list.
+	 * (default 7, at most 50). Not cached: the caller caches its verdict. Identical concurrent
+	 * searches share one request and one deep-frozen answer. Rejects when the answer carries
+	 * no result list.
 	 */
 	searchEntities(
 		text: string,

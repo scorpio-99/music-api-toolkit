@@ -109,5 +109,13 @@ export function assertBaseUrl(value: unknown, options: BaseUrlOptions): string {
 	if (problem !== undefined) fail(`${problem}: ${shown}`);
 	const portNumber = port === undefined ? undefined : String(Number(port));
 	const keptPort = portNumber === undefined || portNumber === DEFAULT_PORT[scheme] ? '' : `:${portNumber}`;
-	return `${scheme}://${host}${keptPort}${path.replace(/\/+$/, '')}`;
+	return `${scheme}://${host}${keptPort}${withoutTrailingSlashes(path)}`;
+}
+
+/** `path` without its trailing slashes. A loop, not `/\/+$/`: that pattern retries every slash
+ *  of a run that does not end the text, which is quadratic in the run. */
+function withoutTrailingSlashes(path: string): string {
+	let end = path.length;
+	while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+	return path.slice(0, end);
 }

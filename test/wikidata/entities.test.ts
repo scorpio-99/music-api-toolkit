@@ -262,3 +262,55 @@ describe('createWikidataClient', () => {
 		).toThrow(ConfigError);
 	});
 });
+
+describe('per-id reads and the cache', () => {
+	it('counts a stored answer read through a batch as a use, so the cache keeps what is read', async () => {
+		const cache = createMemoryCache({ maxEntries: 3 });
+		const harness = createHarness(answerAll, { cache });
+		const read = (qid: string) => harness.wikidata.getSitelinks([qid], { languages: ['en'] });
+		await read('Q9000001');
+		await read('Q9000002');
+		await read('Q9000003');
+		// Answered from the cache, and now the most recently used of the three.
+		await read('Q9000001');
+		expect(harness.requests).toHaveLength(3);
+		await read('Q9000004');
+		await read('Q9000001');
+		expect(harness.requests).toHaveLength(4);
+	});
+
+	it('asks for the missing ids in the order given, however the cache answers', async () => {
+		const memory = createMemoryCache();
+		let delay = 50;
+		const cache = {
+			wrap: memory.wrap,
+			clear: memory.clear,
+			// Later peeks answer first.
+			peek: async <T>(key: string) => {
+				const wait = (delay -= 10);
+				await new Promise<void>((resolve) => setTimeout(resolve, wait));
+				return memory.peek<T>(key);
+			},
+		};
+		const harness = createHarness(answerAll, { cache });
+		await harness.wikidata.getSitelinks(['Q9000002', 'Q9000004'], { languages: ['en'] });
+		delay = 50;
+		const answer = await harness.wikidata.getSitelinks(
+			['Q9000001', 'Q9000002', 'Q9000003', 'Q9000004', 'Q9000005'],
+			{ languages: ['en'] },
+		);
+		expect(harness.requests[1]?.get('ids')).toBe('Q9000001|Q9000003|Q9000005');
+		expect(Object.keys(answer)).toHaveLength(5);
+	});
+
+	it('looks up a large batch without a cost that grows with its square', async () => {
+		const harness = createHarness(answerAll);
+		const ids = Array.from({ length: 2_000 }, (_, index) => `Q${9_000_001 + index}`);
+		const started = performance.now();
+		const answer = await harness.wikidata.getSitelinks(ids, { languages: ['en'] });
+		expect(Object.keys(answer)).toHaveLength(2_000);
+		expect(harness.requests).toHaveLength(40);
+		// Loose: a slow machine must not fail it; a quadratic step over 2 000 ids would show.
+		expect(performance.now() - started).toBeLessThan(5_000);
+	});
+});

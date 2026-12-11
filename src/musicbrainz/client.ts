@@ -2,14 +2,20 @@ import {
 	ConfigError,
 	RateLimitError,
 	assertUserAgent,
+	createQueueDeadline,
 	createRateLimiter,
 	createSemaphore,
+	createStallBreaker,
+	createThrottle,
 	createUserAgent,
+	isQueueTicket,
 	requestJson,
 	resolveFetch,
 	safeLogger,
 	toHttpError,
 	type JsonResponse,
+	type QueueDeadline,
+	type QueueTicket,
 	type UserAgentParts,
 } from '../core/index';
 import { isMusicBrainzId, parseArtistUrlRelations, parseUrlLookup } from './parse';
@@ -36,7 +42,16 @@ const MAX_COOLDOWN_MS = 300_000;
  *  service: the most `resource` parameters one URL lookup takes. */
 const MAX_URLS_PER_LOOKUP = 100;
 
-const CONFIG_FIELDS = ['userAgent', 'fetch', 'logger', 'minIntervalMs', 'timeoutMs', 'maxCooldownWaitMs'];
+const CONFIG_FIELDS = [
+	'userAgent',
+	'fetch',
+	'logger',
+	'minIntervalMs',
+	'timeoutMs',
+	'maxCooldownWaitMs',
+	'maxQueueMs',
+	'stallBreaker',
+];
 
 const RANK_BY_PRIORITY: ReadonlyMap<unknown, number> = new Map<MusicBrainzRequestPriority, number>([
 	['high', 0],
@@ -55,6 +70,19 @@ function configError(message: string): ConfigError {
 
 function isPositive(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/** A queue bound: a positive number, or `false` for none. */
+function isQueueBound(value: unknown): value is number | false {
+	return value === false || (typeof value === 'number' && value > 0 && !Number.isNaN(value));
+}
+
+/** What one lookup carries to the queue and the wire. */
+interface MusicBrainzRead {
+	rank: number;
+	timeoutMs: number;
+	ticket: QueueTicket | undefined;
+	maxQueueMs: number | false;
 }
 
 /**
@@ -102,6 +130,21 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 			`\`maxCooldownWaitMs\` must be a non-negative number, got ${String(maxCooldownWaitMs)}.`,
 		);
 	}
+	if (config.maxQueueMs === null)
+		throw configError('`maxQueueMs` must not be null; leave it out for the default.');
+	const defaultMaxQueueMs = config.maxQueueMs === undefined ? false : config.maxQueueMs;
+	if (!isQueueBound(defaultMaxQueueMs)) {
+		throw configError(
+			`\`maxQueueMs\` must be a positive number or false, got ${String(defaultMaxQueueMs)}.`,
+		);
+	}
+	if (config.stallBreaker === null) {
+		throw configError('`stallBreaker` must not be null; leave it out for the default.');
+	}
+	const breaker = createStallBreaker(config.stallBreaker, {
+		provider: PROVIDER,
+		subject: 'musicbrainz.org',
+	});
 
 	// ONE queue hands out the turns. Callers that each read the time of the last call and
 	// sleep on their own all compute the same wait and fire together, and the service then
@@ -111,43 +154,36 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 	// the spacing alone.
 	const serial = createSemaphore(1);
 	const pacer = createRateLimiter({ minSpacingMs: minIntervalMs });
+	// The service names its pause in `Retry-After`; without one the next request simply waits
+	// for its spacing, as before the declined one.
+	const throttle = createThrottle(
+		{ baseDelayMs: 0, maxDelayMs: 0, maxPauseMs: MAX_COOLDOWN_MS, maxWaitMs: maxCooldownWaitMs },
+		{ provider: PROVIDER },
+	);
+	throttle.govern(pacer);
 	const headers: Record<string, string> = { 'User-Agent': userAgent, Accept: 'application/json' };
+	/** Requests in flight by URL: identical concurrent lookups share one request. */
+	const flights = new Map<string, Promise<JsonResponse>>();
 
-	let cooldownUntil = 0;
 	let cooldownStatus = 503;
 
-	/** What is left of the pause a `Retry-After` started, 0 for none. */
-	function cooldownLeft(): number {
-		const now = Date.now();
-		// No pause starts longer than `MAX_COOLDOWN_MS`. More than that left means the system
-		// clock was set back; the mark is moved, or the pause would grow by the size of the jump.
-		if (cooldownUntil - now > MAX_COOLDOWN_MS) cooldownUntil = now + MAX_COOLDOWN_MS;
-		return Math.max(0, cooldownUntil - now);
+	function refuser(url: string): (remainingMs: number) => RateLimitError {
+		return (remainingMs) =>
+			new RateLimitError(`${PROVIDER}: paused after a declined request, request not sent`, {
+				provider: PROVIDER,
+				// No response exists; the status is the one that started the pause.
+				status: cooldownStatus,
+				url,
+				retryAfterMs: Math.ceil(remainingMs),
+			});
 	}
 
-	function refuse(url: string, remainingMs: number): RateLimitError {
-		return new RateLimitError(`${PROVIDER}: paused after a declined request, request not sent`, {
-			provider: PROVIDER,
-			// No response exists; the status is the one that started the pause.
-			status: cooldownStatus,
-			url,
-			retryAfterMs: Math.ceil(remainingMs),
-		});
-	}
-
-	/** The caller's turn. A pause longer than the tolerated wait rejects instead: the callers
-	 *  behind would otherwise sit in the queue for minutes, one after the other. A shorter one
-	 *  is waited out in the pacer, which was paused for as long. */
-	async function turn(url: string): Promise<void> {
-		const left = cooldownLeft();
-		if (left > maxCooldownWaitMs) throw refuse(url, left);
-		await pacer.acquire();
-	}
-
-	/** The rank and the budget of one call. Call arguments: a wrong one is a `TypeError` or a
+	/** The rank and the budgets of one call. Call arguments: a wrong one is a `TypeError` or a
 	 *  `RangeError`, thrown before anything is queued. */
-	function readOptions(options: MusicBrainzReadOptions | undefined): { rank: number; timeoutMs: number } {
-		if (options === undefined) return { rank: 1, timeoutMs: defaultTimeoutMs };
+	function readOptions(options: MusicBrainzReadOptions | undefined): MusicBrainzRead {
+		if (options === undefined) {
+			return { rank: 1, timeoutMs: defaultTimeoutMs, ticket: undefined, maxQueueMs: defaultMaxQueueMs };
+		}
 		if (typeof options !== 'object' || options === null) {
 			throw new TypeError(`${PROVIDER}: the options of a lookup must be an object.`);
 		}
@@ -162,47 +198,94 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 				`${PROVIDER}: \`timeoutMs\` must be a positive number, got ${String(timeoutMs)}.`,
 			);
 		}
-		return { rank, timeoutMs };
+		const ticket = options.ticket;
+		if (ticket !== undefined && !isQueueTicket(ticket)) {
+			throw new TypeError(`${PROVIDER}: \`ticket\` must be a ticket from \`createQueueTicket\`.`);
+		}
+		const maxQueueMs = options.maxQueueMs === undefined ? defaultMaxQueueMs : options.maxQueueMs;
+		if (!isQueueBound(maxQueueMs)) {
+			throw new RangeError(
+				`${PROVIDER}: \`maxQueueMs\` must be a positive number or false, got ${String(maxQueueMs)}.`,
+			);
+		}
+		return { rank, timeoutMs, ticket, maxQueueMs };
+	}
+
+	/** The one attempt, once the turn has come. */
+	async function send(url: string, timeoutMs: number): Promise<JsonResponse> {
+		const response = await requestJson(fetch, { provider: PROVIDER, url, headers, timeoutMs });
+		if (response.ok || response.status === 404) {
+			throttle.answered();
+			return response;
+		}
+		const error = toHttpError({ provider: PROVIDER, url }, response);
+		// 503 is how the service declines a client that is too fast; 429 says the same.
+		if (response.status !== 503 && response.status !== 429) {
+			throttle.answered();
+			throw error;
+		}
+		if (error.retryAfterMs !== undefined) {
+			// Never sent earlier than the service asked: a longer figure than a caller should
+			// wait for closes the client for that time (up to the bound) instead of being cut
+			// to a wait after which the next request would be declined again.
+			const pauseMs = throttle.throttled(error.retryAfterMs);
+			cooldownStatus = response.status;
+			logger.warn(`${PROVIDER}: declined by musicbrainz.org, turns paused`, {
+				host: 'musicbrainz.org',
+				status: response.status,
+				pauseMs,
+			});
+		}
+		throw new RateLimitError(`${PROVIDER}: HTTP ${response.status} from ${error.url}`, {
+			provider: PROVIDER,
+			status: response.status,
+			url,
+			retryAfterMs: error.retryAfterMs,
+		});
 	}
 
 	/** One paced attempt. A retry here would make every turn behind it wait on a host that
 	 *  just failed to answer. A failed turn leaves the queue intact. */
-	function request(url: string, rank: number, timeoutMs: number): Promise<JsonResponse> {
+	function paced(url: string, read: MusicBrainzRead): Promise<JsonResponse> {
+		const refuse = refuser(url);
 		// Checked before queueing as well: a caller must not wait for the request in flight
 		// only to be refused when its turn comes.
-		const ahead = cooldownLeft();
-		if (ahead > maxCooldownWaitMs) return Promise.reject(refuse(url, ahead));
-
+		try {
+			breaker.check();
+			throttle.admit(refuse);
+		} catch (error) {
+			return Promise.reject(error);
+		}
+		// Started when the lookup is asked for: every wait on the way to the wire counts.
+		const deadline: QueueDeadline | undefined =
+			read.maxQueueMs === false
+				? undefined
+				: createQueueDeadline(read.maxQueueMs, { provider: PROVIDER, subject: 'lookup' });
+		const place = { priority: read.rank, ticket: read.ticket, deadline };
 		return serial.run(async () => {
-			await turn(url);
-			const response = await requestJson(fetch, { provider: PROVIDER, url, headers, timeoutMs });
-			if (response.ok || response.status === 404) return response;
+			breaker.check();
+			// A pause the service asked for is waited out in the pacer, which it pauses, or
+			// refused there when it is longer than a caller should wait.
+			await throttle.turn(pacer, refuse, place);
+			breaker.check();
+			return breaker.observe(() => send(url, read.timeoutMs));
+		}, place);
+	}
 
-			const error = toHttpError({ provider: PROVIDER, url }, response);
-			// 503 is how the service declines a client that is too fast; 429 says the same.
-			if (response.status !== 503 && response.status !== 429) throw error;
-			if (error.retryAfterMs !== undefined) {
-				// Never sent earlier than the service asked: a longer figure than a caller should
-				// wait for closes the client for that time (up to the bound) instead of being cut
-				// to a wait after which the next request would be declined again.
-				const pauseMs = Math.min(error.retryAfterMs, MAX_COOLDOWN_MS);
-				const remaining = Math.max(cooldownLeft(), pauseMs);
-				cooldownUntil = Date.now() + remaining;
-				cooldownStatus = response.status;
-				pacer.pause(remaining);
-				logger.warn(`${PROVIDER}: declined by musicbrainz.org, turns paused`, {
-					host: 'musicbrainz.org',
-					status: response.status,
-					pauseMs,
-				});
-			}
-			throw new RateLimitError(`${PROVIDER}: HTTP ${response.status} from ${error.url}`, {
-				provider: PROVIDER,
-				status: response.status,
-				url,
-				retryAfterMs: error.retryAfterMs,
-			});
-		}, rank);
+	/** `paced`, joined by identical lookups while it is in flight: the service allows one
+	 *  request a second, and a second identical one would only buy the same answer a second
+	 *  later. A lookup that joins shares the request already queued or sent, with its
+	 *  options. */
+	function request(url: string, read: MusicBrainzRead): Promise<JsonResponse> {
+		const running = flights.get(url);
+		if (running !== undefined) return running;
+		const flight = paced(url, read);
+		flights.set(url, flight);
+		function forget(): void {
+			if (flights.get(url) === flight) flights.delete(url);
+		}
+		flight.then(forget, forget);
+		return flight;
 	}
 
 	async function findArtistIdsByUrls(
@@ -217,15 +300,11 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 				`${PROVIDER}: at most ${MAX_URLS_PER_LOOKUP} URLs per lookup, got ${urls.length}.`,
 			);
 		}
-		const { rank, timeoutMs } = readOptions(options);
+		const read = readOptions(options);
 		const asked = [...new Set(urls as readonly string[])];
 		if (asked.length === 0) return [];
 		const resources = asked.map((url) => `resource=${encodeURIComponent(url)}`).join('&');
-		const response = await request(
-			`${API_ROOT}/url?${resources}&inc=artist-rels&fmt=json`,
-			rank,
-			timeoutMs,
-		);
+		const response = await request(`${API_ROOT}/url?${resources}&inc=artist-rels&fmt=json`, read);
 		// 404: none of the URLs is stored.
 		if (!response.ok) return [];
 		return parseUrlLookup(response.data, asked);
@@ -238,11 +317,10 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 		if (!isMusicBrainzId(mbid)) {
 			throw new TypeError(`${PROVIDER}: \`mbid\` must be a MusicBrainz id (a UUID).`);
 		}
-		const { rank, timeoutMs } = readOptions(options);
+		const read = readOptions(options);
 		const response = await request(
 			`${API_ROOT}/artist/${mbid.toLowerCase()}?inc=url-rels&fmt=json`,
-			rank,
-			timeoutMs,
+			read,
 		);
 		if (!response.ok) return null;
 		return parseArtistUrlRelations(response.data);

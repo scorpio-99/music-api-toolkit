@@ -249,3 +249,43 @@ describe('retry', () => {
 		expect(order).toEqual(['first:0', 'second', 'first:1']);
 	});
 });
+
+describe('retry figures that are no duration', () => {
+	it('backoffDelay refuses an attempt that is not a count and figures that are not durations', () => {
+		for (const attempt of [-1, 1.5, Number.NaN]) expect(() => backoffDelay(attempt)).toThrow(RangeError);
+		for (const options of [
+			{ baseMs: Number.NaN },
+			{ baseMs: -1 },
+			{ maxMs: Number.POSITIVE_INFINITY },
+			{ jitterMs: Number.NaN },
+			{ retryAfterMs: Number.NaN },
+			{ retryAfterMs: '5' as never },
+		]) {
+			expect(() => backoffDelay(0, options)).toThrow(RangeError);
+		}
+	});
+
+	it('backoffDelay never answers NaN or a negative delay', () => {
+		expect(backoffDelay(0, { retryAfterMs: -5_000, jitterMs: 0 })).toBe(0);
+		expect(backoffDelay(3, { jitterMs: 100, random: () => Number.NaN })).toBe(4_000);
+		expect(backoffDelay(3, { jitterMs: 100, random: () => 7 })).toBe(4_000);
+		expect(backoffDelay(0, { retryAfterMs: Number.POSITIVE_INFINITY, maxMs: 9_000, jitterMs: 0 })).toBe(
+			9_000,
+		);
+	});
+
+	it('retry rejects with RangeError, carrying the failure, when delay answers no duration', async () => {
+		const failure = new Error('first');
+		for (const answer of [Number.NaN, -1, '5', undefined]) {
+			const run = vi.fn(async () => {
+				throw failure;
+			});
+			const error = await retry(run, { attempts: 3, delay: () => answer as never }).catch(
+				(caught: unknown) => caught,
+			);
+			expect(error).toBeInstanceOf(RangeError);
+			expect((error as Error).cause).toBe(failure);
+			expect(run).toHaveBeenCalledTimes(1);
+		}
+	});
+});

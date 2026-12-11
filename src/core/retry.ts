@@ -57,13 +57,32 @@ export interface BackoffOptions {
  *  stay away for longer than `maxMs` gives up instead of sleeping this figure and sending
  *  again (`retryAfterExceeds`; `httpRetryDelay` does so). */
 export function backoffDelay(attempt: number, options?: BackoffOptions & { retryAfterMs?: number }): number {
-	const baseMs = options?.baseMs ?? 500;
-	const maxMs = options?.maxMs ?? DEFAULT_BACKOFF_MAX_MS;
-	const jitterMs = options?.jitterMs ?? 500;
+	if (!Number.isInteger(attempt) || attempt < 0) {
+		throw new RangeError(`\`attempt\` must be a non-negative integer, got ${String(attempt)}.`);
+	}
+	const baseMs = finiteNonNegative('baseMs', options?.baseMs ?? 500);
+	const maxMs = finiteNonNegative('maxMs', options?.maxMs ?? DEFAULT_BACKOFF_MAX_MS);
+	const jitterMs = finiteNonNegative('jitterMs', options?.jitterMs ?? 500);
 	const random = options?.random ?? Math.random;
+	const retryAfterMs = options?.retryAfterMs;
+	if (retryAfterMs !== undefined && (typeof retryAfterMs !== 'number' || Number.isNaN(retryAfterMs))) {
+		throw new RangeError(`\`retryAfterMs\` must be a number, got ${String(retryAfterMs)}.`);
+	}
 	// The cap also bounds the server's figure: a hostile or mistaken header must not park a caller.
-	const wait = Math.min(options?.retryAfterMs ?? baseMs * 2 ** attempt, maxMs);
-	return wait + random() * jitterMs;
+	const wait = Math.max(0, Math.min(retryAfterMs ?? baseMs * 2 ** attempt, maxMs));
+	// A `random` outside [0, 1) adds no jitter rather than a negative or endless one.
+	const draw = random();
+	const jitter = typeof draw === 'number' && draw >= 0 && draw < 1 ? draw * jitterMs : 0;
+	return wait + jitter;
+}
+
+/** An option of the back-off arithmetic: `NaN`, a negative or an endless figure would make
+ *  every attempt follow the last one at once, or never. */
+function finiteNonNegative(name: string, value: unknown): number {
+	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+		throw new RangeError(`\`${name}\` must be a non-negative finite number, got ${String(value)}.`);
+	}
+	return value;
 }
 
 /** `true` when the server asked for a longer pause than `maxMs` (default
@@ -81,7 +100,10 @@ export interface RetryOptions {
 	/** Total attempts, the first included. */
 	attempts: number;
 	/** The pause before the next attempt, or `null` to give up and rethrow `error` as is.
-	 *  `attempt` is the 0-based index of the attempt that just failed. */
+	 *  `attempt` is the 0-based index of the attempt that just failed. Anything else than
+	 *  `null` or a non-negative number (`NaN`, `undefined`, a negative figure) is a mistake in
+	 *  the function: `retry` rejects with `RangeError` (the failed attempt's error as its
+	 *  `cause`) instead of firing the next attempt at once. */
 	delay(this: void, error: unknown, attempt: number): number | null;
 }
 
@@ -101,6 +123,12 @@ export async function retry<T>(run: (attempt: number) => Promise<T>, options: Re
 			if (attempt + 1 >= attempts) throw error;
 			const wait = options.delay(error, attempt);
 			if (wait === null) throw error;
+			if (typeof wait !== 'number' || Number.isNaN(wait) || wait < 0) {
+				throw new RangeError(
+					`\`delay\` must return null or a non-negative number, got ${String(wait)}.`,
+					{ cause: error },
+				);
+			}
 			if (wait > 0) await sleep(wait);
 		}
 	}

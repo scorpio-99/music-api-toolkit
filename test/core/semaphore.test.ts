@@ -144,7 +144,7 @@ describe('semaphore', () => {
 		await expect(running.result).resolves.toBe('done');
 	});
 
-	it('a paused task holds its slot', async () => {
+	it('no slot is handed out during a pause: one set while tasks wait holds them all', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
 		const semaphore = createSemaphore(1);
@@ -158,18 +158,36 @@ describe('semaphore', () => {
 		await vi.advanceTimersByTimeAsync(500);
 		expect(starts).toEqual([]);
 
-		// One wait per task: a pause set during it moves the mark for the tasks that follow.
+		// The slot is handed out when the latest pause ends, not when the earlier one did: the
+		// decision who goes is made at the moment someone can go.
 		semaphore.pause(2000);
-		await vi.advanceTimersByTimeAsync(500);
-		expect(starts).toEqual([['first', 1000]]);
-		await vi.advanceTimersByTimeAsync(1499);
-		expect(starts).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1999);
+		expect(starts).toEqual([]);
 		await vi.advanceTimersByTimeAsync(1);
 		await Promise.all([first, second]);
 		expect(starts).toEqual([
-			['first', 1000],
+			['first', 2500],
 			['second', 2500],
 		]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('a higher priority that arrives during a pause goes first when it ends', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const semaphore = createSemaphore(1);
+		const log: string[] = [];
+		semaphore.pause(1000);
+		const low = semaphore.run(async () => {
+			log.push('low');
+		}, 2);
+		await vi.advanceTimersByTimeAsync(500);
+		const high = semaphore.run(async () => {
+			log.push('high');
+		}, 0);
+		await vi.advanceTimersByTimeAsync(500);
+		await Promise.all([low, high]);
+		expect(log).toEqual(['high', 'low']);
 	});
 
 	it('a longer pause wins over a shorter later one', async () => {

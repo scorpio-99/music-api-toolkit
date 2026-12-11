@@ -358,7 +358,7 @@ describe('configuration: what is refused instead of ignored', () => {
 	it('refuses an option it does not read, at the top and inside limits, retry and slowRequest', () => {
 		const base = { userAgent: TEST_USER_AGENT, fetch };
 		expect(messageOf({ ...base, backoff: { baseMs: 1, maxMs: 1 } })).toBe(
-			'wikimedia: unknown option `backoff`; the options are userAgent, fetch, logger, timeoutMs, limits, retry, maxCooldownWaitMs, maxCooldownMs, slowRequest.',
+			'wikimedia: unknown option `backoff`; the options are userAgent, fetch, logger, timeoutMs, limits, retry, maxCooldownWaitMs, maxCooldownMs, slowRequest, maxQueueMs, stallBreaker.',
 		);
 		expect(messageOf({ ...base, limits: { requestPerSecond: 2 } })).toContain(
 			'unknown option `limits.requestPerSecond`',

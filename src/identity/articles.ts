@@ -55,9 +55,8 @@ export async function getArticleTitles(
 	if (qid === null && id !== null) {
 		const hit = await context.wikidata.findEntityByExternalId(APPLE_ARTIST_ID_PROPERTY, id, read);
 		// An item without any sitelink has no article: answered without a second request.
-		// UNVERIFIED: that the search always carries the `wb-sitelinks` page prop of an item
-		// that has sitelinks; the count is 0 also when the prop is missing.
-		if (hit !== null && hit.sitelinkCount <= 0) return null;
+		// An unknown count (`null`: the `wb-sitelinks` page prop was missing) reads the sitelinks.
+		if (hit !== null && hit.sitelinkCount === 0) return null;
 		qid = hit === null ? await storedBridgedQid(context, id) : hit.qid;
 	}
 	if (qid === null) return null;

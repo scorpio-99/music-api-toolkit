@@ -9,12 +9,13 @@ export const DEFAULT_TIMEOUT_MS = 15_000;
  *  fires at once. */
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/** Resolves after `ms`, however long: a delay above `MAX_TIMER_MS` is waited out in parts. */
+/** Resolves after `ms`, however long: a delay above `MAX_TIMER_MS` is waited out in parts.
+ *  `NaN`, zero and a negative `ms` resolve on the next macrotask. */
 export function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => {
 		function arm(left: number): void {
 			if (left > MAX_TIMER_MS) setTimeout(() => arm(left - MAX_TIMER_MS), MAX_TIMER_MS);
-			else setTimeout(resolve, left);
+			else setTimeout(resolve, left > 0 ? left : 0);
 		}
 		arm(ms);
 	});
@@ -29,13 +30,22 @@ export function sleep(ms: number): Promise<void> {
  * and a slow-drip body is the stall that otherwise never ends. It also fits around any other
  * call that may never settle (a token supplier): a `run` that throws synchronously rejects.
  *
- * A budget above `MAX_TIMER_MS` is cut to it, which is no deadline in practice.
+ * `timeoutMs` must be a positive number (otherwise the promise rejects with `RangeError` and
+ * `run` is not called): `NaN`, `0` or a negative budget would abort every request the moment it is sent. A
+ * budget above `MAX_TIMER_MS` (`Infinity` included) is cut to it, which is no deadline in
+ * practice.
  */
 export function withTimeout<T>(
 	timeoutMs: number,
 	run: (signal: PlatformAbortSignal) => Promise<T>,
 	options?: { provider?: string },
 ): Promise<T> {
+	if (typeof timeoutMs !== 'number' || !(timeoutMs > 0)) {
+		const label = options?.provider === undefined ? '' : `${options.provider}: `;
+		return Promise.reject(
+			new RangeError(`${label}\`timeoutMs\` must be a positive number, got ${String(timeoutMs)}.`),
+		);
+	}
 	// One mechanism on every runtime: `AbortSignal.timeout` is missing on some mobile runtimes
 	// and is not driven by fake timers.
 	const controller = new AbortController();

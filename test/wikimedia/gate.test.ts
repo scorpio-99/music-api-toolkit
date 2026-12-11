@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 describe('lanes', () => {
-	it('runs the Action lane one request at a time and the REST lane three at a time', async () => {
+	it('runs the Action lane one request at a time and the REST lane two at a time', async () => {
 		const held = heldFetch();
 		const client = createWikimediaClient({
 			userAgent: TEST_USER_AGENT,
@@ -44,9 +44,10 @@ describe('lanes', () => {
 			slowRequest: false,
 		});
 
-		const rest = [1, 2, 3, 4, 5].map((n) => settle(client.getJson(`${REST_URL}${n}`)));
+		// Two by default: the metrics lane's one is counted against the same REST limit of 3.
+		const rest = [1, 2, 3, 4].map((n) => settle(client.getJson(`${REST_URL}${n}`)));
 		await tick(5_000);
-		expect(held.calls.map((call) => call.url)).toEqual([`${REST_URL}1`, `${REST_URL}2`, `${REST_URL}3`]);
+		expect(held.calls.map((call) => call.url)).toEqual([`${REST_URL}1`, `${REST_URL}2`]);
 
 		// The REST burst holds every REST slot; the Action lane is another lane.
 		const actions = [1, 2, 3].map((n) => settle(client.getJson(`${ACTION_URL}&n=${n}`)));
@@ -55,16 +56,33 @@ describe('lanes', () => {
 		await tick(5_000);
 		expect(held.calls.filter((call) => call.url.startsWith(ACTION_URL))).toHaveLength(1);
 
-		held.calls[3]?.respond(fakeResponse({ body: {} }));
+		held.calls[2]?.respond(fakeResponse({ body: {} }));
 		await tick(0);
 		expect(held.calls.filter((call) => call.url.startsWith(ACTION_URL))).toHaveLength(2);
 
-		for (let index = 0; index < 8; index++) {
+		for (let index = 0; index < 7; index++) {
 			held.calls[index]?.respond(fakeResponse({ body: {} }));
 			await tick(1_000);
 		}
 		expect((await Promise.all([...rest, ...actions])).every((outcome) => outcome.ok)).toBe(true);
-		expect(held.calls).toHaveLength(8);
+		expect(held.calls).toHaveLength(7);
+	});
+
+	it('runs the REST lane three at a time when configured so', async () => {
+		const held = heldFetch();
+		const client = createWikimediaClient({
+			userAgent: TEST_USER_AGENT,
+			fetch: held.fetch,
+			limits: { restConcurrency: 3 },
+		});
+		const rest = [1, 2, 3, 4].map((n) => settle(client.getJson(`${REST_URL}${n}`)));
+		await tick(5_000);
+		expect(held.calls).toHaveLength(3);
+		for (let index = 0; index < 4; index++) {
+			held.calls[index]?.respond(fakeResponse({ body: {} }));
+			await tick(1_000);
+		}
+		expect((await Promise.all(rest)).every((outcome) => outcome.ok)).toBe(true);
 	});
 
 	it('counts the Action lane across hosts', async () => {
@@ -438,7 +456,7 @@ describe('throttle answers', () => {
 		const client = createWikimediaClient({
 			userAgent: TEST_USER_AGENT,
 			fetch: held.fetch,
-			limits: { minIntervalMs: 0 },
+			limits: { minIntervalMs: 0, restConcurrency: 3 },
 		});
 
 		const burst = [1, 2, 3].map((n) => rejectionOf(client.getJson(`${REST_URL}${n}`)));
@@ -724,6 +742,8 @@ describe('slow requests', () => {
 		const delays = [1_500, 0, 0];
 		const client = createWikimediaClient({
 			userAgent: TEST_USER_AGENT,
+			// Two lost connections in a row would open the stall breaker; this is the slow rule.
+			stallBreaker: false,
 			fetch: () =>
 				new Promise<FetchResponseLike>((resolve, reject) => {
 					const index = sent.length;
@@ -799,6 +819,7 @@ describe('slots', () => {
 			fetch: held.fetch,
 			limits: { minIntervalMs: 0 },
 			slowRequest: false,
+			stallBreaker: false,
 		});
 
 		const failedFetch = rejectionOf(client.getJson(`${ACTION_URL}&n=1`));

@@ -92,7 +92,7 @@ describe('every factory refuses an option it does not read', () => {
 		expect(() => createMemoryCache()).not.toThrow();
 		expect(() => createMemoryCache({ maxEntries: 1, maxStaleMs: 1 })).not.toThrow();
 		expect(messageOf(() => createMemoryCache({ maxEntrys: 1 } as never))).toBe(
-			'unknown option `maxEntrys`; the options are maxEntries, maxStaleMs.',
+			'unknown option `maxEntrys`; the options are maxEntries, maxBytes, maxStaleMs.',
 		);
 		for (const options of [5, 'x', null, []]) {
 			expect(messageOf(() => createMemoryCache(options as never))).toBe(

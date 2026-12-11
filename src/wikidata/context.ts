@@ -6,6 +6,7 @@ import {
 	type StaleAnswerEvent,
 	type StaleOnError,
 } from '../core/index';
+import type { WikidataEntitySearchCandidate } from './types';
 import type { WikimediaClient, WikimediaReadOptions } from '../wikimedia/index';
 import type { WikidataReadOptions } from './types';
 
@@ -20,6 +21,9 @@ export interface WikidataContext {
 	staleOnError: StaleOnError;
 	maxStaleMs: number;
 	onStale: ((event: StaleAnswerEvent) => unknown) | undefined;
+	/** Entity searches in flight by what they ask: identical concurrent searches share one
+	 *  request (the search is not cached, so nothing else joins them). */
+	searches: Map<string, Promise<readonly WikidataEntitySearchCandidate[]>>;
 }
 
 /** A stored answer that says "nothing there": no item, no statement, no label, no title. The
@@ -85,7 +89,11 @@ export function reportStale(context: WikidataContext, event: StaleAnswerEvent): 
 	}
 }
 
-/** What of a read's options the request gate sees. */
+/** What of a read's options the request gate sees: its priority, the call it belongs to and
+ *  its queue bound. A read that joins a request in flight shares that request's. */
 export function requestOptions(options: WikidataReadOptions | undefined): WikimediaReadOptions {
-	return { priority: options?.priority };
+	const request: WikimediaReadOptions = { priority: options?.priority };
+	if (options?.ticket !== undefined) request.ticket = options.ticket;
+	if (options?.maxQueueMs !== undefined) request.maxQueueMs = options.maxQueueMs;
+	return request;
 }
