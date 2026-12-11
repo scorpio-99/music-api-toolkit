@@ -1,4 +1,4 @@
-import { redactUrl } from '../core/internal';
+import { redactUrl, uniqueSorted } from '../core/internal';
 import { roundCoordinate } from './geo';
 import type {
 	TicketmasterCollapseUpsellOptions,
@@ -6,7 +6,7 @@ import type {
 	TicketmasterGeoCircle,
 	TicketmasterImageSelection,
 } from './model';
-import { clampPageSize } from './paging';
+import { pageSizeOf } from './paging';
 
 /** Query parameters in sending order. The API key is NOT among them: the transport adds it
  *  to the URL only, so nothing built from this record (cache keys, log lines) can carry it. */
@@ -17,7 +17,7 @@ export const TICKETMASTER_KEY_PREFIX = 'ticketmaster:';
 /** Version of the stored shapes; part of every key, behind the scope. */
 const KEY_VERSION = 'v1';
 
-/** `YYYY-MM-DDTHH:mm:ssZ`: the API rejects fractional seconds. */
+/** `YYYY-MM-DDTHH:mm:ssZ` (assumed: the API rejects fractional seconds). */
 export function formatTicketmasterDateTime(value: Date | number): string {
 	return `${new Date(value).toISOString().slice(0, 19)}Z`;
 }
@@ -77,7 +77,7 @@ export function assertGeoCircle(circle: TicketmasterGeoCircle): void {
 /** Trimmed, de-duplicated, SORTED and comma-joined: the same set of ids must give the same
  *  request and the same cache key whatever order the caller holds them in. */
 function idList(name: string, ids: string | readonly string[]): string {
-	const list = uniqueSorted(typeof ids === 'string' ? [ids] : ids, name);
+	const list = idsOf(typeof ids === 'string' ? [ids] : ids, name);
 	// An empty filter is no filter: the API would answer with every event.
 	if (list.length === 0) throw new TypeError(`ticketmaster: \`${name}\` names no id.`);
 	return list.join(',');
@@ -85,18 +85,17 @@ function idList(name: string, ids: string | readonly string[]): string {
 
 /** The ids trimmed, without blanks and repeats, sorted. `TypeError` for a list that is not an
  *  array of strings. */
-export function uniqueSorted(ids: readonly string[], name = 'ids'): string[] {
+export function idsOf(ids: readonly string[], name: string): string[] {
 	const list: unknown = ids;
 	if (!Array.isArray(list) || list.some((id) => typeof id !== 'string')) {
 		throw new TypeError(`ticketmaster: \`${name}\` must be a string or an array of strings.`);
 	}
-	return [...new Set(ids.map((id) => id.trim()).filter(Boolean))].sort();
+	return uniqueSorted(ids.map((id) => id.trim()).filter(Boolean));
 }
 
-export function chunk<T>(items: readonly T[], size: number): T[][] {
-	const chunks: T[][] = [];
-	for (let start = 0; start < items.length; start += size) chunks.push(items.slice(start, start + size));
-	return chunks;
+/** THE segment pin of a request: `segmentId` set on `params` unless it is `null` or empty. */
+export function pinSegment(params: TicketmasterParams, segmentId: string | null): void {
+	if (segmentId !== null && segmentId !== '') params.segmentId = segmentId;
 }
 
 /**
@@ -107,7 +106,7 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
  *
  * `geoPoint` carries "<latitude>,<longitude>". That is the form with production evidence;
  * the API reference describes the parameter as a geohash (see the module docs, "Unverified
- * against the live API"). `latlong` is deprecated and not used.
+ * against the live API"). `latlong` (assumed deprecated) is not used.
  */
 export function geoParams(circle: TicketmasterGeoCircle, coordinateDecimals: number): TicketmasterParams {
 	assertGeoCircle(circle);
@@ -123,6 +122,7 @@ export interface EventParamDefaults {
 	locale: string;
 	segmentId: string | null;
 	coordinateDecimals: number;
+	/** Epoch ms of `upcomingOnly`. */
 	now: number;
 	/** Page size when the query names none. */
 	size: number;
@@ -182,10 +182,9 @@ function assertExtraParams(extra: Readonly<Record<string, string>>): void {
 /** The `/events` parameters of a query, without `page`. Throws `TypeError` for a reserved name
  *  in `query.extra`. */
 export function eventParams(query: TicketmasterEventQuery, defaults: EventParamDefaults): EventParams {
-	const size = clampPageSize(query.size, defaults.size);
+	const size = pageSizeOf(query.size, defaults.size);
 	const params: TicketmasterParams = { locale: defaults.locale };
-	const segmentId = query.segmentId === undefined ? defaults.segmentId : query.segmentId;
-	if (segmentId !== null && segmentId !== '') params.segmentId = segmentId;
+	pinSegment(params, query.segmentId === undefined ? defaults.segmentId : query.segmentId);
 	const keyword = query.keyword?.trim();
 	if (keyword !== undefined && keyword !== '') params.keyword = keyword;
 	if (query.attractionId !== undefined) params.attractionId = idList('attractionId', query.attractionId);
@@ -211,14 +210,6 @@ export function eventParams(query: TicketmasterEventQuery, defaults: EventParamD
 		Object.assign(keyParams, query.extra);
 	}
 	return { params, keyParams, size };
-}
-
-/** `name=value&…`, percent-encoded. No `URLSearchParams`: it is not present on every runtime
- *  the library targets. */
-export function queryString(params: TicketmasterParams): string {
-	return Object.entries(params)
-		.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`)
-		.join('&');
 }
 
 /** A self-contained cache key, `ticketmaster:<scope>:v1:<parameters>`: every parameter the

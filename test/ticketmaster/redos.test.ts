@@ -6,15 +6,17 @@ import {
 	isTicketmasterNamesakeEvent,
 	isTicketmasterTributeAct,
 	isTicketmasterUpsellName,
-	matchTicketmasterAttraction,
 	ticketmasterGenresConflict,
 	ticketmasterPackageLabel,
+} from '../../src/ticketmaster/index';
+import { hasWordCharacter, wordIndexOf } from '../../src/core/internal';
+import { matchTicketmasterAttraction } from '../../src/ticketmaster/artist-match';
+import { classifyThrottle } from '../../src/ticketmaster/rate-limit';
+import {
 	toTicketmasterAttraction,
 	toTicketmasterEvent,
 	toTicketmasterVenue,
-} from '../../src/ticketmaster/index';
-import { classifyThrottle } from '../../src/ticketmaster/rate-limit';
-import { hasWordCharacter, wordIndexOf } from '../../src/ticketmaster/words';
+} from '../../src/ticketmaster/transform';
 import { rawAttraction, rawEvent, rawVenue } from './fixtures';
 
 /**
@@ -94,8 +96,7 @@ describe('patterns and matchers on adversarial input', () => {
 						toTicketmasterAttraction(rawAttraction({ name: text })),
 						toTicketmasterAttraction(rawAttraction({ id: 'A2', name: `${text} tribute` })),
 					],
-					{ name: text.slice(0, text.length / 2) },
-					['Rock'],
+					{ name: text.slice(0, text.length / 2), genres: ['Rock'] },
 				),
 		],
 		[

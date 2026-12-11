@@ -1,21 +1,19 @@
-import { HttpError, deepFreeze, neverStale, staleOnErrorCovers } from '../core/internal';
-import type { Cache, StaleOnError } from '../core/internal';
+import { deepFreeze, staleCopyMayAnswer, staleOnErrorCovers, wrapWithStaleOnError } from '../core/internal';
+import type { Cache, StaleAnswerEvent, StaleOnError } from '../core/internal';
+import { TICKETMASTER_PROVIDER } from './errors';
 import { createLru } from './lru';
-import type { TicketmasterStaleEvent, TicketmasterStaleKind } from './model';
 import { TICKETMASTER_KEY_PREFIX } from './params';
 
 export interface StoreReadOptions<T> {
-	/** What the key holds: the name a stale answer is reported under. */
-	kind: TicketmasterStaleKind;
-	/** Go to the network; the stored copy stays until the request succeeds. A failure surfaces
-	 *  (no stored copy answers it) unless the client's `staleOnError` covers a refresh. */
-	refresh?: boolean;
-	/** The TTL for this value in place of the default: a miss deserves a shorter life. */
-	ttlFor?: (value: T) => number;
-	/** Values that say "nothing there" (an empty candidate list). A stored one never answers a
-	 *  FAILED request: the failure would turn into "gone" or "no events". `null` needs no
-	 *  naming, the cache refuses it itself. */
-	isMiss?: (value: T) => boolean;
+	/** What the key holds: `StaleAnswerEvent.kind` of a stale answer. */
+	kind: string;
+	/** Go to the network; see `TicketmasterReadOptions.refresh`. */
+	refresh?: boolean | undefined;
+	/** As core's `CacheWrapOptions.ttlFor`: a miss deserves a shorter life. */
+	ttlFor?: ((value: T) => number) | undefined;
+	/** As core's `StaleOnErrorWrapOptions.isMiss`: a stored empty candidate list must not turn
+	 *  a failure into "gone" or "no events". */
+	isMiss?: ((value: T) => boolean) | undefined;
 }
 
 export interface StoreResult<T> {
@@ -41,12 +39,12 @@ export interface TicketmasterStore {
 		refresh?: boolean,
 	): Promise<StoreResult<T>>;
 	/** Whether a copy of age `ageMs` may answer the failure `error` of a read made with or
-	 *  without `refresh`: the mode, the bound and the auth rule of `cached`, for the instance's
-	 *  other stores of Event Content. */
+	 *  without `refresh`: the rule of `cached` (core's `staleCopyMayAnswer`), for the
+	 *  instance's other stores of Event Content. */
 	mayAnswerFailure(error: unknown, ageMs: number, refresh: boolean): boolean;
-	/** Tells the client's `onStale` that a stored copy answered the failure `error`. `cached`
-	 *  does it itself; this is for the instance's other stores of Event Content. */
-	reportStale(event: TicketmasterStaleEvent): void;
+	/** Tells the client's `onStale` that a stored copy answered a failure. `cached` does it
+	 *  itself; this is for the instance's other stores of Event Content. */
+	reportStale(event: StaleAnswerEvent): void;
 	/** Drops everything stored: the memo, and every entry of this module in the cache (all of a
 	 *  cache of the client's own; the `ticketmaster:` keys of an injected one). */
 	reset(): void;
@@ -64,23 +62,11 @@ export interface TicketmasterStoreOptions {
 	/** The cache is the client's own, not one the caller injected. */
 	ownsCache: boolean;
 	/** Must not throw. */
-	onStale?: (event: TicketmasterStaleEvent) => void;
+	onStale?: ((event: StaleAnswerEvent) => void) | undefined;
 }
 
 /** Keyword searches kept per instance. */
 const SEARCH_MEMO_ENTRIES = 100;
-
-/** An invalid call argument (an unknown priority). It says nothing about the API, so no stored
- *  copy answers it: the mistake would never be seen. Failures of `fetch` itself arrive as
- *  `NetworkError`, never as a bare `TypeError`. */
-function isCallerMistake(error: unknown): boolean {
-	return error instanceof TypeError || error instanceof RangeError;
-}
-
-/** A missing, invalid or revoked key. Stored content must not answer past that point. */
-function isAuthFailure(error: unknown): boolean {
-	return error instanceof HttpError && (error.status === 401 || error.status === 403);
-}
 
 interface Outcome<T> extends StoreResult<T> {
 	/** The request of this flight failed and a stored copy answered in its place. */
@@ -117,16 +103,10 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 	// reasonable periods only) and never after an auth failure. A spent day quota IS a failure
 	// a stored copy answers: that is the main purpose.
 	function mayAnswerFailure(error: unknown, ageMs: number, refresh: boolean): boolean {
-		return (
-			staleOnErrorCovers(staleOnError, refresh) &&
-			maxStaleMs > 0 &&
-			ageMs <= maxStaleMs &&
-			!isAuthFailure(error) &&
-			!isCallerMistake(error)
-		);
+		return staleCopyMayAnswer(error, ageMs, { staleOnError, refresh, maxStaleMs, credentialed: true });
 	}
 
-	function reportStale(event: TicketmasterStaleEvent): void {
+	function reportStale(event: StaleAnswerEvent): void {
 		onStale?.(event);
 	}
 
@@ -135,13 +115,12 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 		ttlMs: number,
 		fetcher: () => Promise<T>,
 		refresh: boolean,
-		options: StoreReadOptions<T>,
+		read: StoreReadOptions<T>,
 	): Promise<Outcome<T>> {
 		let fetched = false;
 		let failure: { error: unknown } | undefined;
-		/** The last failure the cache was allowed to answer from a stored copy on this read. */
-		let permitted: { error: unknown; ageMs: number } | undefined;
-		const value = await cache.wrap<T>(
+		const value = await wrapWithStaleOnError<T>(
+			cache,
 			key,
 			ttlMs,
 			async () => {
@@ -157,28 +136,21 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 				}
 			},
 			{
+				staleOnError,
+				maxStaleMs,
+				credentialed: true,
+				isMiss: read.isMiss,
 				refresh,
-				ttlFor: options.ttlFor,
-				// The cache asks this on every read a stored copy would answer because of a
-				// failure, so the bound and the miss rule hold on each of them.
-				staleIfError: staleOnErrorCovers(staleOnError, refresh)
-					? (error, ageMs, copy) => {
-							if (!mayAnswerFailure(error, ageMs, refresh) || options.isMiss?.(copy) === true)
-								return false;
-							permitted = { error, ageMs };
-							return true;
-						}
-					: neverStale,
+				ttlFor: read.ttlFor,
 				quotaBound: true,
+				provider: TICKETMASTER_PROVIDER,
+				kind: read.kind,
+				onStale: reportStale,
 			},
 		);
 		// And frozen as read back: an injected cache may hand out a copy of its own.
 		const outcome: Outcome<T> = { value: deepFreeze(value), fromNetwork: fetched };
 		if (failure !== undefined) outcome.answeredFailure = failure;
-		// A read the cache resolved without a fetched value after asking whether a copy may
-		// answer a failure IS such an answer: the request that just failed, or one the cache
-		// still holds the failure of.
-		if (!fetched && permitted !== undefined) reportStale({ kind: options.kind, ...permitted });
 		return outcome;
 	}
 
@@ -186,13 +158,13 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 		key: string,
 		ttlMs: number,
 		fetcher: () => Promise<T>,
-		options: StoreReadOptions<T>,
+		read: StoreReadOptions<T>,
 	): Promise<StoreResult<T>> {
-		const refresh = options.refresh === true;
+		const refresh = read.refresh === true;
 		const running = flights.get(key);
 		if (running === undefined) {
 			const { value, fromNetwork } = await start(key, refresh, () =>
-				load(key, ttlMs, fetcher, refresh, options),
+				load(key, ttlMs, fetcher, refresh, read),
 			);
 			return { value, fromNetwork };
 		}
@@ -208,7 +180,7 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 			if (staleOnErrorCovers(staleOnError, true)) return { value: joined.value, fromNetwork: false };
 			throw joined.answeredFailure.error;
 		}
-		return cached(key, ttlMs, fetcher, options);
+		return cached(key, ttlMs, fetcher, read);
 	}
 
 	function memoized<T>(

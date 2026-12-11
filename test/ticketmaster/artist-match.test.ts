@@ -5,11 +5,16 @@ import {
 	isSameTicketmasterArtistName,
 	isTicketmasterNamesakeEvent,
 	isTicketmasterTributeAct,
-	matchTicketmasterAttraction,
-	toTicketmasterAttraction,
-	toTicketmasterEvent,
 } from '../../src/ticketmaster/index';
-import type { TicketmasterAttraction, TicketmasterRawAttraction } from '../../src/ticketmaster/index';
+import type {
+	TicketmasterArtistRef,
+	TicketmasterAttraction,
+	TicketmasterAttractionMatch,
+} from '../../src/ticketmaster/index';
+import { matchTicketmasterAttraction as matchWithArtistGenres } from '../../src/ticketmaster/artist-match';
+import type { GenreRulesInput } from '../../src/ticketmaster/genre-conflict';
+import type { TicketmasterRawAttraction } from '../../src/ticketmaster/raw';
+import { toTicketmasterAttraction, toTicketmasterEvent } from '../../src/ticketmaster/transform';
 import {
 	MBID,
 	NOW,
@@ -26,6 +31,18 @@ import {
 	testClient,
 } from './fixtures';
 import type { Router } from './fixtures';
+
+/** The matcher with the artist's genres as an argument of their own: the cases below were
+ *  written against that form; the matcher reads them from `artist.genres`. */
+function matchTicketmasterAttraction(
+	candidates: readonly TicketmasterAttraction[],
+	artist: TicketmasterArtistRef,
+	genres: readonly string[],
+	rules?: GenreRulesInput,
+	tributePattern?: RegExp | null,
+): TicketmasterAttractionMatch | null {
+	return matchWithArtistGenres(candidates, { ...artist, genres }, rules, tributePattern);
+}
 
 const DAY = 24 * 60 * 60 * 1000;
 

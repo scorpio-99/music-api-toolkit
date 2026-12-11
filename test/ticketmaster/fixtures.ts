@@ -6,11 +6,13 @@ import type {
 	TicketmasterClient,
 	TicketmasterClientConfig,
 	TicketmasterEvent,
+} from '../../src/ticketmaster/index';
+import type {
 	TicketmasterRawAttraction,
 	TicketmasterRawEvent,
 	TicketmasterRawVenue,
-} from '../../src/ticketmaster/index';
-import { toTicketmasterEvent } from '../../src/ticketmaster/index';
+} from '../../src/ticketmaster/raw';
+import { toTicketmasterEvent } from '../../src/ticketmaster/transform';
 import { fakeResponse } from '../core/helpers';
 
 // Everything here is invented: ids, names, places.
@@ -161,7 +163,7 @@ export function testClient(router: Router, config: Partial<TicketmasterClientCon
 	const client = createTicketmasterClient({
 		apiKey: API_KEY,
 		fetch: fake.fetch,
-		rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+		rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 },
 		...config,
 		retry: { throttleBaseDelayMs: 10, ...config.retry },
 	});

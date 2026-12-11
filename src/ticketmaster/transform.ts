@@ -1,4 +1,5 @@
-import { pickTicketmasterImage } from './images';
+import { isUuid } from '../core/internal';
+import { pickImage } from './images';
 import type {
 	TicketmasterAttraction,
 	TicketmasterClassification,
@@ -23,7 +24,7 @@ import type {
 
 export interface TicketmasterTransformOptions {
 	/** Which images the result keeps. Default 'all'. */
-	images?: TicketmasterImageSelection;
+	images?: TicketmasterImageSelection | undefined;
 }
 
 const STATUSES: ReadonlySet<string> = new Set(['onsale', 'offsale', 'canceled', 'postponed', 'rescheduled']);
@@ -69,7 +70,7 @@ function compact<T extends object>(value: T): T {
 	return value;
 }
 
-/** The API writes the literal name "Undefined" where it has no genre. */
+/** Observed: the API writes the literal name "Undefined" where it has no genre. */
 function knownName(name: unknown): string | undefined {
 	const value = text(name);
 	return value === undefined || value === 'Undefined' ? undefined : value;
@@ -115,9 +116,7 @@ function venueNameFromUrl(url: string | undefined): string | undefined {
 	return words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 }
 
-/** A MusicBrainz id: a UUID in its 8-4-4-4-12 form, nothing around it. */
-const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The same form inside a URL, not part of a longer hex run. */
+/** A MusicBrainz id (a UUID in its 8-4-4-4-12 form) inside a URL, not part of a longer hex run. */
 const MBID_IN_TEXT =
 	/(?:^|[^0-9a-f-])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-f-])/i;
 
@@ -131,7 +130,7 @@ function mbidsOf(links: TicketmasterRawExternalLinks | undefined): string[] {
 	const ids = new Set<string>();
 	for (const link of list(links?.musicbrainz)) {
 		const id = text(link?.id)?.trim();
-		if (id !== undefined && MBID.test(id)) ids.add(id.toLowerCase());
+		if (isUuid(id)) ids.add(id.toLowerCase());
 		const inUrl = text(link?.url)?.match(MBID_IN_TEXT)?.[1];
 		if (inUrl !== undefined) ids.add(inUrl.toLowerCase());
 	}
@@ -162,7 +161,7 @@ function toImages(
 	if (selection === 'all') return all;
 	const picked: TicketmasterImage[] = [];
 	for (const options of selection) {
-		const image = pickTicketmasterImage(all, options);
+		const image = pickImage(all, options);
 		if (image !== undefined && !picked.some((existing) => existing.url === image.url)) picked.push(image);
 	}
 	return picked;
@@ -367,18 +366,15 @@ export function toTicketmasterEvent(
 	});
 }
 
-/** A page of events. Records that are not objects are skipped; with `includeUndated: false`
- *  so are the events without a date. */
+/** A page of events. Records that are not objects are skipped. */
 export function toTicketmasterEvents(
 	raw: readonly TicketmasterRawEvent[],
-	options?: TicketmasterTransformOptions & { includeUndated?: boolean },
+	options?: TicketmasterTransformOptions,
 ): TicketmasterEvent[] {
 	const events: TicketmasterEvent[] = [];
 	for (const record of raw) {
 		if (record === null || typeof record !== 'object') continue;
-		const event = toTicketmasterEvent(record, options);
-		if (options?.includeUndated === false && event.start.dateUndetermined) continue;
-		events.push(event);
+		events.push(toTicketmasterEvent(record, options));
 	}
 	return events;
 }

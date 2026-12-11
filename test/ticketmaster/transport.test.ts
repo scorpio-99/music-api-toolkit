@@ -68,7 +68,11 @@ describe('configuration', () => {
 
 	it('refuses nonsense limits', () => {
 		expect(() =>
-			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), rateLimit: { maxPerSecond: 0 } }),
+			createTicketmasterClient({
+				apiKey: API_KEY,
+				fetch: vi.fn(),
+				rateLimit: { requestsPerSecond: 0 },
+			}),
 		).toThrow(ConfigError);
 		expect(() =>
 			createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), retry: { attempts: 0 } }),
@@ -87,7 +91,7 @@ describe('configuration', () => {
 		const center = { latitude: Number.NaN, longitude: 13.4, radius: 30 };
 		const reads: (() => Promise<unknown>)[] = [
 			() => client.getEventsNear(center),
-			() => client.getVenuesNear(center),
+			() => client.searchVenuesNear(center),
 		];
 		for (const read of reads) {
 			const error = await settle(
@@ -134,7 +138,7 @@ describe('request hygiene', () => {
 			return respond(200, attractionsBody([]));
 		});
 		await settle(client.searchVenues('arena'));
-		await settle(client.getVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 20 }));
+		await settle(client.searchVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 20 }));
 		await settle(client.getVenue('V1'));
 		await settle(client.getEvent('E1'));
 		expect(calls.map((call) => call.path)).toEqual([
@@ -324,7 +328,7 @@ describe('429 handling', () => {
 		const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as TicketmasterQuotaError;
 		expect(error).toBeInstanceOf(TicketmasterQuotaError);
 		expect(error).toBeInstanceOf(RateLimitError);
-		expect(error.resetAt).toBe(reset);
+		expect(error.resetAtMs).toBe(reset);
 		expect(error.status).toBe(429);
 		expect(calls).toHaveLength(1);
 		expect(events).toEqual([
@@ -333,7 +337,7 @@ describe('429 handling', () => {
 				errorCode: 'policies.ratelimit.QuotaViolation',
 				path: '/events.json',
 				willRetry: false,
-				resetAt: reset,
+				resetAtMs: reset,
 			},
 		]);
 
@@ -361,11 +365,11 @@ describe('429 handling', () => {
 		);
 		const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as TicketmasterQuotaError;
 		expect(error).toBeInstanceOf(TicketmasterQuotaError);
-		expect(error.resetAt).toBe(reset);
+		expect(error.resetAtMs).toBe(reset);
 		expect(calls).toHaveLength(1);
 		expect(client.quotaBlockedUntil()).toBe(reset);
 		expect(events).toEqual([
-			{ kind: 'quota', errorCode: null, path: '/events.json', willRetry: false, resetAt: reset },
+			{ kind: 'quota', errorCode: null, path: '/events.json', willRetry: false, resetAtMs: reset },
 		]);
 		expect(await failure(client.getVenue('V1'))).toBe(error);
 		expect(calls).toHaveLength(1);
@@ -415,7 +419,7 @@ describe('429 handling', () => {
 			throttled('QuotaViolation', { 'Rate-Limit-Reset': String(NOW + 48 * HOUR) }),
 		);
 		const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as TicketmasterQuotaError;
-		expect(error.resetAt).toBe(NOW + 30 * 60 * 1000);
+		expect(error.resetAtMs).toBe(NOW + 30 * 60 * 1000);
 	});
 });
 
@@ -522,8 +526,8 @@ describe('quota readings', () => {
 			limit: 5000,
 			available: 3999,
 			over: 0,
-			resetAt: NOW + HOUR,
-			observedAt: NOW,
+			resetAtMs: NOW + HOUR,
+			observedAtMs: NOW,
 		});
 	});
 

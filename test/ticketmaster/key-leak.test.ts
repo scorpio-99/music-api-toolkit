@@ -84,7 +84,7 @@ describe('the API key and a rejected fetch', () => {
 				logger,
 				cache: false,
 				retry: { attempts: 1 },
-				rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+				rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 },
 				// Every request here fails at the connection: the breaker would refuse the later
 				// ones without a fetch, and the rejection under test would not be reached.
 				stallBreaker: false,
@@ -137,7 +137,7 @@ describe('the API key and a rejected fetch', () => {
 			fetch,
 			cache: false,
 			retry: { attempts: 1 },
-			rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+			rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 },
 		});
 		const error = await settle(
 			client
@@ -168,7 +168,7 @@ describe('the API key and a rejected fetch', () => {
 			logger,
 			cache: false,
 			retry: { attempts: 1 },
-			rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+			rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 },
 		});
 		const error = await settle(client.getEvent('E1').catch((caught: unknown) => caught));
 		expect(error).toBeInstanceOf(NetworkError);
@@ -211,7 +211,7 @@ describe('the API key and a rejected fetch', () => {
 				logger,
 				cache: false,
 				retry: { attempts: 1, throttleAttempts: 1 },
-				rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+				rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 },
 				onRateLimit: (event) => payloads.push(event),
 			});
 			const error = await settle(client.getEvent('E1').catch((caught: unknown) => caught));

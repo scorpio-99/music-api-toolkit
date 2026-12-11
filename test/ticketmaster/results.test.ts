@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NetworkError } from '../../src/core/index';
 import { TicketmasterIncompleteResultError, createTicketmasterClient } from '../../src/ticketmaster/index';
+import type { TicketmasterVenue } from '../../src/ticketmaster/index';
 import {
 	API_KEY,
 	NOW,
@@ -51,8 +52,8 @@ const READS: Record<string, (tm: ReturnType<typeof testClient>['client']) => Pro
 	searchAttractions: (tm: ReturnType<typeof testClient>['client']) => tm.searchAttractions('nova'),
 	getAttraction: (tm: ReturnType<typeof testClient>['client']) => tm.getAttraction('A1'),
 	searchVenues: (tm: ReturnType<typeof testClient>['client']) => tm.searchVenues('arena'),
-	getVenuesNear: (tm: ReturnType<typeof testClient>['client']) =>
-		tm.getVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 10 }),
+	searchVenuesNear: (tm: ReturnType<typeof testClient>['client']) =>
+		tm.searchVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 10 }),
 	getVenue: (tm: ReturnType<typeof testClient>['client']) => tm.getVenue('V1'),
 	resolveAttraction: (tm: ReturnType<typeof testClient>['client']) =>
 		tm.resolveAttraction({ name: 'Nova Lark' }),
@@ -81,10 +82,10 @@ describe('a result', () => {
 	it('cannot be changed by one caller for the next: an in-place sort throws and the next read is intact', async () => {
 		const { client, calls } = testClient(route);
 		const near = { latitude: 52.5, longitude: 13.4, radius: 10 };
-		const first = await settle(client.getVenuesNear(near));
-		expect(() => first.items.reverse()).toThrow(TypeError);
-		expect(() => first.items.pop()).toThrow(TypeError);
-		const second = await settle(client.getVenuesNear(near));
+		const first = await settle(client.searchVenuesNear(near));
+		expect(() => (first.items as TicketmasterVenue[]).reverse()).toThrow(TypeError);
+		expect(() => (first.items as TicketmasterVenue[]).pop()).toThrow(TypeError);
+		const second = await settle(client.searchVenuesNear(near));
 		expect(second.items.map((venue) => venue.id)).toEqual(['V1', 'V2']);
 		expect(calls).toHaveLength(1);
 	});
@@ -125,7 +126,7 @@ describe('page info a response sends in the wrong shape', () => {
 			}),
 		);
 		const near = await settle(
-			client.getVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 10 }, { page: 2 }),
+			client.searchVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 10 }, { page: 2 }),
 		);
 		expect(near.page).toEqual({ size: 20, totalElements: 1, totalPages: 3, number: 2 });
 		for (const value of Object.values(near.page)) expect(typeof value).toBe('number');
@@ -149,7 +150,7 @@ describe('a response whose headers cannot be read', () => {
 			apiKey: API_KEY,
 			fetch,
 			retry: { attempts: 1 },
-			rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+			rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 },
 		});
 		const error = await settle(client.getEventsByVenue('V1')).catch((caught: unknown) => caught);
 		expect(error).toBeInstanceOf(NetworkError);

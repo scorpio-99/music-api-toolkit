@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TicketmasterDeepPagingError, ticketmasterMaxPagesFor } from '../../src/ticketmaster/index';
-import { collectPages } from '../../src/ticketmaster/paging';
+import { TicketmasterDeepPagingError } from '../../src/ticketmaster/index';
+import { collectPages, ticketmasterMaxPagesFor } from '../../src/ticketmaster/paging';
 import { NOW, eventsBody, rawEvent, respond, settle, testClient } from './fixtures';
 
 interface Item {

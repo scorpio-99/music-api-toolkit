@@ -3,21 +3,22 @@ import {
 	createClock,
 	createRateLimiter,
 	createThrottle,
+	priorityRank,
 	remainingMs,
 } from '../core/internal';
 import type {
 	Countdown,
 	QueueDeadline,
 	QueueTicket,
+	RequestPriority,
 	ThrottleOptions,
 	ThrottleRefusal,
 } from '../core/internal';
 import { TICKETMASTER_PROVIDER, TicketmasterQuotaError } from './errors';
-import type { TicketmasterRequestPriority } from './model';
 
 export interface TicketmasterLimiterOptions {
-	maxPerSecond: number;
-	minSpacingMs: number;
+	requestsPerSecond: number;
+	minIntervalMs: number;
 	spikeCooldownMs: number;
 	unknownCooldownMs: number;
 	quotaBlockFallbackMs: number;
@@ -32,8 +33,8 @@ export interface TicketmasterLimiterOptions {
 /** Where ONE request stands in the queue: its lane, the call it belongs to and its bound on
  *  the time spent waiting. */
 export interface TicketmasterTurn {
-	priority?: TicketmasterRequestPriority;
-	ticket?: QueueTicket;
+	priority?: RequestPriority | undefined;
+	ticket?: QueueTicket | undefined;
 	deadline?: QueueDeadline;
 }
 
@@ -49,7 +50,7 @@ export interface TicketmasterLimiter {
 	 *  a pause in force is longer than a request may wait, and with the deadline's
 	 *  `TimeoutError` when the turn does not come in time. Default lane 'normal'; any other
 	 *  value rejects with `TypeError`. */
-	acquire(turn?: TicketmasterRequestPriority | TicketmasterTurn, refuse?: ThrottleRefusal): Promise<void>;
+	acquire(turn?: RequestPriority | TicketmasterTurn, refuse?: ThrottleRefusal): Promise<void>;
 	/** Throws `refuse(left)` when the pause in force has more left than a request may wait
 	 *  (the throttle's `maxWaitMs`, or `maxWaitMs` here when that is lower): checked BEFORE
 	 *  queueing, so a caller is refused at once instead of after the requests ahead of it. */
@@ -67,15 +68,13 @@ export interface TicketmasterLimiter {
 	refusing(): boolean;
 	/** A day-budget 429: rejects everything queued and refuses every call until the reset.
 	 *  Returns the error the throttled call itself throws. */
-	blockForQuota(resetAt: number | undefined, url: string, code?: string): TicketmasterQuotaError;
+	blockForQuota(resetAtMs: number | undefined, url: string, code?: string): TicketmasterQuotaError;
 	/** Epoch ms calls are refused until, or 0. */
 	quotaBlockedUntil: () => number;
-	/** Whether `resetAt` (epoch ms) reads as the reset of a day counter: ahead of the clock and
-	 *  no further out than a day counter can be. */
-	isPlausibleReset(resetAt: number | undefined): resetAt is number;
+	/** Whether `resetAtMs` (epoch ms) reads as the reset of a day counter: ahead of the clock
+	 *  and no further out than a day counter can be. */
+	isPlausibleReset(resetAtMs: number | undefined): resetAtMs is number;
 }
-
-const LANES: Record<TicketmasterRequestPriority, number> = { high: 0, normal: 1, low: 2 };
 
 /** A reset further out than this is not a day counter (assumed: that one resets at a fixed
  *  time of day), so it is not believed. */
@@ -90,20 +89,14 @@ function defaultRefusal(remainingMs: number): RateLimitError {
 	});
 }
 
-function laneOf(priority: unknown): number | undefined {
-	return typeof priority === 'string' && Object.prototype.hasOwnProperty.call(LANES, priority)
-		? LANES[priority as TicketmasterRequestPriority]
-		: undefined;
-}
-
 /** The module's use of the core rate limiter and the core throttle: three lanes, ONE pause for
  *  every request of the instance after a throttle answer, and the quota block. One per client
  *  instance, in front of real network requests only. */
 export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): TicketmasterLimiter {
 	const limiter = createRateLimiter({
-		maxPerWindow: options.maxPerSecond,
+		maxPerWindow: options.requestsPerSecond,
 		windowMs: 1000,
-		minIntervalMs: options.minSpacingMs,
+		minIntervalMs: options.minIntervalMs,
 	});
 	// The pause holds EVERY lane: a back-off of the throttled request alone lets every other
 	// queued request walk straight into the same rejection, each one counted.
@@ -129,19 +122,17 @@ export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): 
 	}
 
 	function acquire(
-		turn: TicketmasterRequestPriority | TicketmasterTurn = 'normal',
+		turn: RequestPriority | TicketmasterTurn = 'normal',
 		refuse: ThrottleRefusal = defaultRefusal,
 	): Promise<void> {
 		const place: TicketmasterTurn = typeof turn === 'object' && turn !== null ? turn : { priority: turn };
 		// An unknown lane is a caller's mistake: served as 'normal' it would hide the typo that
 		// was meant to put a background read behind the user's.
-		const lane = laneOf(place.priority ?? 'normal');
-		if (lane === undefined) {
-			return Promise.reject(
-				new TypeError(
-					`ticketmaster: \`priority\` must be "high", "normal" or "low", got ${JSON.stringify(place.priority)}.`,
-				),
-			);
+		let lane: number;
+		try {
+			lane = priorityRank(place.priority, TICKETMASTER_PROVIDER);
+		} catch (error) {
+			return Promise.reject(error);
 		}
 		return throttle
 			.turn(limiter, refuse, { priority: lane, ticket: place.ticket, deadline: place.deadline })
@@ -180,21 +171,25 @@ export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): 
 
 	// The runtime's clock, not the client's injectable `now`: the block is handed to the core
 	// limiter, which measures it on the runtime's clocks.
-	function isPlausibleReset(resetAt: number | undefined): resetAt is number {
+	function isPlausibleReset(resetAtMs: number | undefined): resetAtMs is number {
 		const now = Date.now();
 		return (
-			resetAt !== undefined &&
-			Number.isFinite(resetAt) &&
-			resetAt > now &&
-			resetAt - now <= MAX_QUOTA_BLOCK_MS
+			resetAtMs !== undefined &&
+			Number.isFinite(resetAtMs) &&
+			resetAtMs > now &&
+			resetAtMs - now <= MAX_QUOTA_BLOCK_MS
 		);
 	}
 
-	function blockForQuota(resetAt: number | undefined, url: string, code?: string): TicketmasterQuotaError {
-		const until = isPlausibleReset(resetAt) ? resetAt : Date.now() + options.quotaBlockFallbackMs;
+	function blockForQuota(
+		resetAtMs: number | undefined,
+		url: string,
+		code?: string,
+	): TicketmasterQuotaError {
+		const until = isPlausibleReset(resetAtMs) ? resetAtMs : Date.now() + options.quotaBlockFallbackMs;
 		const error = new TicketmasterQuotaError(
 			'ticketmaster: the day quota of this key is spent; no request is sent until it resets',
-			{ resetAt: until, url, code },
+			{ resetAtMs: until, url, code },
 		);
 		limiter.block(until, error);
 		quotaUntil = Math.max(quotaUntil, until);

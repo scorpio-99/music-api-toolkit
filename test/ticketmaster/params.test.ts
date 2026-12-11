@@ -10,8 +10,8 @@ import {
 	eventParams,
 	formatTicketmasterDateTime,
 	geoParams,
-	queryString,
 } from '../../src/ticketmaster/params';
+import { queryString } from '../../src/core/internal';
 import type { EventParamDefaults, TicketmasterParams } from '../../src/ticketmaster/params';
 import { NOW, eventsBody, rawEvent, recordingCache, respond, settle, testClient } from './fixtures';
 
@@ -160,10 +160,14 @@ describe('id lists and the query', () => {
 		expect(eventParams({}, { ...DEFAULTS, segmentId: null }).params.segmentId).toBeUndefined();
 	});
 
-	it('clamps the page size to 1..200', () => {
-		expect(eventParams({ size: 500 }, DEFAULTS).params.size).toBe('200');
-		expect(eventParams({ size: 0 }, DEFAULTS).params.size).toBe('1');
+	it('refuses a page size outside 1..200 or not whole, and takes the default when it is left out', () => {
+		for (const size of [500, 201, 0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+			expect(() => eventParams({ size }, DEFAULTS)).toThrow(RangeError);
+		}
+		expect(eventParams({ size: 200 }, DEFAULTS).params.size).toBe('200');
+		expect(eventParams({ size: 1 }, DEFAULTS).params.size).toBe('1');
 		expect(eventParams({}, DEFAULTS).params.size).toBe('100');
+		expect(eventParams({ size: undefined }, DEFAULTS).params.size).toBe('100');
 	});
 
 	it('percent-encodes the query and keeps the locale wildcard readable', () => {
@@ -395,7 +399,7 @@ describe('configuration in cache keys', () => {
 				baseUrl: 'https://proxy.example/tm',
 				fetch,
 				cache: recorded.cache,
-				rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+				rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 },
 			});
 			await settle(client.getEventsByVenue('V1'));
 			await settle(client.countEventsByVenue(['V1']));

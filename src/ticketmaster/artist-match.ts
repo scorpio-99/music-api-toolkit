@@ -1,10 +1,11 @@
-import { foldName } from '../core/internal';
+import { foldName, isUuid, optionalObject, wordIndexOf } from '../core/internal';
+import { argumentFailure } from './arguments';
 import type { TicketmasterContext } from './context';
 import { compareTicketmasterEventsByStart } from './dates';
 import { eventOriginOf } from './events';
 import type { TicketmasterEventsApi } from './events';
-import { ticketmasterGenresConflict } from './genre-conflict';
-import type { ResolvedTicketmasterGenreRules, TicketmasterGenreRules } from './genre-conflict';
+import { GENRE_RULE_FIELDS, genresConflict } from './genre-conflict';
+import type { GenreRulesInput, TicketmasterGenreRules } from './genre-conflict';
 import { KM_PER_MILE, ticketmasterDistanceKm } from './geo';
 import type {
 	TicketmasterArtistEvents,
@@ -16,26 +17,22 @@ import type {
 	TicketmasterEvent,
 } from './model';
 import { maxItemsOf } from './paging';
-import { assertGeoCircle, countryCodeOf, formatTicketmasterDateTime } from './params';
+import { assertGeoCircle, countryCodeOf, formatTicketmasterDateTime, pinSegment } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawAttraction, TicketmasterRawCollection } from './raw';
 import type { StoreResult } from './store';
 import { toTicketmasterAttraction } from './transform';
 import { requestOptionsOf } from './transport';
 import { TICKETMASTER_TRIBUTE_PATTERN, isTicketmasterTributeAct } from './tribute';
-import { wordIndexOf } from './words';
 
 /** Candidates per resolve. Not 10: the window must hold the original behind every tribute
  *  act billing its name, or not even the identity match can find it. A bigger page costs the
  *  same one request. */
 const CANDIDATE_PAGE_SIZE = 50;
 
-/** A MusicBrainz id: a UUID in its 8-4-4-4-12 form. */
-const MBID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** What the keyword fallback stores per name. */
 interface KeywordEvents {
-	events: TicketmasterEvent[];
+	events: readonly TicketmasterEvent[];
 	truncated: boolean;
 	/** Clock reading when the response arrived; stored with the events (see `EventOrigin`). */
 	fetchedAt: number;
@@ -57,7 +54,7 @@ export function isSameTicketmasterArtistName(attractionName: string, artistName:
  *  not an error). */
 function mbidOf(artist: TicketmasterArtistRef): string | null {
 	const mbid = typeof artist.mbid === 'string' ? artist.mbid.trim() : undefined;
-	return mbid !== undefined && MBID_PATTERN.test(mbid) ? mbid.toLowerCase() : null;
+	return isUuid(mbid) ? mbid.toLowerCase() : null;
 }
 
 /** Off contract: a record the API sent without an id. */
@@ -114,8 +111,8 @@ function nameCandidates(
  * 2. Otherwise the name tiers (exact, prefix, contains; the artist's name as whole words of
  *    the candidate's) among the candidates that are no tribute act and are not provably
  *    another artist. The first non-empty tier DECIDES; inside it the candidates that
- *    `ticketmasterGenresConflict` with `artistGenres` are dropped, and of the rest the one with
- *    the most upcoming events wins (the touring act, not an inactive namesake).
+ *    `ticketmasterGenresConflict` with `artist.genres` are dropped, and of the rest the one
+ *    with the most upcoming events wins (the touring act, not an inactive namesake).
  * 3. No tier, or the deciding tier emptied by the genre rule: `null`. Never a lower tier and
  *    never the first candidate: the record that names the artist more closely is the evidence
  *    that the looser hits are other acts, and a wrong pick, once kept, delivers another
@@ -131,8 +128,7 @@ function nameCandidates(
 export function matchTicketmasterAttraction(
 	candidates: readonly TicketmasterAttraction[],
 	artist: TicketmasterArtistRef,
-	artistGenres: readonly string[],
-	genreRules?: Partial<TicketmasterGenreRules> | ResolvedTicketmasterGenreRules,
+	genreRules?: GenreRulesInput,
 	tributePattern: RegExp | null = TICKETMASTER_TRIBUTE_PATTERN,
 ): TicketmasterAttractionMatch | null {
 	const identity = identityMatch(candidates, artist);
@@ -145,8 +141,8 @@ export function matchTicketmasterAttraction(
 	for (const { candidate, tier: candidateTier } of named) {
 		if (candidateTier !== tier) continue;
 		if (
-			ticketmasterGenresConflict(
-				artistGenres,
+			genresConflict(
+				artist.genres,
 				[candidate.classification?.genre, candidate.classification?.subGenre],
 				genreRules,
 			)
@@ -165,13 +161,28 @@ export function matchTicketmasterAttraction(
  * name and every such entry conflicts with the artist's genres. A name whose resolve rejected
  * every namesake must not get the namesakes' events back through the keyword search. No
  * lineup, or no genres on either side, is unknown and never a mismatch. `genreRules` as on
- * `matchTicketmasterAttraction`.
+ * `ticketmasterGenresConflict`; an unknown field of it is a `TypeError`.
  */
 export function isTicketmasterNamesakeEvent(
 	event: TicketmasterEvent,
 	artistName: string,
 	artistGenres: readonly string[],
-	genreRules?: Partial<TicketmasterGenreRules> | ResolvedTicketmasterGenreRules,
+	genreRules?: TicketmasterGenreRules,
+): boolean {
+	return isNamesakeEvent(
+		event,
+		artistName,
+		artistGenres,
+		optionalObject(argumentFailure, 'genreRules', genreRules, GENRE_RULE_FIELDS),
+	);
+}
+
+/** `isTicketmasterNamesakeEvent` under rules of either form. */
+function isNamesakeEvent(
+	event: TicketmasterEvent,
+	artistName: string,
+	artistGenres: readonly string[],
+	genreRules: GenreRulesInput,
 ): boolean {
 	const named = event.attractions.filter((attraction) =>
 		isSameTicketmasterArtistName(attraction.name, artistName),
@@ -179,7 +190,7 @@ export function isTicketmasterNamesakeEvent(
 	return (
 		named.length > 0 &&
 		named.every((attraction) =>
-			ticketmasterGenresConflict(artistGenres, [attraction.genre, attraction.subGenre], genreRules),
+			genresConflict(artistGenres, [attraction.genre, attraction.subGenre], genreRules),
 		)
 	);
 }
@@ -189,10 +200,11 @@ function assertArtistRef(artist: TicketmasterArtistRef): void {
 	if (typeof artist !== 'object' || artist === null || typeof artist.name !== 'string') {
 		throw new TypeError('ticketmaster: an artist needs a `name` string.');
 	}
-	for (const field of ['mbid', 'attractionId'] as const) {
-		if (artist[field] !== undefined && typeof artist[field] !== 'string') {
-			throw new TypeError(`ticketmaster: \`artist.${field}\` must be a string.`);
-		}
+	if (artist.mbid !== undefined && artist.mbid !== null && typeof artist.mbid !== 'string') {
+		throw new TypeError('ticketmaster: `artist.mbid` must be a string or null.');
+	}
+	if (artist.attractionId !== undefined && typeof artist.attractionId !== 'string') {
+		throw new TypeError('ticketmaster: `artist.attractionId` must be a string.');
 	}
 	if (
 		artist.genres !== undefined &&
@@ -208,7 +220,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 
 	function searchParams(name: string, size: number): TicketmasterParams {
 		const params: TicketmasterParams = { locale: config.locale };
-		if (config.segmentId !== null && config.segmentId !== '') params.segmentId = config.segmentId;
+		pinSegment(params, config.segmentId);
 		params.keyword = name;
 		params.size = String(size);
 		return params;
@@ -225,12 +237,12 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 	async function loadCandidates(
 		name: string,
 		options: TicketmasterReadOptions | undefined,
-	): Promise<TicketmasterAttraction[]> {
+	): Promise<readonly TicketmasterAttraction[]> {
 		const params = searchParams(name, CANDIDATE_PAGE_SIZE);
-		const { value } = await store.cached<TicketmasterAttraction[]>(
+		const { value } = await store.cached<readonly TicketmasterAttraction[]>(
 			// Candidates are stored without images, so the image selection is not in their key.
 			keys.key('attraction-candidates', nameParams(name, params)),
-			config.ttl.attractionCandidatesMs,
+			config.ttl.attractionsMs,
 			async () => {
 				const data = (await transport.get('/attractions.json', params, requestOptionsOf(options))) as
 					TicketmasterRawCollection<'attractions', TicketmasterRawAttraction> | null | undefined;
@@ -248,7 +260,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 				refresh: options?.refresh,
 				// An artist gains an attraction when a tour is announced: a miss is kept shorter.
 				ttlFor: (candidates) =>
-					candidates.length === 0 ? config.ttl.attractionMissMs : config.ttl.attractionCandidatesMs,
+					candidates.length === 0 ? config.ttl.attractionMissMs : config.ttl.attractionsMs,
 				isMiss: (candidates) => candidates.length === 0,
 			},
 		);
@@ -291,8 +303,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		return {
 			match: matchTicketmasterAttraction(
 				candidates,
-				named,
-				genres,
+				{ ...named, genres },
 				config.genreRules,
 				config.tributePattern,
 			),
@@ -368,7 +379,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 			// The same radius the attraction path sends: a whole number of at least 1.
 			const radius = Math.max(1, Math.round(near.radius));
 			const radiusKm = near.unit === 'miles' ? radius * KM_PER_MILE : radius;
-			if (ticketmasterDistanceKm(near.latitude, near.longitude, latitude, longitude) > radiusKm) {
+			if (ticketmasterDistanceKm(near, { latitude, longitude }) > radiusKm) {
 				return false;
 			}
 		}
@@ -409,7 +420,19 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		if (options?.keywordFallback === false || name === '') {
 			return { match: null, source: 'none', events: [], truncated: false };
 		}
+		return keywordFallback(artist, name, askedGenres, limit, options);
+	}
 
+	/** The guarded keyword search of `getEventsForArtist` when no attraction resolves: the
+	 *  events whose lineup names the artist, without the namesakes' and inside the caller's
+	 *  scope, at most `limit` of them. */
+	async function keywordFallback(
+		artist: TicketmasterArtistRef,
+		name: string,
+		askedGenres: readonly string[] | undefined,
+		limit: number | undefined,
+		options: TicketmasterArtistEventsOptions | undefined,
+	): Promise<TicketmasterArtistEvents> {
 		const loaded = await loadKeywordEvents(name, options);
 		let found = loaded.value.events;
 		if (found.length > 0) {
@@ -421,8 +444,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 				(await askGenres(artist).catch((): readonly string[] => []));
 			found = found.filter(
 				(event) =>
-					!isTicketmasterNamesakeEvent(event, name, genres, config.genreRules) &&
-					inScope(event, options),
+					!isNamesakeEvent(event, name, genres, config.genreRules) && inScope(event, options),
 			);
 		}
 		const finished = events

@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import type {
+	TicketmasterRawClassification,
+	TicketmasterRawEvent,
+	TicketmasterRawExternalLinks,
+} from '../../src/ticketmaster/raw';
 import {
 	toTicketmasterAttraction,
 	toTicketmasterEvent,
 	toTicketmasterEvents,
 	toTicketmasterVenue,
-} from '../../src/ticketmaster/index';
-import type {
-	TicketmasterRawClassification,
-	TicketmasterRawEvent,
-	TicketmasterRawExternalLinks,
-} from '../../src/ticketmaster/index';
+} from '../../src/ticketmaster/transform';
 import { MBID, rawAttraction, rawEvent, rawVenue } from './fixtures';
 
 /** The genre pair the transform reads out of classifications, as a lineup entry carries it. */
@@ -30,7 +30,7 @@ function venueNameFromUrl(url: string | undefined): string | undefined {
 	return toTicketmasterVenue(rawVenue({ name: undefined, url })).name;
 }
 
-function mbidsOf(externalLinks: TicketmasterRawExternalLinks | undefined): string[] {
+function mbidsOf(externalLinks: TicketmasterRawExternalLinks | undefined): readonly string[] {
 	return toTicketmasterAttraction(rawAttraction({ externalLinks })).mbids;
 }
 
@@ -143,10 +143,9 @@ describe('dates', () => {
 		expect(batch.map((event) => event.id)).toEqual(['E1', 'E2', 'E3']);
 	});
 
-	it('drops undated events on request', () => {
+	it('keeps undated events: the read options decide about them', () => {
 		const raw = [rawEvent({ id: 'E1' }), rawEvent({ id: 'E2', dates: { start: { dateTBA: true } } })];
 		expect(toTicketmasterEvents(raw).map((event) => event.id)).toEqual(['E1', 'E2']);
-		expect(toTicketmasterEvents(raw, { includeUndated: false }).map((event) => event.id)).toEqual(['E1']);
 	});
 
 	it('takes the event zone from the dates, else from the venue', () => {
@@ -371,10 +370,7 @@ describe('what must survive the transform', () => {
 				info: 'Doors early',
 				pleaseNote: 'No bags',
 				description: 'An evening',
-				priceRanges: [
-					{ type: 'standard', currency: 'EUR', min: 40, max: 95.5 },
-					{ currency: 'EUR' } as never,
-				],
+				priceRanges: [{ type: 'standard', currency: 'EUR', min: 40, max: 95.5 }, { currency: 'EUR' }],
 				sales: {
 					public: { startDateTime: '2026-11-01T09:00:00Z', endDateTime: '2027-03-05T19:00:00Z' },
 					presales: [
@@ -494,7 +490,7 @@ describe('what the transform refuses to carry', () => {
 	});
 
 	it('gives a venue or an attraction without a string id the empty id, never a number', () => {
-		expect(toTicketmasterVenue({} as never).id).toBe('');
+		expect(toTicketmasterVenue({}).id).toBe('');
 		expect(toTicketmasterAttraction(rawAttraction({ id: 7 as never })).id).toBe('');
 	});
 

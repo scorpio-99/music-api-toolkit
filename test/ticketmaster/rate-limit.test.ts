@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseTicketmasterRateLimitHeaders } from '../../src/ticketmaster/index';
-import { classifyThrottle } from '../../src/ticketmaster/rate-limit';
+import { classifyThrottle, parseTicketmasterRateLimitHeaders } from '../../src/ticketmaster/rate-limit';
 import { fakeResponse } from '../core/helpers';
 
 function headers(values: Record<string, string>) {
@@ -22,8 +21,8 @@ describe('parseTicketmasterRateLimitHeaders', () => {
 			limit: 5000,
 			available: 4321,
 			over: 0,
-			resetAt: 1800000000000,
-			observedAt: 1234,
+			resetAtMs: 1800000000000,
+			observedAtMs: 1234,
 		});
 	});
 
@@ -44,12 +43,12 @@ describe('parseTicketmasterRateLimitHeaders', () => {
 		expect(parseTicketmasterRateLimitHeaders(headers({ 'Rate-Limit': '5000' }), 0)).toBeNull();
 	});
 
-	it('reports resetAt 0 when the reset header is absent', () => {
+	it('reports resetAtMs 0 when the reset header is absent', () => {
 		const snapshot = parseTicketmasterRateLimitHeaders(
 			headers({ 'Rate-Limit': '5000', 'Rate-Limit-Available': '10' }),
 			7,
 		);
-		expect(snapshot).toEqual({ limit: 5000, available: 10, resetAt: 0, observedAt: 7 });
+		expect(snapshot).toEqual({ limit: 5000, available: 10, resetAtMs: 0, observedAtMs: 7 });
 	});
 });
 

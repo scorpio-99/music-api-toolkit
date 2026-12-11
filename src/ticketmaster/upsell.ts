@@ -1,7 +1,7 @@
-import { foldName } from '../core/internal';
+import { foldName, hasWordCharacter, optionalObject, patternMatches, wordIndexOf } from '../core/internal';
+import { COLLAPSE_UPSELL_FIELDS, argumentFailure } from './arguments';
 import { eventLocalDay } from './dates';
 import type { TicketmasterCollapseUpsellOptions, TicketmasterEvent, TicketmasterEventPackage } from './model';
-import { hasWordCharacter, patternMatches, wordIndexOf } from './words';
 
 // Upsell listings (VIP packages, box seats, premium lounges, fast track, shuttle buses,
 // parking) are published as separate sibling EVENTS next to the standard ticket, often with
@@ -194,6 +194,61 @@ function isUpsell(event: TicketmasterEvent, upsellPattern: RegExp, addOnPattern:
 	);
 }
 
+/** The rules of one collapse, defaults filled in. */
+interface CollapseRules {
+	upsellPattern: RegExp;
+	addOnPattern: RegExp;
+	dropOrphanAddOns: boolean;
+}
+
+/** The events of a list split into the upsells and, per day and city, the standards. */
+interface Classified {
+	upsells: ReadonlySet<TicketmasterEvent>;
+	keys: ReadonlyMap<TicketmasterEvent, string | undefined>;
+	/** Several standards can share a day and city: two artists on the same night. */
+	standardsByGroup: ReadonlyMap<string, readonly TicketmasterEvent[]>;
+}
+
+function classify(events: readonly TicketmasterEvent[], rules: CollapseRules): Classified {
+	const keys = new Map<TicketmasterEvent, string | undefined>();
+	const upsells = new Set<TicketmasterEvent>();
+	const standardsByGroup = new Map<string, TicketmasterEvent[]>();
+	for (const event of events) {
+		const key = groupKey(event);
+		keys.set(event, key);
+		if (key === undefined) continue;
+		if (isUpsell(event, rules.upsellPattern, rules.addOnPattern)) {
+			upsells.add(event);
+			continue;
+		}
+		const group = standardsByGroup.get(key);
+		if (group) group.push(event);
+		else standardsByGroup.set(key, [event]);
+	}
+	return { upsells, keys, standardsByGroup };
+}
+
+/** The package an upsell listing becomes on its standard event. */
+function packageOf(event: TicketmasterEvent, upsellPattern: RegExp): TicketmasterEventPackage {
+	return {
+		id: event.id,
+		label: ticketmasterPackageLabel(event.name, upsellPattern),
+		name: event.name,
+		...(event.url === undefined ? {} : { url: event.url }),
+		...(event.priceRanges === undefined ? {} : { priceRanges: event.priceRanges }),
+	};
+}
+
+/** `event` with `gained` added to its packages, each package once. */
+function withGained(
+	event: TicketmasterEvent,
+	gained: readonly TicketmasterEventPackage[],
+): TicketmasterEvent {
+	const merged = [...(event.packages ?? [])];
+	for (const entry of gained) if (!merged.some((existing) => existing.id === entry.id)) merged.push(entry);
+	return { ...event, packages: merged };
+}
+
 /**
  * Folds upsell listings onto the standard event of the same show (same venue day, same city,
  * same artist) as `packages`. A listing is an upsell when its name carries the marker and
@@ -211,33 +266,30 @@ function isUpsell(event: TicketmasterEvent, upsellPattern: RegExp, addOnPattern:
  *   `dropOrphanAddOns: false` or an own pattern is the remedy.
  * - An upsell is never folded onto a different artist playing the same city that day.
  *
- * Returns a new array; changed events are shallow copies, the inputs are not mutated.
+ * Returns a new array; changed events are shallow copies, the inputs are not mutated. An
+ * unknown option field is a `TypeError`.
  */
 export function collapseTicketmasterUpsells(
 	events: readonly TicketmasterEvent[],
 	options?: TicketmasterCollapseUpsellOptions,
 ): TicketmasterEvent[] {
-	const upsellPattern = options?.upsellPattern ?? TICKETMASTER_UPSELL_PATTERN;
-	const addOnPattern = options?.addOnPattern ?? TICKETMASTER_ADDON_PATTERN;
-	const dropOrphanAddOns = options?.dropOrphanAddOns !== false;
+	return collapseUpsells(
+		events,
+		optionalObject(argumentFailure, 'options', options, COLLAPSE_UPSELL_FIELDS),
+	);
+}
 
-	const keys = new Map<TicketmasterEvent, string | undefined>();
-	const upsells = new Set<TicketmasterEvent>();
-	/** Several standards can share a day and city: two artists on the same night. */
-	const standardsByGroup = new Map<string, TicketmasterEvent[]>();
-	for (const event of events) {
-		const key = groupKey(event);
-		keys.set(event, key);
-		if (key === undefined) continue;
-		if (isUpsell(event, upsellPattern, addOnPattern)) {
-			upsells.add(event);
-			continue;
-		}
-		const group = standardsByGroup.get(key);
-		if (group) group.push(event);
-		else standardsByGroup.set(key, [event]);
-	}
-
+/** `collapseTicketmasterUpsells` for options the client checked once, when it was created. */
+export function collapseUpsells(
+	events: readonly TicketmasterEvent[],
+	options: TicketmasterCollapseUpsellOptions | undefined,
+): TicketmasterEvent[] {
+	const rules: CollapseRules = {
+		upsellPattern: options?.upsellPattern ?? TICKETMASTER_UPSELL_PATTERN,
+		addOnPattern: options?.addOnPattern ?? TICKETMASTER_ADDON_PATTERN,
+		dropOrphanAddOns: options?.dropOrphanAddOns !== false,
+	};
+	const { upsells, keys, standardsByGroup } = classify(events, rules);
 	const folded = new Map<TicketmasterEvent, Folded>();
 	const packagesByStandard = new Map<TicketmasterEvent, TicketmasterEventPackage[]>();
 	const survivors: TicketmasterEvent[] = [];
@@ -246,33 +298,20 @@ export function collapseTicketmasterUpsells(
 			survivors.push(event);
 			continue;
 		}
-		const group = standardsByGroup.get(keys.get(event) ?? '') ?? [];
-		const standard = standardOf(event, group, folded);
+		const standard = standardOf(event, standardsByGroup.get(keys.get(event) ?? '') ?? [], folded);
 		if (standard === undefined) {
-			if (dropOrphanAddOns && isPureAddOn(event, addOnPattern)) continue;
+			if (rules.dropOrphanAddOns && isPureAddOn(event, rules.addOnPattern)) continue;
 			survivors.push(event.isPackageListing === true ? event : { ...event, isPackageListing: true });
 			continue;
 		}
 		const packages = packagesByStandard.get(standard) ?? [];
 		if (!packages.some((existing) => existing.id === event.id)) {
-			const entry: TicketmasterEventPackage = {
-				id: event.id,
-				label: ticketmasterPackageLabel(event.name, upsellPattern),
-				name: event.name,
-			};
-			if (event.url !== undefined) entry.url = event.url;
-			if (event.priceRanges !== undefined) entry.priceRanges = event.priceRanges;
-			packages.push(entry);
+			packages.push(packageOf(event, rules.upsellPattern));
 		}
 		packagesByStandard.set(standard, packages);
 	}
-
 	return survivors.map((event) => {
 		const gained = packagesByStandard.get(event);
-		if (gained === undefined) return event;
-		const merged = [...(event.packages ?? [])];
-		for (const entry of gained)
-			if (!merged.some((existing) => existing.id === entry.id)) merged.push(entry);
-		return { ...event, packages: merged };
+		return gained === undefined ? event : withGained(event, gained);
 	});
 }

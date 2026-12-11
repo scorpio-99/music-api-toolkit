@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dedupeTicketmasterVenues, toTicketmasterVenue } from '../../src/ticketmaster/index';
+import { dedupeTicketmasterVenues } from '../../src/ticketmaster/index';
+import { toTicketmasterVenue } from '../../src/ticketmaster/transform';
 import { ParseError } from '../../src/core/index';
 import type { TicketmasterClient } from '../../src/ticketmaster/index';
 import { API_KEY, NOW, rawVenue, recordingCache, respond, settle, testClient, venuesBody } from './fixtures';
@@ -71,13 +72,16 @@ describe('searchVenues', () => {
 	});
 });
 
-describe('getVenuesNear', () => {
+describe('searchVenuesNear', () => {
 	it('sends the rounded point, a whole radius and the unit, and caches the page', async () => {
 		const { client, calls } = testClient(() =>
 			respond(200, venuesBody([rawVenue({ upcomingEvents: { _total: 12 } })])),
 		);
 		const page = await settle(
-			client.getVenuesNear({ latitude: 52.520008, longitude: 13.404954, radius: 24.6 }, { size: 100 }),
+			client.searchVenuesNear(
+				{ latitude: 52.520008, longitude: 13.404954, radius: 24.6 },
+				{ size: 100 },
+			),
 		);
 		const params = calls[0]?.params;
 		expect(params?.get('geoPoint')).toBe('52.52,13.4');
@@ -88,7 +92,7 @@ describe('getVenuesNear', () => {
 		expect(page.items[0]?.upcomingEventsTotal).toBe(12);
 
 		await settle(
-			client.getVenuesNear({ latitude: 52.5199, longitude: 13.4041, radius: 25 }, { size: 100 }),
+			client.searchVenuesNear({ latitude: 52.5199, longitude: 13.4041, radius: 25 }, { size: 100 }),
 		);
 		expect(calls).toHaveLength(1);
 	});
@@ -147,7 +151,7 @@ describe('a single resource whose ok answer is not a JSON object', () => {
 		const { client } = testClient(() => respond(200, null));
 		await expect(settle(client.getEventsByVenue('V1'))).rejects.toBeInstanceOf(ParseError);
 		await expect(
-			settle(client.getVenuesNear({ latitude: 1, longitude: 1, radius: 5 })),
+			settle(client.searchVenuesNear({ latitude: 1, longitude: 1, radius: 5 })),
 		).rejects.toBeInstanceOf(ParseError);
 	});
 });
@@ -224,8 +228,8 @@ describe('a venue page', () => {
 			respond(200, venuesBody([rawVenue({ id: `V-page-${params.get('page') ?? '0'}` })])),
 		);
 		const near = { latitude: 52.5, longitude: 13.4, radius: 10 };
-		const first = await settle(client.getVenuesNear(near));
-		const second = await settle(client.getVenuesNear(near, { page: 2 }));
+		const first = await settle(client.searchVenuesNear(near));
+		const second = await settle(client.searchVenuesNear(near, { page: 2 }));
 		const searched = await settle(client.searchVenues('arena', { page: 3 }));
 		expect(calls.map((call) => call.params.get('page'))).toEqual([null, '2', '3']);
 		expect(first.items[0]?.id).toBe('V-page-0');

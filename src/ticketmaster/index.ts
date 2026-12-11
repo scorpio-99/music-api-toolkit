@@ -5,6 +5,7 @@ export {
 	TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS,
 	TICKETMASTER_MAX_COORDINATE_DECIMALS,
 	TICKETMASTER_MUSIC_SEGMENT_ID,
+	type TicketmasterArtistGenreSource,
 	type TicketmasterClientConfig,
 	type TicketmasterRateLimitConfig,
 	type TicketmasterRetryConfig,
@@ -14,6 +15,9 @@ export {
 	TicketmasterDeepPagingError,
 	TicketmasterIncompleteResultError,
 	TicketmasterQuotaError,
+	isTicketmasterDeepPagingError,
+	isTicketmasterIncompleteResultError,
+	isTicketmasterQuotaError,
 	type TicketmasterDeepPagingErrorOptions,
 	type TicketmasterIncompleteResultErrorOptions,
 	type TicketmasterQuotaErrorOptions,
@@ -51,38 +55,12 @@ export type {
 	TicketmasterPriceRange,
 	TicketmasterQuotaSnapshot,
 	TicketmasterRateLimitEvent,
-	TicketmasterRequestPriority,
 	TicketmasterRetryOverride,
-	TicketmasterStaleEvent,
-	TicketmasterStaleKind,
 	TicketmasterVenue,
 	TicketmasterVenueEventCounts,
 	TicketmasterVenueEventsOptions,
 	TicketmasterVenueSearchOptions,
 } from './model';
-export type {
-	TicketmasterRawAttraction,
-	TicketmasterRawClassification,
-	TicketmasterRawCollection,
-	TicketmasterRawEvent,
-	TicketmasterRawEventDates,
-	TicketmasterRawExternalLink,
-	TicketmasterRawExternalLinks,
-	TicketmasterRawFault,
-	TicketmasterRawImage,
-	TicketmasterRawNamed,
-	TicketmasterRawPage,
-	TicketmasterRawPromoter,
-	TicketmasterRawUpcomingEvents,
-	TicketmasterRawVenue,
-} from './raw';
-export {
-	toTicketmasterAttraction,
-	toTicketmasterEvent,
-	toTicketmasterEvents,
-	toTicketmasterVenue,
-	type TicketmasterTransformOptions,
-} from './transform';
 export { pickTicketmasterImage } from './images';
 export {
 	TICKETMASTER_ADDON_PATTERN,
@@ -93,19 +71,11 @@ export {
 } from './upsell';
 export {
 	TICKETMASTER_DEFAULT_GENRE_RULES,
-	hasTicketmasterDiscriminativeGenre,
 	ticketmasterGenresConflict,
-	ticketmasterGenresOverlap,
 	type TicketmasterGenreRules,
 } from './genre-conflict';
-export {
-	isSameTicketmasterArtistName,
-	isTicketmasterNamesakeEvent,
-	matchTicketmasterAttraction,
-} from './artist-match';
+export { isSameTicketmasterArtistName, isTicketmasterNamesakeEvent } from './artist-match';
 export { TICKETMASTER_TRIBUTE_PATTERN, isTicketmasterTributeAct } from './tribute';
 export { compareTicketmasterEventsByStart, ticketmasterEventStartMs } from './dates';
 export { ticketmasterDistanceKm } from './geo';
 export { dedupeTicketmasterVenues } from './venues';
-export { ticketmasterMaxPagesFor } from './paging';
-export { parseTicketmasterRateLimitHeaders } from './rate-limit';

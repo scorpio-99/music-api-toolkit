@@ -1,4 +1,16 @@
+import { optionalObject } from '../core/internal';
+import { argumentFailure } from './arguments';
 import type { TicketmasterImage, TicketmasterPickImageOptions } from './model';
+
+/** The fields of `TicketmasterPickImageOptions`. */
+export const PICK_FIELDS: readonly string[] = [
+	'minWidth',
+	'maxWidth',
+	'outOfBand',
+	'ratio',
+	'prefer',
+	'excludeFallback',
+];
 
 function widthOf(image: TicketmasterImage): number {
 	return typeof image.width === 'number' && image.width > 0 ? image.width : 0;
@@ -14,12 +26,21 @@ function widthOf(image: TicketmasterImage): number {
  * there is; else the first image, when none states a usable width. Ratio and `prefer` play no
  * part outside the band. `outOfBand: 'none'` returns `undefined` instead.
  *
- * Never pick by array position (the first image is routinely a 2048 px asset) and never by
- * an image's name (it does not encode the real pixel size).
+ * Never pick by array position (observed: the first image is routinely a 2048 px asset) and
+ * never by an image's name (it does not encode the real pixel size). An unknown option field
+ * is a `TypeError`.
  */
 export function pickTicketmasterImage(
 	images: readonly TicketmasterImage[],
 	options?: TicketmasterPickImageOptions,
+): TicketmasterImage | undefined {
+	return pickImage(images, optionalObject(argumentFailure, 'options', options, PICK_FIELDS));
+}
+
+/** `pickTicketmasterImage` for picks the client checked once, when it was created. */
+export function pickImage(
+	images: readonly TicketmasterImage[],
+	options: TicketmasterPickImageOptions | undefined,
 ): TicketmasterImage | undefined {
 	const minWidth = options?.minWidth ?? 0;
 	const maxWidth = options?.maxWidth ?? Number.POSITIVE_INFINITY;
