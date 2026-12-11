@@ -1,5 +1,6 @@
 import type { Cache, CachePeek, CacheWrapOptions } from './cache';
-import { ConfigError } from './errors';
+import { assertKnownFields, configFailure, nonNegativeInteger, shownValue, type Fail } from './config';
+import { DEFAULT_MAX_STALE_MS } from './util';
 
 export interface MemoryCacheOptions {
 	/** Entry cap; the least recently used entry goes first. Default 500. With 0 nothing is ever
@@ -38,7 +39,6 @@ export const DEFAULT_MEMORY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 
 const OPTION_FIELDS: readonly string[] = ['maxEntries', 'maxBytes', 'maxStaleMs'];
 const DEFAULT_MAX_ENTRIES = 500;
-const DEFAULT_MAX_STALE_MS = 30 * 24 * 60 * 60 * 1000;
 /** How often entries past every use are looked for: a scan of all entries, cheap at the entry
  *  cap but not worth doing on every read. */
 const SWEEP_INTERVAL_MS = 60_000;
@@ -122,35 +122,28 @@ function permits<T>(
 	}
 }
 
+/** A wrong option of the memory cache: a `ConfigError` without a provider. */
+const fail: Fail = configFailure();
+
 /** The default `Cache`: one process, no persistence. Each call returns an independent cache. */
 export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 	if (options !== undefined) {
 		if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-			throw new ConfigError('the memory cache options must be an object.');
+			fail('the memory cache options must be an object.');
 		}
 		// An option under a name the cache does not read would leave its default in force
 		// without a word.
-		for (const field of Object.keys(options)) {
-			if (!OPTION_FIELDS.includes(field)) {
-				throw new ConfigError(
-					`unknown option \`${field}\`; the options are ${OPTION_FIELDS.join(', ')}.`,
-				);
-			}
-		}
+		assertKnownFields(fail, '', options, OPTION_FIELDS);
 	}
 	// `null` is not "left out": only a missing value takes the default.
 	const maxEntries = options?.maxEntries === undefined ? DEFAULT_MAX_ENTRIES : options.maxEntries;
 	const maxStaleMs = options?.maxStaleMs === undefined ? DEFAULT_MAX_STALE_MS : options.maxStaleMs;
 	const maxBytes = options?.maxBytes === undefined ? DEFAULT_MEMORY_CACHE_MAX_BYTES : options.maxBytes;
-	if (!Number.isInteger(maxEntries) || maxEntries < 0) {
-		throw new ConfigError(`\`maxEntries\` must be a non-negative integer, got ${String(maxEntries)}.`);
-	}
-	if (!Number.isInteger(maxBytes) || maxBytes < 0) {
-		throw new ConfigError(`\`maxBytes\` must be a non-negative integer, got ${String(maxBytes)}.`);
-	}
+	nonNegativeInteger(fail, 'maxEntries', maxEntries);
+	nonNegativeInteger(fail, 'maxBytes', maxBytes);
 	// `Infinity` is allowed: no age bound for a stale answer.
 	if (typeof maxStaleMs !== 'number' || Number.isNaN(maxStaleMs) || maxStaleMs < 0) {
-		throw new ConfigError(`\`maxStaleMs\` must be a non-negative number, got ${String(maxStaleMs)}.`);
+		fail(`\`maxStaleMs\` must be a non-negative number, got ${shownValue(maxStaleMs)}.`);
 	}
 
 	/** Insertion order is the LRU order: the first key is the least recently used. */
@@ -428,9 +421,8 @@ export function resolveCache(cache?: Cache | false, provider?: string, defaults?
 		typeof methods.clear !== 'function'
 	) {
 		const got = cache === null ? 'null' : Array.isArray(cache) ? 'an array' : typeof cache;
-		throw new ConfigError(
-			`${provider === undefined ? '' : `${provider}: `}\`cache\` must be a cache (an object with \`wrap\`, \`peek\` and \`clear\`) or false, got ${got}.`,
-			{ provider },
+		configFailure(provider)(
+			`\`cache\` must be a cache (an object with \`wrap\`, \`peek\` and \`clear\`) or false, got ${got}.`,
 		);
 	}
 	return cache;

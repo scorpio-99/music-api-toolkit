@@ -1,22 +1,24 @@
 import {
 	ConfigError,
 	DAY_MS,
+	DEFAULT_MAX_STALE_MS,
 	assertKnownFields,
 	configFailure,
 	errorMessage,
 	loggerOption,
-	nonNegativeNumber,
+	nonNegativeOrDefault,
 	optionalObject,
 	orDefault,
-	positiveInteger,
+	positiveIntegerOrDefault,
 	resolveCache,
 	resolveStaleOnError,
 	safeLogger,
 	type Fail,
 } from '../core/internal';
+import { DEFAULT_WIKIPEDIA_EDITIONS } from '../wikimedia/internal';
 import { editionOf } from './article';
 import { getBiography } from './biography';
-import { RULE_FIELDS } from './cleanup-presets';
+import { LIST_FIELDS, RULE_FIELDS } from './cleanup-presets';
 import { WIKIPEDIA_PROVIDER, type WikipediaContext } from './context';
 import {
 	DEFAULT_CLOSING_MARKS,
@@ -43,20 +45,13 @@ import type {
 	WikipediaPageviewWindow,
 } from './types';
 
-const DEFAULT_LANGUAGES: readonly string[] = ['en'];
 /** The largest `exchars` the extract API takes, per MediaWiki documentation. */
 const DEFAULT_MAX_CHARS = 1200;
 const DEFAULT_BIOGRAPHY_TTL_MS = 7 * DAY_MS;
 const DEFAULT_PAGEVIEWS_MONTHLY_TTL_MS = 7 * DAY_MS;
 const DEFAULT_PAGEVIEWS_DAILY_TTL_MS = DAY_MS;
-const DEFAULT_MAX_STALE_MS = 30 * DAY_MS;
 
 const fail: Fail = configFailure(WIKIPEDIA_PROVIDER);
-
-/** A non-negative number of `name`, its default when left out; `null` is refused. */
-function nonNegativeOption(name: string, value: number | null | undefined, fallback: number): number {
-	return nonNegativeNumber(fail, name, orDefault(fail, name, value, fallback));
-}
 
 const CONFIG_FIELDS: readonly string[] = [
 	'wikimedia',
@@ -109,8 +104,6 @@ function configured<T>(name: string, check: () => T): T {
 	}
 }
 
-const RULE_LISTS = ['pronunciationWords', 'parentheticalWords', 'parentheticalPrefixes'] as const;
-
 /** One entry of `biography.cleanup`, checked: a rule the clean-up cannot read would never
  *  apply, without a word. */
 function checkedRules(key: string, rules: unknown): WikipediaBiographyCleanupRules {
@@ -122,7 +115,7 @@ function checkedRules(key: string, rules: unknown): WikipediaBiographyCleanupRul
 		RULE_FIELDS,
 	);
 	if (checked === undefined) fail(`\`${name}\` must be an object of rules.`);
-	for (const field of RULE_LISTS) {
+	for (const field of LIST_FIELDS) {
 		const list: unknown = checked[field];
 		if (list === undefined) continue;
 		if (!Array.isArray(list) || list.some((word) => typeof word !== 'string')) {
@@ -170,7 +163,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	assertKnownFields(fail, '', config, CONFIG_FIELDS);
 	const ttl = optionalObject(fail, 'ttl', config.ttl, TTL_FIELDS);
 
-	const configuredLanguages = orDefault(fail, 'languages', config.languages, DEFAULT_LANGUAGES);
+	const configuredLanguages = orDefault(fail, 'languages', config.languages, DEFAULT_WIKIPEDIA_EDITIONS);
 	if (!Array.isArray(configuredLanguages) || configuredLanguages.length === 0) {
 		fail('`languages` must be an array that names at least one language.');
 	}
@@ -184,10 +177,11 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	];
 
 	const biography = optionalObject(fail, 'biography', config.biography, BIOGRAPHY_FIELDS) ?? {};
-	const maxChars = positiveInteger(
+	const maxChars = positiveIntegerOrDefault(
 		fail,
 		'biography.maxChars',
-		orDefault(fail, 'biography.maxChars', biography.maxChars, DEFAULT_MAX_CHARS),
+		biography.maxChars,
+		DEFAULT_MAX_CHARS,
 	);
 	const givenTerminators: unknown = orDefault(
 		fail,
@@ -223,12 +217,14 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	const window = orDefault<WikipediaPageviewWindow>(fail, 'pageviews.window', pageviews.window, {
 		kind: 'all-time',
 	});
-	const monthPublishLagDays = nonNegativeOption(
+	const monthPublishLagDays = nonNegativeOrDefault(
+		fail,
 		'pageviews.monthPublishLagDays',
 		pageviews.monthPublishLagDays,
 		DEFAULT_MONTH_PUBLISH_LAG_DAYS,
 	);
-	const dayPublishLagDays = nonNegativeOption(
+	const dayPublishLagDays = nonNegativeOrDefault(
+		fail,
 		'pageviews.dayPublishLagDays',
 		pageviews.dayPublishLagDays,
 		DEFAULT_DAY_PUBLISH_LAG_DAYS,
@@ -240,8 +236,13 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		configured('pageviews.window', () => resolveWikipediaPageviewWindow(window, Date.UTC(2020, 0, 15)));
 	}
 
-	const biographyTtlMs = nonNegativeOption('ttl.biographyMs', ttl?.biographyMs, DEFAULT_BIOGRAPHY_TTL_MS);
-	const maxStaleMs = nonNegativeOption('ttl.maxStaleMs', ttl?.maxStaleMs, DEFAULT_MAX_STALE_MS);
+	const biographyTtlMs = nonNegativeOrDefault(
+		fail,
+		'ttl.biographyMs',
+		ttl?.biographyMs,
+		DEFAULT_BIOGRAPHY_TTL_MS,
+	);
+	const maxStaleMs = nonNegativeOrDefault(fail, 'ttl.maxStaleMs', ttl?.maxStaleMs, DEFAULT_MAX_STALE_MS);
 	const context: WikipediaContext = {
 		wikimedia,
 		// The default cache keeps a copy as long as a stale answer may use it, and no longer.
@@ -251,9 +252,15 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		biography: {
 			maxChars,
 			introOnly: biography.introOnly === true,
-			minLength: nonNegativeOption('biography.minLength', biography.minLength, 40),
-			preferredLength: nonNegativeOption('biography.preferredLength', biography.preferredLength, 120),
-			minLengthAfterSentenceTrim: nonNegativeOption(
+			minLength: nonNegativeOrDefault(fail, 'biography.minLength', biography.minLength, 40),
+			preferredLength: nonNegativeOrDefault(
+				fail,
+				'biography.preferredLength',
+				biography.preferredLength,
+				120,
+			),
+			minLengthAfterSentenceTrim: nonNegativeOrDefault(
+				fail,
 				'biography.minLengthAfterSentenceTrim',
 				biography.minLengthAfterSentenceTrim,
 				DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM,
@@ -278,13 +285,20 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		},
 		ttl: {
 			biographyMs: biographyTtlMs,
-			biographyMissMs: nonNegativeOption('ttl.biographyMissMs', ttl?.biographyMissMs, biographyTtlMs),
-			pageviewsMonthlyMs: nonNegativeOption(
+			biographyMissMs: nonNegativeOrDefault(
+				fail,
+				'ttl.biographyMissMs',
+				ttl?.biographyMissMs,
+				biographyTtlMs,
+			),
+			pageviewsMonthlyMs: nonNegativeOrDefault(
+				fail,
 				'ttl.pageviewsMonthlyMs',
 				ttl?.pageviewsMonthlyMs,
 				DEFAULT_PAGEVIEWS_MONTHLY_TTL_MS,
 			),
-			pageviewsDailyMs: nonNegativeOption(
+			pageviewsDailyMs: nonNegativeOrDefault(
+				fail,
 				'ttl.pageviewsDailyMs',
 				ttl?.pageviewsDailyMs,
 				DEFAULT_PAGEVIEWS_DAILY_TTL_MS,

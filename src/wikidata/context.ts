@@ -14,7 +14,7 @@ import type { WikidataEntitySearchCandidate, WikidataReadOptions } from './types
 export const WIKIDATA_PROVIDER = 'wikidata';
 export const WIKIDATA_HOST = 'www.wikidata.org';
 /** The endpoint every read of this module asks: the URL a `ParseError` names. */
-const WIKIDATA_API_URL = `https://${WIKIDATA_HOST}/w/api.php`;
+export const WIKIDATA_API_URL = `https://${WIKIDATA_HOST}/w/api.php`;
 
 /** The kinds of read `onStale` reports. */
 export type WikidataReadKind = 'external-id' | 'sitelinks' | 'labels' | 'claims' | 'genres';

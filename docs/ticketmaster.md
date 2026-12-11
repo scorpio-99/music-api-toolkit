@@ -304,7 +304,7 @@ would return, not the venue's `upcomingEventsTotal`. Every asked id has an entry
 for a venue without events; an event that names several asked venues counts for each. The ids
 are read in groups of 15, each drained in pages of 200 full event records, so the call downloads
 every upcoming event of those venues (up to 1,000 per group) to return a few numbers: a page of
-200 events is well over a megabyte of JSON. `truncated` is `true` when the deep-paging cap ended
+200 events is large (assumed: about a megabyte or more of JSON). `truncated` is `true` when the deep-paging cap ended
 the read of at least one group; the tallies are then lower bounds. A failed group rejects the
 whole call with the failure itself.
 
@@ -1007,6 +1007,8 @@ here:
   describes `geoPoint` as a geohash, and that form is not shipped;
 - dates are sent in whole UTC seconds, assuming the API refuses fractional seconds;
 - venue queries carry no `segmentId`, assuming the venue endpoint has none.
+- the size of a page of 200 events (assumed: about a megabyte or more of JSON), and that the API
+  has no parameter that limits the fields of an answer.
 
 Observed behaviour and assumptions this module is built on, without a documented guarantee:
 

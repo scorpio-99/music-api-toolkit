@@ -1,4 +1,4 @@
-import { assertKnownFields, mapWithConcurrency, shownValue } from '../core/internal';
+import { assertKnownFields, mapWithConcurrency, shownValue, typeFailure, type Fail } from '../core/internal';
 import type { WikidataExternalIdMatch } from '../wikidata/index';
 import type { IdentitySameNameCandidate, IdentitySameNameOptions } from './types';
 
@@ -23,9 +23,7 @@ export const BRIDGE_SAME_NAME_FIELDS: readonly string[] = [
 	'maxQueueMs',
 ];
 
-function invalidOption(message: string): never {
-	throw new TypeError(`identity: ${message}`);
-}
+const invalidOption: Fail = typeFailure('identity');
 
 /** The caller's verdict on an unidentified entry. A callback that throws keeps the entry: a
  *  caller's bug must neither fail the cleanup nor hide an artist. */

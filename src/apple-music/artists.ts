@@ -1,3 +1,4 @@
+import { ownValueOf } from '../core/internal';
 import { byIdMethods, fetchById } from './ids';
 import type {
 	AppleMusicArtistBatchOptions,
@@ -98,7 +99,7 @@ export function createArtistMethods(transport: Transport): AppleMusicArtistMetho
 		options?: AppleMusicCollectOptions,
 	): Promise<AppleMusicRelationshipPage<AppleMusicArtistViewItem<V>>> {
 		// An own property only: `toString` or `__proto__` would find what every object inherits.
-		const type = Object.prototype.hasOwnProperty.call(VIEW_TYPES, view) ? VIEW_TYPES[view] : undefined;
+		const type = ownValueOf(VIEW_TYPES, view);
 		if (type === undefined)
 			throw new TypeError(`apple-music: unknown artist view ${JSON.stringify(view)}.`);
 		const page = await collectPages<{ readonly type: string }>(transport, {

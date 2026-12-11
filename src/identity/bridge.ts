@@ -1,19 +1,25 @@
 import {
 	DAY_MS,
+	DEFAULT_MAX_STALE_MS,
 	HOUR_MS,
 	assertKnownFields,
 	configFailure,
+	isStorefrontCode,
 	loggerOption,
-	nonNegativeNumber,
+	nonNegativeOrDefault,
 	optionalObject,
-	orDefault,
 	resolveCache,
 	resolveStaleOnError,
 	safeLogger,
 	type Fail,
 } from '../core/internal';
 import { isWikidataQid } from '../wikidata/index';
-import { isEditionCode, wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../wikimedia/internal';
+import {
+	DEFAULT_WIKIPEDIA_EDITIONS,
+	isEditionCode,
+	wikipediaEditionLanguage,
+	wikipediaEditionSubdomain,
+} from '../wikimedia/internal';
 import { IDENTITY_DEFAULT_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
 import { getArticleTitles, getEntityArticleTitles } from './articles';
 import {
@@ -29,12 +35,8 @@ import { configTag, storefrontTag } from './keys';
 import { resolveArtistLinks, resolveEntityLinks } from './resolve';
 import type { IdentityBridge, IdentityBridgeConfig } from './types';
 
-const DEFAULT_LANGUAGES: readonly string[] = ['en'];
 const DEFAULT_LINKS_TTL_MS = 7 * DAY_MS;
 const DEFAULT_NAME_MATCH_TTL_MS = 24 * HOUR_MS;
-const DEFAULT_MAX_STALE_MS = 30 * DAY_MS;
-
-const STOREFRONT_PATTERN = /^[a-z]{2}$/;
 
 const fail: Fail = configFailure(IDENTITY_PROVIDER);
 
@@ -53,7 +55,7 @@ const CONFIG_FIELDS: readonly string[] = [
 const TTL_FIELDS: readonly string[] = ['linksMs', 'nameMatchMs', 'maxStaleMs'];
 
 function resolveLanguages(languages: readonly string[] | undefined): readonly string[] {
-	if (languages === undefined) return DEFAULT_LANGUAGES;
+	if (languages === undefined) return DEFAULT_WIKIPEDIA_EDITIONS;
 	if (!Array.isArray(languages) || languages.length === 0 || !languages.every(isEditionCode)) {
 		fail(
 			'`languages` must be a non-empty array of Wikipedia edition codes such as "en" or "zh-min-nan".',
@@ -86,19 +88,14 @@ function resolveHomeWikis(
 
 function resolveStorefronts(storefronts: readonly string[] | undefined): readonly string[] {
 	if (storefronts === undefined) return IDENTITY_DEFAULT_APPLE_STOREFRONTS;
-	const valid =
-		Array.isArray(storefronts) &&
-		storefronts.length > 0 &&
-		storefronts.every(
-			(storefront) => typeof storefront === 'string' && STOREFRONT_PATTERN.test(storefront),
-		);
+	const valid = Array.isArray(storefronts) && storefronts.length > 0 && storefronts.every(isStorefrontCode);
 	if (!valid) fail('`appleStorefronts` must be a non-empty array of two-letter storefront codes.');
 	return [...new Set(storefronts as readonly string[])];
 }
 
 /** A lifetime of `ttl`: its default when left out, else a non-negative number. */
 function resolveTtl(name: string, value: number | null | undefined, fallback: number): number {
-	return nonNegativeNumber(fail, `ttl.${name}`, orDefault(fail, `ttl.${name}`, value, fallback));
+	return nonNegativeOrDefault(fail, `ttl.${name}`, value, fallback);
 }
 
 /**

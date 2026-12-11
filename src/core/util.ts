@@ -1,11 +1,23 @@
-export const HOUR_MS = 60 * 60 * 1000;
+export const MINUTE_MS = 60 * 1000;
+export const HOUR_MS = 60 * MINUTE_MS;
 export const DAY_MS = 24 * HOUR_MS;
+
+/** How long a stored copy may answer a failure of its source by default, on every cache and
+ *  client that keeps one: 30 days. */
+export const DEFAULT_MAX_STALE_MS = 30 * DAY_MS;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** A UUID in its 8-4-4-4-12 hex form, either letter case (a MusicBrainz id). */
 export function isUuid(value: unknown): value is string {
 	return typeof value === 'string' && UUID_PATTERN.test(value);
+}
+
+const STOREFRONT_PATTERN = /^[a-z]{2}$/;
+
+/** An Apple Music storefront code: two lower-case letters (`us`, `gb`). */
+export function isStorefrontCode(value: unknown): value is string {
+	return typeof value === 'string' && STOREFRONT_PATTERN.test(value);
 }
 
 /** `items` cut into runs of at most `size` (a positive integer), in order. */
@@ -37,4 +49,20 @@ export function errorMessage(error: unknown): string {
 	} catch {
 		return typeof error;
 	}
+}
+
+/** `value` when it is a finite number, else `undefined`. */
+export function finiteNumberOf(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** `true` when `key` is an own property of `object`: a lookup by a caller's or a provider's
+ *  key must not reach `constructor` or `__proto__` through the prototype. */
+export function hasOwn(object: object, key: string): boolean {
+	return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+/** The own entry of `table` under `key`, else `undefined` (see `hasOwn`). */
+export function ownValueOf<V>(table: Readonly<Record<string, V>>, key: string): V | undefined {
+	return hasOwn(table, key) ? table[key] : undefined;
 }

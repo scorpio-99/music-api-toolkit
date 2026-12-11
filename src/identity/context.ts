@@ -1,8 +1,10 @@
 import {
+	checkedQueueTicket,
 	createQueueTicket,
-	isQueueTicket,
 	queueBound,
+	rangeFailure,
 	type Cache,
+	type Fail,
 	type Logger,
 	type StaleAnswerEvent,
 	type StaleOnError,
@@ -45,9 +47,7 @@ export interface IdentityContext {
 export const APPLE_ARTIST_ID_PROPERTY = 'P2850';
 export const MUSICBRAINZ_ARTIST_ID_PROPERTY = 'P434';
 
-function invalidArgument(message: string): never {
-	throw new RangeError(`${IDENTITY_PROVIDER}: ${message}`);
-}
+const invalidArgument: Fail = rangeFailure(IDENTITY_PROVIDER);
 
 /**
  * What of a call's options every read below it carries: the priority, the refresh, the queue
@@ -57,10 +57,7 @@ function invalidArgument(message: string): never {
  * or bound throws here, also for a call the caches would answer.
  */
 export function callReadOf(options: IdentityReadOptions | undefined): WikidataReadOptions {
-	const ticket = options?.ticket;
-	if (ticket !== undefined && !isQueueTicket(ticket)) {
-		throw new TypeError('identity: `ticket` must be a ticket from `createQueueTicket`.');
-	}
+	const ticket = checkedQueueTicket(options?.ticket, IDENTITY_PROVIDER);
 	const maxQueueMs = options?.maxQueueMs;
 	const read: WikidataReadOptions = {
 		priority: options?.priority,

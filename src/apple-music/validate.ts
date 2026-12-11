@@ -1,4 +1,11 @@
-import { isQueueTicket, nonNegativeInteger, nonNegativeNumber, positiveInteger } from '../core/internal';
+import {
+	isStorefrontCode,
+	nonNegativeInteger,
+	nonNegativeNumber,
+	positiveInteger,
+	rangeFailure as rangeFailureOf,
+	type Fail,
+} from '../core/internal';
 import { APPLE_MUSIC_MAX_PAGES } from './defaults';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 
@@ -6,16 +13,13 @@ import { APPLE_MUSIC_PROVIDER } from './errors';
 // (out of range), thrown before anything is queued. The factory reports the same findings of
 // its configuration as `ConfigError`.
 
-const STOREFRONT_PATTERN = /^[a-z]{2}$/;
 const LANGUAGE_PATTERN = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 
 /** A call argument out of its range. */
-export function rangeFailure(message: string): never {
-	throw new RangeError(`${APPLE_MUSIC_PROVIDER}: ${message}`);
-}
+export const rangeFailure: Fail = rangeFailureOf(APPLE_MUSIC_PROVIDER);
 
 export function assertStorefront(storefront: unknown): asserts storefront is string {
-	if (typeof storefront !== 'string' || !STOREFRONT_PATTERN.test(storefront)) {
+	if (!isStorefrontCode(storefront)) {
 		throw new TypeError(
 			`apple-music: a storefront is two lower-case letters ('us', 'gb'), got ${JSON.stringify(storefront)}.`,
 		);
@@ -27,12 +31,6 @@ export function assertLanguage(language: unknown): asserts language is string {
 		throw new TypeError(
 			`apple-music: a language is a tag like 'en-GB' or 'de-DE', got ${JSON.stringify(language)}.`,
 		);
-	}
-}
-
-export function assertTicket(ticket: unknown): void {
-	if (!isQueueTicket(ticket)) {
-		throw new TypeError('apple-music: `ticket` must be a ticket from `createQueueTicket`.');
 	}
 }
 

@@ -1,5 +1,6 @@
 import { deepFreeze, sleep } from '../core/internal';
 import { isWikimediaApiError } from '../wikimedia/index';
+import { wikidataStringOf } from './claims';
 import { WIKIDATA_HOST, cachedRead, malformedAnswer, requestOptions, type WikidataContext } from './context';
 import { assertExternalIdValue, assertLanguage, assertProperty, isWikidataQid } from './ids';
 import { externalIdKey } from './keys';
@@ -131,10 +132,6 @@ interface EntitySearchEntry {
 	match?: { text?: unknown } | null;
 }
 
-function textOrNull(value: unknown): string | null {
-	return typeof value === 'string' && value !== '' ? value : null;
-}
-
 /** Reads a `wbsearchentities` answer. Throws when it carries no result list: an empty list
  *  is "nothing found", a missing one is no answer. */
 function parseEntitySearch(data: unknown): WikidataEntitySearchCandidate[] {
@@ -150,9 +147,9 @@ function parseEntitySearch(data: unknown): WikidataEntitySearchCandidate[] {
 			: [];
 		candidates.push({
 			qid: entry.id,
-			label: textOrNull(entry.label),
+			label: wikidataStringOf(entry.label),
 			aliases,
-			matchedText: textOrNull(entry.match?.text),
+			matchedText: wikidataStringOf(entry.match?.text),
 		});
 	}
 	return candidates;

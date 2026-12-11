@@ -1,28 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import {
+	BASE64_ALPHABET,
 	ConfigError,
+	DAY_MS,
+	DEFAULT_MAX_STALE_MS,
 	HttpError,
 	assertKnownFields,
 	base64Encode,
 	base64UrlEncode,
 	callSafely,
+	checkedQueueTicket,
 	chunksOf,
 	configFailure,
+	createQueueTicket,
 	createRateLimiter,
 	createSemaphore,
 	createThrottle,
 	errorMessage,
+	finiteNumberOf,
+	hasOwn,
+	isStorefrontCode,
 	isUuid,
 	nonNegativeInteger,
 	nonNegativeNumber,
+	nonNegativeOrDefault,
 	optionalObject,
 	orDefault,
+	ownValueOf,
 	positiveInteger,
+	positiveIntegerOrDefault,
 	positiveNumber,
 	priorityRank,
 	queryString,
 	queueBound,
+	rangeFailure,
 	staleCopyMayAnswer,
+	typeFailure,
 	uniqueSorted,
 	utf8Bytes,
 } from '../../src/core/internal';
@@ -91,6 +104,28 @@ describe('configuration validators', () => {
 		expect(messageOf(() => positiveNumber(fail, 'timeoutMs', '5'))).toBe(
 			'example: `timeoutMs` must be a positive number, got string.',
 		);
+	});
+
+	it('combine the default and the range check, and refuse null', () => {
+		expect(nonNegativeOrDefault(fail, 'x', undefined, 7)).toBe(7);
+		expect(nonNegativeOrDefault(fail, 'x', 0, 7)).toBe(0);
+		expect(positiveIntegerOrDefault(fail, 'x', undefined, 2)).toBe(2);
+		expect(messageOf(() => nonNegativeOrDefault(fail, 'x', null, 7))).toBe(
+			'example: `x` must not be null; leave it out for the default.',
+		);
+		expect(messageOf(() => nonNegativeOrDefault(fail, 'x', -1, 7))).toBe(
+			'example: `x` must be a non-negative number, got -1.',
+		);
+		expect(messageOf(() => positiveIntegerOrDefault(fail, 'x', 0.5, 2))).toBe(
+			'example: `x` must be a positive integer, got 0.5.',
+		);
+	});
+
+	it('call arguments fail with a RangeError or a TypeError prefixed by the provider', () => {
+		expect(() => rangeFailure('example')('out')).toThrow(RangeError);
+		expect(messageOf(() => rangeFailure('example')('out'))).toBe('example: out');
+		expect(() => typeFailure('example')('wrong')).toThrow(TypeError);
+		expect(messageOf(() => typeFailure('example')('wrong'))).toBe('example: wrong');
 	});
 });
 
@@ -185,7 +220,50 @@ describe('small helpers', () => {
 		expect(errorMessage(Object.create(null))).toBe('object');
 	});
 
+	it('checkedQueueTicket passes a ticket or nothing and refuses anything else', () => {
+		const ticket = createQueueTicket();
+		expect(checkedQueueTicket(ticket, 'example')).toBe(ticket);
+		expect(checkedQueueTicket(undefined, 'example')).toBeUndefined();
+		for (const value of [{}, null, 'ticket', { kind: 'other' }]) {
+			expect(() => checkedQueueTicket(value, 'example')).toThrow(TypeError);
+		}
+		expect(messageOf(() => checkedQueueTicket({}, 'example'))).toBe(
+			'example: `ticket` must be a ticket from `createQueueTicket`.',
+		);
+		expect(messageOf(() => checkedQueueTicket({}))).toBe(
+			'`ticket` must be a ticket from `createQueueTicket`.',
+		);
+	});
+
+	it('finiteNumberOf keeps a finite number only', () => {
+		expect(finiteNumberOf(0)).toBe(0);
+		expect(finiteNumberOf(-2.5)).toBe(-2.5);
+		for (const value of [Number.NaN, Number.POSITIVE_INFINITY, '1', null, undefined]) {
+			expect(finiteNumberOf(value)).toBeUndefined();
+		}
+	});
+
+	it('hasOwn and ownValueOf never read the prototype', () => {
+		const table: Readonly<Record<string, string>> = { en: 'English' };
+		expect(hasOwn(table, 'en')).toBe(true);
+		expect(ownValueOf(table, 'en')).toBe('English');
+		for (const key of ['constructor', 'toString', '__proto__', 'de']) {
+			expect(hasOwn(table, key)).toBe(false);
+			expect(ownValueOf(table, key)).toBeUndefined();
+		}
+	});
+
+	it('isStorefrontCode takes two lower-case letters only', () => {
+		expect(isStorefrontCode('us')).toBe(true);
+		for (const value of ['US', 'usa', 'u', '', 7, null]) expect(isStorefrontCode(value)).toBe(false);
+	});
+
+	it('the stale-copy age bound every client and the memory cache default to is 30 days', () => {
+		expect(DEFAULT_MAX_STALE_MS).toBe(30 * DAY_MS);
+	});
+
 	it('base64 in both alphabets, without padding', () => {
+		expect(BASE64_ALPHABET).toHaveLength(64);
 		expect(base64Encode(utf8Bytes('ab?>'))).toBe('YWI/Pg');
 		expect(base64UrlEncode(utf8Bytes('ab?>'))).toBe('YWI_Pg');
 		expect(base64Encode(utf8Bytes('€'))).toBe('4oKs');

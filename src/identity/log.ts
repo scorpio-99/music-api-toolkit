@@ -1,10 +1,11 @@
-import { errorMessage } from '../core/internal';
+import { errorMessage, ownValueOf } from '../core/internal';
+import { WIKIDATA_HOST } from '../wikidata/internal';
 import type { IdentityContext } from './context';
 
 const URL_HOST_PATTERN = /^https?:\/\/([^/?#]+)/i;
 const HOST_BY_PROVIDER: Readonly<Record<string, string>> = {
 	musicbrainz: 'musicbrainz.org',
-	wikidata: 'www.wikidata.org',
+	wikidata: WIKIDATA_HOST,
 };
 
 /** The host a failure belongs to, so a log tells a throttled Wikidata from a hanging
@@ -22,9 +23,7 @@ export function hostOfError(error: unknown): string {
 	}
 	if (typeof fields.provider === 'string') {
 		// Own entries only: a provider named "constructor" must not read the prototype.
-		return Object.prototype.hasOwnProperty.call(HOST_BY_PROVIDER, fields.provider)
-			? (HOST_BY_PROVIDER[fields.provider] as string)
-			: fields.provider;
+		return ownValueOf(HOST_BY_PROVIDER, fields.provider) ?? fields.provider;
 	}
 	return 'an unknown host';
 }

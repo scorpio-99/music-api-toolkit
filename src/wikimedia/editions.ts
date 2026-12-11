@@ -2,6 +2,11 @@
 // names differ. Here because `wikimedia` is the lowest module every reader of Wikipedia editions
 // (wikidata, wikipedia, identity) shares.
 
+import { ownValueOf } from '../core/internal';
+
+/** The editions a client reads when its configuration names none: the English Wikipedia. */
+export const DEFAULT_WIKIPEDIA_EDITIONS: readonly string[] = Object.freeze(['en']);
+
 /** An edition or language code: lower-case letters and digits, groups joined by `-`
  *  (`en`, `zh-min-nan`, `be-x-old`), at most 20 characters. */
 const EDITION_CODE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
@@ -96,17 +101,13 @@ const NON_LANGUAGE_SITES: ReadonlySet<string> = new Set([
 	'labtestwiki',
 ]);
 
-function own(table: Readonly<Record<string, string>>, key: string): string | undefined {
-	return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
-}
-
 /**
  * The subdomain of the Wikipedia edition a code names: `be-x-old` → `be-tarask`, `nb` → `no`,
  * every other code as written. The form article titles are keyed by and hosts are built from.
  * No validation: a code that names no edition is returned unchanged.
  */
 export function wikipediaEditionSubdomain(edition: string): string {
-	return own(SUBDOMAIN_BY_ALIAS, edition) ?? edition;
+	return ownValueOf(SUBDOMAIN_BY_ALIAS, edition) ?? edition;
 }
 
 /**
@@ -116,14 +117,14 @@ export function wikipediaEditionSubdomain(edition: string): string {
  */
 export function wikipediaEditionLanguage(edition: string): string {
 	const subdomain = wikipediaEditionSubdomain(edition);
-	return own(LANGUAGE_BY_SUBDOMAIN, subdomain) ?? subdomain;
+	return ownValueOf(LANGUAGE_BY_SUBDOMAIN, subdomain) ?? subdomain;
 }
 
 /** The site id of a Wikipedia edition: `en` → `enwiki`, `zh-min-nan` → `zh_min_nanwiki`,
  *  `be-tarask` and `be-x-old` → `be_x_oldwiki`, `nb` and `no` → `nowiki`. */
 export function siteIdOfEdition(edition: string): string {
 	const subdomain = wikipediaEditionSubdomain(edition);
-	return own(SITE_ID_BY_SUBDOMAIN, subdomain) ?? `${subdomain.replace(/-/g, '_')}wiki`;
+	return ownValueOf(SITE_ID_BY_SUBDOMAIN, subdomain) ?? `${subdomain.replace(/-/g, '_')}wiki`;
 }
 
 /** The edition subdomain behind a site id, or `null` when the site is not a language

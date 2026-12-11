@@ -260,3 +260,21 @@ export function recordingCache(): RecordingCache {
 	};
 	return { cache, keys, options };
 }
+
+/** Answers with `first` once and with `later` from then on. */
+export function firstThen(
+	first: ReturnType<typeof respond>,
+	later: () => ReturnType<typeof respond>,
+): Router {
+	return (_request, index) => (index === 0 ? first : later());
+}
+
+/** Any endpoint, a plausible answer. */
+export const anyEndpoint: Router = ({ path }) => {
+	if (path === '/events.json') return respond(200, eventsBody([rawEvent()]));
+	if (path.startsWith('/events/')) return respond(200, rawEvent());
+	if (path === '/attractions.json') return respond(200, attractionsBody([rawAttraction()]));
+	if (path.startsWith('/attractions/')) return respond(200, rawAttraction());
+	if (path === '/venues.json') return respond(200, venuesBody([rawVenue()]));
+	return respond(200, rawVenue());
+};

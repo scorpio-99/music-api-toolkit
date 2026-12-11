@@ -1,4 +1,4 @@
-import { wrapWithStaleOnError } from '../core/internal';
+import { hasOwn, ownValueOf, wrapWithStaleOnError } from '../core/internal';
 import { wikipediaEditionSubdomain } from '../wikimedia/index';
 import { editionOf, normalizeTitle, wikipediaArticleUrl } from './article';
 import { mergeRules } from './cleanup-presets';
@@ -43,13 +43,9 @@ interface ExtractResponse {
 	query?: { pages?: unknown; interwiki?: unknown };
 }
 
-function has(object: object, key: string): boolean {
-	return Object.prototype.hasOwnProperty.call(object, key);
-}
-
 function flagged(page: ExtractPage, flag: 'missing' | 'invalid'): boolean {
 	// `formatversion=2` sends `true`; the older format marks the same with an empty string.
-	return has(page, flag) && page[flag] !== false;
+	return hasOwn(page, flag) && page[flag] !== false;
 }
 
 async function fetchExtract(
@@ -109,7 +105,7 @@ async function fetchExtract(
 	if (
 		typeof page.pageprops === 'object' &&
 		page.pageprops !== null &&
-		has(page.pageprops, 'disambiguation')
+		hasOwn(page.pageprops, 'disambiguation')
 	) {
 		context.logger.debug('wikipedia: the title is a disambiguation page', { ...article });
 		return null;
@@ -159,7 +155,7 @@ interface Candidate {
  * well-formed language code.
  */
 function titleOf(titles: Readonly<Record<string, string>>, edition: string): string | undefined {
-	if (has(titles, edition)) return titles[edition];
+	if (hasOwn(titles, edition)) return titles[edition];
 	for (const key of Object.keys(titles)) {
 		if (key !== edition && wikipediaEditionSubdomain(key) === edition) return titles[key];
 	}
@@ -203,10 +199,7 @@ function candidatesOf(context: WikipediaContext, request: WikipediaBiographyRequ
 
 function rulesFor(context: WikipediaContext, language: string): WikipediaBiographyCleanupRules {
 	const { cleanup } = context.biography;
-	return mergeRules([
-		has(cleanup, '*') ? cleanup['*'] : undefined,
-		has(cleanup, language) ? cleanup[language] : undefined,
-	]);
+	return mergeRules([ownValueOf(cleanup, '*'), ownValueOf(cleanup, language)]);
 }
 
 /**

@@ -1,9 +1,11 @@
 import {
 	ParseError,
+	checkedQueueTicket,
 	createQueueTicket,
-	isQueueTicket,
 	queueBound,
+	rangeFailure,
 	type Cache,
+	type Fail,
 	type Logger,
 	type StaleAnswerEvent,
 	type StaleOnError,
@@ -64,9 +66,7 @@ export interface WikipediaCallRead {
 	request: WikimediaReadOptions;
 }
 
-function invalidArgument(message: string): never {
-	throw new RangeError(`${WIKIPEDIA_PROVIDER}: ${message}`);
-}
+const invalidArgument: Fail = rangeFailure(WIKIPEDIA_PROVIDER);
 
 /**
  * Taken once per public call, before anything is queued: one ticket for the whole call (the
@@ -75,10 +75,7 @@ function invalidArgument(message: string): never {
  * after it. A wrong ticket or bound throws here, also for a call the cache would answer.
  */
 export function callReadOf(options: WikipediaReadOptions | undefined): WikipediaCallRead {
-	const ticket = options?.ticket;
-	if (ticket !== undefined && !isQueueTicket(ticket)) {
-		throw new TypeError('wikipedia: `ticket` must be a ticket from `createQueueTicket`.');
-	}
+	const ticket = checkedQueueTicket(options?.ticket, WIKIPEDIA_PROVIDER);
 	const maxQueueMs = options?.maxQueueMs;
 	const request: WikimediaReadOptions = {
 		priority: options?.priority,

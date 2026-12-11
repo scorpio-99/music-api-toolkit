@@ -1,4 +1,4 @@
-import { deepFreeze, wrapWithStaleOnError } from '../core/internal';
+import { deepFreeze, hasOwn, wrapWithStaleOnError } from '../core/internal';
 import { articleId, editionOf, normalizeArticle, normalizeTitle, pageviewTitleSegment } from './article';
 import {
 	WIKIPEDIA_PROVIDER,
@@ -210,10 +210,6 @@ function readTotal(
 	);
 }
 
-function has(object: object, key: string): boolean {
-	return Object.prototype.hasOwnProperty.call(object, key);
-}
-
 /** One article per entry of a titles table, in key order. A key is read as the edition it
  *  names (`nb` as `no`); when the table also holds that edition's own key, that entry wins and
  *  the alias is skipped, so one edition is never counted twice. A `null` or `undefined` title
@@ -228,7 +224,7 @@ function articlesOfTitles(table: WikipediaTitles): WikipediaArticle[] {
 		const title: unknown = titles[key];
 		if (title === undefined || title === null) continue;
 		const language = editionOf(key);
-		if (language !== key && has(titles, language)) continue;
+		if (language !== key && hasOwn(titles, language)) continue;
 		articles.push({ language, title: normalizeTitle(title as string) });
 	}
 	return articles;

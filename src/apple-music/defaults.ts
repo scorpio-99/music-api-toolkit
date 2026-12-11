@@ -1,25 +1,23 @@
+import { DEFAULT_TIMEOUT_MS, HOUR_MS, MINUTE_MS } from '../core/internal';
 import type { AppleMusicBatchResource, AppleMusicRetryConfig, AppleMusicTtlConfig } from './options';
-
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
 
 /** Every field of `AppleMusicTtlConfig` as the client applies it, in ms. No default above
  *  24 h: catalog content is not held longer without the consumer saying so. */
 export const APPLE_MUSIC_DEFAULT_TTL: { readonly [K in keyof AppleMusicTtlConfig]-?: number } = Object.freeze(
 	{
-		searchMs: MINUTE,
-		chartsMs: 30 * MINUTE,
-		artistMs: 6 * HOUR,
-		artistViewsMs: 30 * MINUTE,
-		artistRelationshipMs: 3 * HOUR,
-		albumMs: 6 * HOUR,
-		songMs: 24 * HOUR,
-		musicVideoMs: 24 * HOUR,
-		playlistMs: 6 * HOUR,
-		genresMs: 24 * HOUR,
-		storefrontsMs: 24 * HOUR,
-		notFoundMs: 10 * MINUTE,
-		maxStaleMs: 24 * HOUR,
+		searchMs: MINUTE_MS,
+		chartsMs: 30 * MINUTE_MS,
+		artistMs: 6 * HOUR_MS,
+		artistViewsMs: 30 * MINUTE_MS,
+		artistRelationshipMs: 3 * HOUR_MS,
+		albumMs: 6 * HOUR_MS,
+		songMs: 24 * HOUR_MS,
+		musicVideoMs: 24 * HOUR_MS,
+		playlistMs: 6 * HOUR_MS,
+		genresMs: 24 * HOUR_MS,
+		storefrontsMs: 24 * HOUR_MS,
+		notFoundMs: 10 * MINUTE_MS,
+		maxStaleMs: 24 * HOUR_MS,
 	},
 );
 
@@ -44,9 +42,9 @@ export type ResolvedTtl = typeof APPLE_MUSIC_DEFAULT_TTL;
 export type ResolvedRetry = typeof APPLE_MUSIC_DEFAULT_RETRY;
 
 /** Ids Apple accepts in ONE request, per resource type. Above it the API answers 400 with
- *  code 40010 ("Too Many Ids"). Unverified against the live API and against Apple's current
- *  reference, `artists` and `playlists` above all: should their cap be lower than listed, a
- *  default chunk above it answers 400 — pass a smaller `chunkSize`. */
+ *  code 40010 ("Too Many Ids"), whose message names the cap. Observed against the live API in
+ *  one storefront by an integrating app; not checked against Apple's current reference, and a
+ *  storefront or a later API version may differ: on a 40010, pass a smaller `chunkSize`. */
 export const APPLE_MUSIC_ID_CAPS: Readonly<Record<AppleMusicBatchResource, number>> = Object.freeze({
 	songs: 300,
 	albums: 100,
@@ -56,14 +54,16 @@ export const APPLE_MUSIC_ID_CAPS: Readonly<Record<AppleMusicBatchResource, numbe
 });
 
 /** Ids per request when a call names no `chunkSize`. Songs sit below their cap on purpose:
- *  with `include`, a 300-song answer is very large. */
+ *  with `include`, a 300-song answer is very large. `songs` 100 and `artists` 50 are used in
+ *  production by an integrating app. `playlists` sits at 25, below its observed cap, because
+ *  no production use backs a larger figure. */
 export const APPLE_MUSIC_DEFAULT_CHUNK_SIZES: Readonly<Record<AppleMusicBatchResource, number>> =
 	Object.freeze({
 		songs: 100,
 		albums: 100,
 		'music-videos': 100,
 		artists: 50,
-		playlists: 50,
+		playlists: 25,
 	});
 
 /** The most `maxPages` a call accepts; above it the call throws `RangeError` before any
@@ -80,5 +80,5 @@ export const APPLE_MUSIC_DEFAULT_TRACK_PAGES = 10;
 export const DEFAULT_BASE_URL = 'https://api.music.apple.com';
 export const DEFAULT_STOREFRONT = 'us';
 export const DEFAULT_CONCURRENCY = 6;
-export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
 export const DEFAULT_TOKEN_REFRESH_MARGIN_MS = 300_000;

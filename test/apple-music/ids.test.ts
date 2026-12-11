@@ -2,7 +2,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { APPLE_MUSIC_DEFAULT_CHUNK_SIZES, APPLE_MUSIC_ID_CAPS } from '../../src/apple-music/index';
 import type { FetchLike } from '../../src/core/index';
 import { fakeResponse } from '../core/helpers';
-import { apiResponse, artist, fakeFetch, page, recordingLogger, song, testClient } from './fixtures';
+import {
+	apiResponse,
+	artist,
+	fakeFetch,
+	page,
+	playlist,
+	recordingLogger,
+	song,
+	testClient,
+} from './fixtures';
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -49,7 +58,7 @@ describe('apple-music id batching', () => {
 			albums: 100,
 			'music-videos': 100,
 			artists: 50,
-			playlists: 50,
+			playlists: 25,
 		});
 	});
 
@@ -58,6 +67,19 @@ describe('apple-music id batching', () => {
 		const result = await testClient(echo.fetch).getArtists(range(120));
 		expect(echo.urls.map((url) => idsOf(url).length)).toEqual([50, 50, 20]);
 		expect(result).toHaveLength(120);
+	});
+
+	it('cuts 60 playlist ids into three requests of at most 25, or two with chunkSize 50', async () => {
+		const echo = echoFetch((id) => playlist({ id }));
+		await testClient(echo.fetch).getPlaylists(range(60).map((id) => `pl.${id}`));
+		expect(echo.urls.map((url) => idsOf(url).length)).toEqual([25, 25, 10]);
+
+		const wide = echoFetch((id) => playlist({ id }));
+		await testClient(wide.fetch).getPlaylists(
+			range(60).map((id) => `pl.${id}`),
+			{ chunkSize: 50 },
+		);
+		expect(wide.urls.map((url) => idsOf(url).length)).toEqual([50, 10]);
 	});
 
 	it('cuts 250 song ids into three requests of at most 100, or one with chunkSize 300', async () => {

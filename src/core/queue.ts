@@ -30,6 +30,16 @@ export function isQueueTicket(value: unknown): value is QueueTicket {
 	);
 }
 
+/** `ticket` when it is left out or a ticket from `createQueueTicket`; anything else is a
+ *  `TypeError`, its message prefixed `<provider>: ` when one is given. */
+export function checkedQueueTicket(ticket: unknown, provider?: string): QueueTicket | undefined {
+	if (ticket !== undefined && !isQueueTicket(ticket)) {
+		const prefix = provider === undefined ? '' : `${provider}: `;
+		throw new TypeError(`${prefix}\`ticket\` must be a ticket from \`createQueueTicket\`.`);
+	}
+	return ticket;
+}
+
 /**
  * A bound on the time ONE request may spend waiting for its turn, from the moment the deadline
  * is created (when the request is asked for) until it is sent. Every queue the request passes
@@ -109,10 +119,8 @@ export function resolvePlace(place: number | QueuePlace | undefined): ResolvedPl
 			`a queue place must be a number or an object, got ${place === null ? 'null' : typeof place}.`,
 		);
 	}
-	const { ticket, deadline } = place;
-	if (ticket !== undefined && !isQueueTicket(ticket)) {
-		throw new TypeError('`ticket` must be a ticket from `createQueueTicket`.');
-	}
+	const { deadline } = place;
+	const ticket = checkedQueueTicket(place.ticket);
 	if (
 		deadline !== undefined &&
 		(typeof deadline !== 'object' ||
