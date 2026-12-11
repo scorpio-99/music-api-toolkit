@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isMusicBrainzId, wikidataIdFromMusicBrainzRelations } from '../../src/musicbrainz/index';
 import { parseArtistUrlRelations, parseUrlLookup } from '../../src/musicbrainz/parse';
-import { MBID_A, MBID_B, mbArtist, mbUrlLookup } from './helpers';
+import { MBID_A, MBID_B, MBID_C, mbArtist, mbUrlLookup } from './helpers';
 
 const URL_US = 'https://music.apple.com/us/artist/1000000001';
 const URL_IE = 'https://music.apple.com/ie/artist/1000000001';
@@ -43,6 +43,16 @@ describe('parseUrlLookup', () => {
 			{ resource: URL_US, artistIds: [MBID_A] },
 		);
 		expect(parseUrlLookup(answer.body, [URL_US, URL_IE])).toEqual([MBID_A, MBID_B]);
+	});
+
+	it('puts the ids of a URL the answer spells differently after those of the asked URLs', () => {
+		// MusicBrainz answers with its own spelling of a URL it normalised.
+		const answer = mbUrlLookup(
+			{ resource: URL_IE, artistIds: [MBID_B] },
+			{ resource: `${URL_US}/`, artistIds: [MBID_C] },
+			{ resource: URL_US, artistIds: [MBID_A] },
+		);
+		expect(parseUrlLookup(answer.body, [URL_US, URL_IE])).toEqual([MBID_A, MBID_B, MBID_C]);
 	});
 
 	it('never returns an id that is not a UUID, and lower-cases the rest', () => {

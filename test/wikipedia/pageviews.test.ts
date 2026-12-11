@@ -4,35 +4,24 @@ import { createWikimediaClient } from '../../src/wikimedia/index';
 import {
 	WIKIMEDIA_PAGEVIEWS_LICENSE,
 	createWikipediaClient,
-	type WikipediaArticle,
 	type WikipediaPageviewAccess,
 	type WikipediaPageviewAgent,
 } from '../../src/wikipedia/index';
-import { deferred, fakeResponse, flush, type Deferred } from '../core/helpers';
-import { at, fakeWikimedia, pageviewAnswer, recordingCache, rejectionOf, type JsonCall } from './fixtures';
+import { fakeResponse } from '../core/helpers';
+import {
+	DE,
+	EN,
+	JA,
+	MONTHS,
+	NOW,
+	at,
+	fakeWikimedia,
+	pageviewAnswer,
+	recordingCache,
+	rejectionOf,
+} from './fixtures';
 
 const BASE = 'https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article';
-const NOW = at('2026-10-26T12:00:00Z');
-const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
-const DE: WikipediaArticle = { language: 'de', title: 'Beispielband' };
-const JA: WikipediaArticle = { language: 'ja', title: 'サンプル' };
-
-const MONTHS = pageviewAnswer([
-	['20260701', 100],
-	['20260801', 1000],
-	['20260901', 300],
-]);
-
-/** Answers by the edition named in the URL. */
-function byEdition(table: Record<string, unknown>): (call: JsonCall) => unknown {
-	return (call) => {
-		const lang = /per-article\/([a-z-]+)\.wikipedia\//.exec(call.url)?.[1] ?? '';
-		if (!(lang in table)) throw new Error(`unexpected edition in ${call.url}`);
-		const answer = table[lang];
-		if (answer instanceof Error) throw answer;
-		return answer;
-	};
-}
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -103,14 +92,39 @@ describe('getPageviews', () => {
 		);
 	});
 
+	it('takes both publishing lags from the configuration, and a per-call lag over them', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const wikipedia = createWikipediaClient({
+			wikimedia: wikimedia.client,
+			now: () => NOW,
+			pageviews: { monthPublishLagDays: 40, dayPublishLagDays: 5 },
+		});
+		const windowOf = (index: number): string | undefined =>
+			wikimedia.json[index]?.url.split('/The_Example_Band/')[1];
+		// 40 days before 2026-10-26 is in September: August is the last full published month
+		// (the default lag of 3 days would give September).
+		await wikipedia.getPageviews(EN);
+		expect(windowOf(0)).toBe('monthly/20150701/20260831');
+		// 5 days back instead of the default 2.
+		await wikipedia.getPageviews(EN, { window: { kind: 'days', count: 7 } });
+		expect(windowOf(1)).toBe('daily/20261015/20261021');
+		await wikipedia.getPageviews(EN, {
+			window: { kind: 'days', count: 7 },
+			dayPublishLagDays: 0,
+		});
+		expect(windowOf(2)).toBe('daily/20261020/20261026');
+		await wikipedia.getPageviews(EN, { monthPublishLagDays: 0 });
+		expect(windowOf(3)).toBe('monthly/20150701/20260930');
+	});
+
 	it('escapes the title as one path segment', async () => {
 		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-		await wikipedia.getPageviews({ language: 'en', title: 'AC/DC' });
+		await wikipedia.getPageviews({ language: 'en', title: 'Sample/Band' });
 		await wikipedia.getPageviews(JA);
 		await wikipedia.getPageviews({ language: 'en', title: 'Who? (band)' });
 		expect(wikimedia.json.map((call) => call.url.split('/user/')[1]?.split('/monthly/')[0])).toEqual([
-			'AC%2FDC',
+			'Sample%2FBand',
 			'%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB',
 			'Who%3F_(band)',
 		]);
@@ -124,6 +138,8 @@ describe('getPageviews', () => {
 					{ timestamp: '2026080100', views: '7' },
 					{ timestamp: '2026090100' },
 					{ timestamp: 'soon', views: 1000 },
+					// A day that does not open the stamp is no day of the series.
+					{ timestamp: 'x2026120100', views: 1000 },
 					{ views: 1000 },
 					null,
 					{ timestamp: '2026100100', views: Number.NaN },
@@ -348,185 +364,6 @@ describe('getPageviews: the series names what was read', () => {
 		expectTypeOf(series.agent).toEqualTypeOf<WikipediaPageviewAgent>();
 		expect([series.access, series.agent]).toEqual(['mobile-app', 'spider']);
 	});
-
-	it('passes a low priority to the gate', async () => {
-		const wikimedia = fakeWikimedia({ json: () => MONTHS });
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-		await wikipedia.getPageviewTotal([EN, DE], { priority: 'low' });
-		expect(wikimedia.json.map((call) => call.options)).toEqual([
-			{ priority: 'low', ticket: { kind: 'queue-ticket' } },
-			{ priority: 'low', ticket: { kind: 'queue-ticket' } },
-		]);
-		// One ticket for both editions of the call: it keeps its place between them.
-		expect(wikimedia.json[0]?.options?.ticket).toBe(wikimedia.json[1]?.options?.ticket);
-	});
-});
-
-describe('getPageviewTotal', () => {
-	it('sums the editions and lists them in input order', async () => {
-		const wikimedia = fakeWikimedia({
-			json: byEdition({
-				en: MONTHS,
-				de: pageviewAnswer([
-					['20260801', 10],
-					['20260901', 20],
-				]),
-				ja: null,
-			}),
-		});
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-
-		const total = await wikipedia.getPageviewTotal([JA, EN, DE]);
-
-		expect(total).toEqual({
-			total: 1430,
-			window: { start: '20150701', end: '20260930', granularity: 'monthly' },
-			editions: [
-				{ article: JA, total: 0 },
-				{ article: EN, total: 1400 },
-				{ article: DE, total: 30 },
-			],
-		});
-	});
-
-	it('counts the same article once and two titles of one edition twice', async () => {
-		const wikimedia = fakeWikimedia({ json: () => MONTHS });
-		const wikipedia = createWikipediaClient({
-			wikimedia: wikimedia.client,
-			now: () => NOW,
-			cache: false,
-		});
-
-		const total = await wikipedia.getPageviewTotal([
-			EN,
-			{ language: 'en', title: 'The_Example_Band' },
-			{ language: 'en', title: ' The Example Band ' },
-			{ language: 'en', title: 'The Example Band (album)' },
-		]);
-
-		expect(total.total).toBe(2800);
-		expect(total.editions.map((edition) => edition.article.title)).toEqual([
-			'The Example Band',
-			'The Example Band (album)',
-		]);
-		expect(wikimedia.json).toHaveLength(2);
-	});
-
-	it('is 0 without a request for an empty list, and 0 when no edition has data', async () => {
-		const wikimedia = fakeWikimedia({ json: () => null });
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-		expect(await wikipedia.getPageviewTotal([])).toEqual({
-			total: 0,
-			window: { start: '20150701', end: '20260930', granularity: 'monthly' },
-			editions: [],
-		});
-		expect(wikimedia.json).toEqual([]);
-		expect((await wikipedia.getPageviewTotal([EN, DE])).total).toBe(0);
-	});
-
-	it('validates every article before the first request', async () => {
-		const wikimedia = fakeWikimedia({ json: () => MONTHS });
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-		expect(
-			await rejectionOf(wikipedia.getPageviewTotal([EN, { language: 'DE', title: 'X' }])),
-		).toBeInstanceOf(TypeError);
-		expect(wikimedia.json).toEqual([]);
-	});
-
-	it('sends the next edition only after the one before it settled', async () => {
-		const gates: Deferred<unknown>[] = [];
-		const wikimedia = fakeWikimedia({
-			json: () => {
-				const gate = deferred<unknown>();
-				gates.push(gate);
-				return gate.promise;
-			},
-		});
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-
-		const pending = wikipedia.getPageviewTotal([EN, DE, JA]);
-		await flush();
-		expect(wikimedia.json.map((call) => call.url.split('/')[8])).toEqual(['en.wikipedia']);
-
-		gates[0]?.resolve(MONTHS);
-		await flush();
-		expect(wikimedia.json.map((call) => call.url.split('/')[8])).toEqual([
-			'en.wikipedia',
-			'de.wikipedia',
-		]);
-		await flush();
-		expect(wikimedia.json).toHaveLength(2);
-
-		gates[1]?.resolve(MONTHS);
-		await flush();
-		expect(wikimedia.json).toHaveLength(3);
-		gates[2]?.resolve(MONTHS);
-
-		expect((await pending).total).toBe(4200);
-		expect(wikimedia.maxInFlight()).toBe(1);
-	});
-
-	it('rejects for a failed edition, sends nothing after it, and a retry asks only for the rest', async () => {
-		const failure = new RateLimitError('synthetic', {
-			provider: 'wikimedia',
-			status: 429,
-			url: 'https://x.test/',
-		});
-		const table: Record<string, unknown> = { en: MONTHS, de: failure, ja: MONTHS };
-		const wikimedia = fakeWikimedia({ json: byEdition(table) });
-		const cache = recordingCache();
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
-		const editions = () => wikimedia.json.map((call) => call.url.split('/')[8]);
-
-		expect(await rejectionOf(wikipedia.getPageviewTotal([EN, DE, JA]))).toBe(failure);
-		expect(editions()).toEqual(['en.wikipedia', 'de.wikipedia']);
-		expect(cache.keys()).toEqual([
-			'wikipedia:pageviews:v1:en:The Example Band:all-access:user:monthly:20150701:20260930',
-		]);
-
-		table.de = pageviewAnswer([['20260901', 5]]);
-		const total = await wikipedia.getPageviewTotal([EN, DE, JA]);
-		expect(total.total).toBe(2805);
-		expect(editions()).toEqual(['en.wikipedia', 'de.wikipedia', 'de.wikipedia', 'ja.wikipedia']);
-	});
-
-	it('uses one window for every edition when the clock crosses a month mid-call', async () => {
-		// The first read of the clock is inside October's lag, any later one is past it.
-		const clock = vi
-			.fn<() => number>()
-			.mockReturnValueOnce(at('2026-10-03T23:59:59Z'))
-			.mockReturnValue(at('2026-10-04T00:00:30Z'));
-		const wikimedia = fakeWikimedia({ json: () => MONTHS });
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: clock });
-
-		const total = await wikipedia.getPageviewTotal([EN, DE, JA]);
-
-		expect(clock).toHaveBeenCalledTimes(1);
-		expect(total.window.end).toBe('20260831');
-		expect(wikimedia.json.map((call) => call.url.split('/').pop())).toEqual([
-			'20260831',
-			'20260831',
-			'20260831',
-		]);
-	});
-
-	it('gives "no number" instead of 0 or a failure with one line of caller code', async () => {
-		const figure = (client: ReturnType<typeof createWikipediaClient>) =>
-			client
-				.getPageviewTotal([EN, DE])
-				.then((result) => (result.total > 0 ? result.total : null))
-				.catch(() => null);
-		const none = fakeWikimedia({ json: () => null });
-		const failing = fakeWikimedia({
-			json: () => {
-				throw new Error('synthetic');
-			},
-		});
-		const some = fakeWikimedia({ json: () => MONTHS });
-		expect(await figure(createWikipediaClient({ wikimedia: none.client, now: () => NOW }))).toBeNull();
-		expect(await figure(createWikipediaClient({ wikimedia: failing.client, now: () => NOW }))).toBeNull();
-		expect(await figure(createWikipediaClient({ wikimedia: some.client, now: () => NOW }))).toBe(2800);
-	});
 });
 
 describe('pageviews through the real Wikimedia client', () => {
@@ -588,46 +425,37 @@ describe('pageviews through the real Wikimedia client', () => {
 	});
 });
 
-describe('getPageviewSpike: access and agent', () => {
-	it('reads the client defaults without a per-call value', async () => {
-		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
-		const wikipedia = createWikipediaClient({
-			wikimedia: wikimedia.client,
-			now: () => NOW,
-			pageviews: { access: 'desktop', agent: 'all-agents' },
+describe('pageview reads: a per-call now', () => {
+	it('resolves the window from the instant the call names instead of the client clock', async () => {
+		const wikimedia = fakeWikimedia({ json: () => MONTHS });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		await wikipedia.getPageviews(EN, { window: { kind: 'days', count: 3 } });
+		await wikipedia.getPageviews(EN, {
+			window: { kind: 'days', count: 3 },
+			now: at('2026-01-10T00:00:00Z'),
 		});
-		await wikipedia.getPageviewSpike([EN]);
-		expect(wikimedia.json.map((call) => call.url)).toEqual([
-			expect.stringContaining('/en.wikipedia/desktop/all-agents/The_Example_Band/daily/'),
+		await wikipedia.getPageviewTotal([EN], {
+			window: { kind: 'months', count: 1 },
+			now: at('2025-03-15T00:00:00Z'),
+		});
+		await wikipedia.getPageviewSpike([EN], { leadInDays: 0, now: at('2026-01-10T00:00:00Z') });
+		expect(wikimedia.json.map((call) => call.url.split('/The_Example_Band/')[1])).toEqual([
+			'daily/20261022/20261024',
+			'daily/20260106/20260108',
+			'monthly/20250201/20250228',
+			'daily/20251110/20260108',
 		]);
 	});
 
-	it('honours a per-call access and agent, in the request and in the cache key', async () => {
-		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
-		const cache = recordingCache();
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
-
-		await wikipedia.getPageviewSpike([EN]);
-		await wikipedia.getPageviewSpike([EN], { access: 'mobile-web', agent: 'spider' });
-		await wikipedia.getPageviewSpike([EN], { access: 'mobile-web', agent: 'spider' });
-
-		const urls = wikimedia.json.map((call) => call.url);
-		expect(urls).toHaveLength(2);
-		expect(urls[0]).toContain('/en.wikipedia/all-access/user/The_Example_Band/daily/');
-		expect(urls[1]).toContain('/en.wikipedia/mobile-web/spider/The_Example_Band/daily/');
-	});
-
-	it('rejects an unknown per-call access or agent with TypeError before any request', async () => {
-		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-		expect(
-			await rejectionOf(
-				wikipedia.getPageviewSpike([EN], { access: 'tablet' as WikipediaPageviewAccess }),
-			),
-		).toBeInstanceOf(TypeError);
-		expect(
-			await rejectionOf(wikipedia.getPageviewSpike([EN], { agent: 'robot' as WikipediaPageviewAgent })),
-		).toBeInstanceOf(TypeError);
-		expect(wikimedia.json).toEqual([]);
-	});
+	it.each([Number.NaN, Number.POSITIVE_INFINITY, '2026-01-10'])(
+		'rejects %s with RangeError',
+		async (value) => {
+			const wikimedia = fakeWikimedia({ json: () => MONTHS });
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+			expect(await rejectionOf(wikipedia.getPageviews(EN, { now: value as never }))).toBeInstanceOf(
+				RangeError,
+			);
+			expect(wikimedia.json).toHaveLength(0);
+		},
+	);
 });

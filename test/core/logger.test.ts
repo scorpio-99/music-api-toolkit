@@ -1,5 +1,7 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { safeLogger, silentLogger, type Logger } from '../../src/core/internal';
+import { expectNoUnhandledRejection } from './helpers';
 
 describe('safeLogger', () => {
 	it('passes message and context through to both methods', () => {
@@ -34,10 +36,7 @@ describe('safeLogger', () => {
 	});
 
 	it('swallows a throw, a rejection, a missing method and a throwing getter', async () => {
-		const unhandled: unknown[] = [];
-		const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
-		process.on('unhandledRejection', onUnhandled);
-		try {
+		await expectNoUnhandledRejection(() => {
 			// An `async` logger: not what the type asks for, and what a caller writes anyway.
 			const rejecting: unknown = {
 				debug: async () => Promise.reject(new Error('debug rejected')),
@@ -53,6 +52,11 @@ describe('safeLogger', () => {
 				// eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the shape under test
 				warn: async () => Promise.reject('a string'),
 			};
+			// Async methods made in another realm (an iframe, a `vm` context): their promises are
+			// no instance of this realm's `Promise`, and they still reject.
+			const foreign = runInNewContext(
+				'({ debug: async () => { throw new Error("foreign debug"); }, warn: async () => { throw new Error("foreign warn"); } })',
+			) as Logger;
 			const hostile: Logger[] = [
 				{
 					debug: () => {
@@ -70,17 +74,13 @@ describe('safeLogger', () => {
 					},
 				}),
 				odd as Logger,
+				foreign,
 			];
 			for (const logger of hostile) {
 				const safe = safeLogger(logger);
 				expect(() => safe.debug('x', { a: 1 })).not.toThrow();
 				expect(() => safe.warn('y')).not.toThrow();
 			}
-			// Unhandled rejections are reported after the microtask queue drains.
-			await new Promise((resolve) => setTimeout(resolve, 20));
-			expect(unhandled).toEqual([]);
-		} finally {
-			process.off('unhandledRejection', onUnhandled);
-		}
+		});
 	});
 });

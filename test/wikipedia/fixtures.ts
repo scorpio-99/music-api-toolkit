@@ -1,5 +1,7 @@
-import type { Cache, CachePeek, CacheWrapOptions } from '../../src/core/index';
+import { RateLimitError, type Cache, type CachePeek, type CacheWrapOptions } from '../../src/core/index';
+import { DAY_MS } from '../core/helpers';
 import type { WikimediaClient, WikimediaReadOptions } from '../../src/wikimedia/index';
+import { createWikipediaClient } from '../../src/wikipedia/index';
 import type {
 	WikipediaArticle,
 	WikipediaPageviewSeries,
@@ -165,8 +167,6 @@ export function paragraphs(...texts: string[]): string {
 
 // --- Pageview answers ----------------------------------------------------------------------
 
-const DAY_MS = 86_400_000;
-
 function toMs(day: string): number {
 	return Date.UTC(Number(day.slice(0, 4)), Number(day.slice(4, 6)) - 1, Number(day.slice(6, 8)));
 }
@@ -182,13 +182,34 @@ export function daysBetween(start: string, end: string): string[] {
 	return days;
 }
 
-/** A pageview answer: one item per `[day, views]` pair. */
-export function pageviewAnswer(points: readonly (readonly [string, unknown])[]): unknown {
+export interface PageviewAnswerInit {
+	/** The edition, as in the request path (`en.wikipedia`). */
+	project?: string;
+	/** The title in its underscore form. */
+	article?: string;
+	/** Default: `monthly` when every day is the first of a month, else `daily`. */
+	granularity?: 'daily' | 'monthly';
+	access?: string;
+	agent?: string;
+}
+
+/** A pageview answer in the per-article endpoint's item shape: one item per `[day, views]`
+ *  pair, the hour of the stamp `00` as the endpoint sends it for daily and monthly buckets. */
+export function pageviewAnswer(
+	points: readonly (readonly [string, unknown])[],
+	init: PageviewAnswerInit = {},
+): unknown {
+	const granularity =
+		init.granularity ??
+		(points.length > 0 && points.every(([day]) => day.endsWith('01')) ? 'monthly' : 'daily');
 	return {
 		items: points.map(([day, views]) => ({
-			project: 'xx.wikipedia',
-			article: 'Synthetic',
+			project: init.project ?? 'en.wikipedia',
+			article: init.article ?? 'The_Example_Band',
+			granularity,
 			timestamp: `${day}00`,
+			access: init.access ?? 'all-access',
+			agent: init.agent ?? 'user',
 			views,
 		})),
 	};
@@ -220,11 +241,57 @@ export function at(iso: string): number {
 	return new Date(iso).getTime();
 }
 
-export async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
-	try {
-		await promise;
-	} catch (error) {
-		return error;
-	}
-	throw new Error('expected a rejection');
+export { rejectionOf } from '../core/helpers';
+
+// --- Shared articles, clock and answers ----------------------------------------------------
+
+/** The client clock of most tests: late October, so the last full published month is September. */
+export const NOW = at('2026-10-26T12:00:00Z');
+export const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
+export const DE: WikipediaArticle = { language: 'de', title: 'Beispielband' };
+/** Three months of views, 1400 in all. */
+export const MONTHS = pageviewAnswer([
+	['20260701', 100],
+	['20260801', 1000],
+	['20260901', 300],
+]);
+/** The three months of `MONTHS` as a closed range: a window that stays the same however far the
+ *  clock moves (the default all-time window moves on with it, and so does its cache key). */
+export const CLOSED_MONTHS = {
+	kind: 'range',
+	start: '20260701',
+	end: '20260930',
+	granularity: 'monthly',
+} as const;
+
+/** The failure of a throttled Wikimedia request. */
+export function throttled(): RateLimitError {
+	return new RateLimitError('wikimedia: throttled', {
+		provider: 'wikimedia',
+		status: 429,
+		url: 'https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article',
+	});
+}
+export const JA: WikipediaArticle = { language: 'ja', title: 'サンプル' };
+
+/** A pageview route that answers by the edition named in the URL; an `Error` entry fails it. */
+export function byEdition(table: Record<string, unknown>): (call: JsonCall) => unknown {
+	return (call) => {
+		const language = /per-article\/([a-z-]+)\.wikipedia\//.exec(call.url)?.[1] ?? '';
+		if (!(language in table)) throw new Error(`unexpected edition in ${call.url}`);
+		const answer = table[language];
+		if (answer instanceof Error) throw answer;
+		return answer;
+	};
+}
+
+/** A client whose every extract read answers a full biography under the title asked for, and
+ *  whose every pageview read answers 5 views. */
+export function textWorld(config: Partial<Parameters<typeof createWikipediaClient>[0]> = {}) {
+	const wikimedia = fakeWikimedia({
+		action: (call) => extractAnswer({ title: call.params.titles ?? '', html: paragraphs(prose(4)) }),
+		json: () => pageviewAnswer([['20260901', 5]]),
+	});
+	const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW, ...config });
+	return { wikimedia, wikipedia };
 }

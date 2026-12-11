@@ -9,6 +9,13 @@ import { MBID_A, MBID_B, MBID_C, TEST_USER_AGENT, mbArtist } from './helpers';
 
 describe('pacing on real timers', () => {
 	it('keeps more than a second between request starts at the allowed floor', async () => {
+		// The first lookups of a process run the request path cold: compiled while measured, a
+		// late stamp shortens the gap the limiter kept. One lookup through another client warms
+		// that path first.
+		await createMusicBrainzClient({
+			userAgent: TEST_USER_AGENT,
+			fetch: async () => fakeResponse(mbArtist()),
+		}).getArtistUrlRelations(MBID_A);
 		// Several clients at different phases of the millisecond: the early end of a gap shows
 		// only where the first request falls late in a wall-clock millisecond.
 		await Promise.all(

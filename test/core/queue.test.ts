@@ -11,10 +11,7 @@ import {
 	type QueueTicket,
 	type Semaphore,
 } from '../../src/core/internal';
-
-async function tick(ms = 0): Promise<void> {
-	await vi.advanceTimersByTimeAsync(ms);
-}
+import { fastestRunMs, tick } from './helpers';
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -198,6 +195,10 @@ describe('aging: the bound on being passed over', () => {
 		await Promise.all(highs);
 	});
 
+	it('the default aging bound is ten seconds', () => {
+		expect(DEFAULT_AGING_MS).toBe(10_000);
+	});
+
 	it('is passed over without a bound when aging is off', async () => {
 		const semaphore = createSemaphore(1, { agingMs: false });
 		let release!: () => void;
@@ -344,20 +345,21 @@ describe('queue deadlines', () => {
 describe('queue cost', () => {
 	it('enqueues and drains tens of thousands of waiters of mixed priority in well under a second', async () => {
 		vi.useRealTimers();
-		const semaphore = createSemaphore(1, { agingMs: false });
-		let release!: () => void;
-		const blocker = semaphore.run(() => new Promise<void>((resolve) => (release = resolve)));
-		const started = performance.now();
-		const all: Promise<void>[] = [];
-		// The most urgent last: a sorted array shifted every insert to the front.
-		for (let index = 0; index < 40_000; index++) {
-			for (const priority of [2, 1, 0]) all.push(semaphore.run(async () => undefined, priority));
+		async function drain(): Promise<void> {
+			const semaphore = createSemaphore(1, { agingMs: false });
+			let release!: () => void;
+			const blocker = semaphore.run(() => new Promise<void>((resolve) => (release = resolve)));
+			const all: Promise<void>[] = [];
+			// The most urgent last: a sorted array shifted every insert to the front.
+			for (let index = 0; index < 40_000; index++) {
+				for (const priority of [2, 1, 0]) all.push(semaphore.run(async () => undefined, priority));
+			}
+			release();
+			await blocker;
+			await Promise.all(all);
 		}
-		release();
-		await blocker;
-		await Promise.all(all);
 		// A sorted array took 13 s to enqueue these; a heap per priority takes milliseconds. The
 		// bound is loose for slow CI machines.
-		expect(performance.now() - started).toBeLessThan(3_000);
-	});
+		expect(await fastestRunMs(drain, 3_000)).toBeLessThan(3_000);
+	}, 30_000);
 });

@@ -242,6 +242,7 @@ describe('semaphore', () => {
 		await expect(two.run(async () => 'free')).resolves.toBe('free');
 		blocked.gate.resolve('');
 	});
+
 	it('a system clock set back does not extend a pause', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(10_000_000);

@@ -3,32 +3,34 @@ import { decodeHtmlEntities, foldName } from '../../src/core/internal';
 
 describe('text', () => {
 	it('foldName strips diacritics, case and outer whitespace', () => {
-		expect(foldName('Beyoncé')).toBe('beyonce');
-		expect(foldName('beyonce ')).toBe(foldName('Beyoncé'));
-		expect(foldName('  SIGUR RÓS\n')).toBe('sigur ros');
-		expect(foldName('Motörhead')).toBe('motorhead');
-		// Precomposed and decomposed spellings of one name fold to the same string.
-		expect(foldName('Björk')).toBe(foldName('Björk'));
+		expect(foldName('Noélie')).toBe('noelie');
+		expect(foldName('noelie ')).toBe(foldName('Noélie'));
+		expect(foldName('  KALDI RÓS\n')).toBe('kaldi ros');
+		expect(foldName('Strömvale')).toBe('stromvale');
+		// Precomposed and decomposed spellings of one name fold to the same string. Escaped, so
+		// that an editor normalising the file cannot make the two literals one.
+		expect(foldName('S\u00f6lva')).toBe(foldName('So\u0308lva'));
+		expect(foldName('So\u0308lva')).toBe('solva');
 	});
 
 	it('foldName keeps inner whitespace and punctuation', () => {
-		expect(foldName('AC/DC')).toBe('ac/dc');
-		expect(foldName("Guns N' Roses")).toBe("guns n' roses");
-		expect(foldName('The  National')).toBe('the  national');
-		expect(foldName('P!nk')).toBe('p!nk');
-		expect(foldName('The National')).not.toBe(foldName('TheNational'));
+		expect(foldName('EX/IT')).toBe('ex/it');
+		expect(foldName("Larks N' Lanterns")).toBe("larks n' lanterns");
+		expect(foldName('The  Meridian')).toBe('the  meridian');
+		expect(foldName('V!ola')).toBe('v!ola');
+		expect(foldName('The Meridian')).not.toBe(foldName('TheMeridian'));
 	});
 
 	it('foldName leaves non-Latin scripts intact', () => {
-		expect(foldName('椎名林檎')).toBe('椎名林檎');
-		expect(foldName('椎名林檎')).not.toBe(foldName('宇多田ヒカル'));
-		expect(foldName('Кино')).toBe('кино');
+		expect(foldName('夜の街')).toBe('夜の街');
+		expect(foldName('夜の街')).not.toBe(foldName('ひかりの歌'));
+		expect(foldName('Пример')).toBe('пример');
 		expect(foldName('')).toBe('');
 	});
 
 	it('decodes decimal and hex references, astral included', () => {
-		expect(decodeHtmlEntities('Beyonc&#233;')).toBe('Beyoncé');
-		expect(decodeHtmlEntities('Beyonc&#xE9; &#xe9;')).toBe('Beyoncé é');
+		expect(decodeHtmlEntities('No&#233;lie')).toBe('Noélie');
+		expect(decodeHtmlEntities('No&#xE9;lie &#xe9;')).toBe('Noélie é');
 		expect(decodeHtmlEntities('Rock &#038; Roll')).toBe('Rock & Roll');
 		expect(decodeHtmlEntities('&#127925; &#x1F3B5;')).toBe('🎵 🎵');
 		expect(decodeHtmlEntities('&#8217;')).toBe('’');
@@ -74,7 +76,7 @@ describe('text', () => {
 
 	it('text without entities is returned unchanged', () => {
 		expect(decodeHtmlEntities('Plain text, no entity.')).toBe('Plain text, no entity.');
-		expect(decodeHtmlEntities('Tom & Jerry &; &#; &#x;')).toBe('Tom & Jerry &; &#; &#x;');
+		expect(decodeHtmlEntities('Salt & Pepper &; &#; &#x;')).toBe('Salt & Pepper &; &#; &#x;');
 		expect(decodeHtmlEntities('')).toBe('');
 	});
 });

@@ -132,6 +132,26 @@ describe('errors', () => {
 		expect((new NetworkError('failed', { cause: hostile }).cause as Error).name).toBe('Odd');
 	});
 
+	it('a summarised cause keeps the cause and four levels of its own causes, no deeper', () => {
+		let chain: Error | undefined;
+		for (let level = 7; level >= 1; level--) chain = new Error(`level ${level}`, { cause: chain });
+		const kept: string[] = [];
+		for (
+			let link: unknown = new NetworkError('failed', { cause: chain }).cause;
+			link instanceof Error;
+			link = link.cause
+		) {
+			kept.push(link.message);
+		}
+		expect(kept).toEqual(['level 1', 'level 2', 'level 3', 'level 4', 'level 5']);
+	});
+
+	it('a function as cause is dropped; a number or boolean is kept as it is', () => {
+		expect(new NetworkError('failed', { cause: () => 'SECRETKEY123' }).cause).toBeUndefined();
+		expect(new NetworkError('failed', { cause: 42 }).cause).toBe(42);
+		expect(new NetworkError('failed', { cause: false }).cause).toBe(false);
+	});
+
 	it('an error stores its url redacted, whatever it is given', () => {
 		const url = 'https://user:secret@api.example.org/v2/events?apikey=secret#frag';
 		expect(new HttpError('m', { status: 500, url }).url).toBe('https://api.example.org/v2/events');

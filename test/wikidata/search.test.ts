@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ParseError, createMemoryCache } from '../../src/core/internal';
 import { externalIdKey } from '../../src/wikidata/keys';
 import { WikimediaApiError } from '../../src/wikimedia/index';
+import { expectNoUnhandledRejection } from '../core/helpers';
 import { createHarness, errorBody, rejectionOf, searchHit, searchNone } from './helpers';
 
 const APPLE_ID = '1000000001';
@@ -123,10 +124,7 @@ describe('findEntityByExternalId', () => {
 
 	it('a logger that throws or rejects does not fail the read it reports on', async () => {
 		vi.useFakeTimers();
-		const unhandled: unknown[] = [];
-		const onUnhandled = (reason: unknown) => unhandled.push(reason);
-		process.on('unhandledRejection', onUnhandled);
-		try {
+		await expectNoUnhandledRejection(async () => {
 			for (const debug of [
 				() => {
 					throw new Error('synthetic logger');
@@ -142,11 +140,7 @@ describe('findEntityByExternalId', () => {
 				await vi.advanceTimersByTimeAsync(1_000);
 				expect(await read).toEqual({ qid: 'Q9000001', sitelinkCount: 5 });
 			}
-			await vi.advanceTimersByTimeAsync(0);
-			expect(unhandled).toEqual([]);
-		} finally {
-			process.off('unhandledRejection', onUnhandled);
-		}
+		});
 	});
 
 	it('gives up on a busy backend after two retries', async () => {
@@ -168,16 +162,32 @@ describe('findEntityByExternalId', () => {
 		expect(harness.requests).toHaveLength(1);
 	});
 
-	it.each(['1000 0001', '1000"0001', '1000|0001', 'a=b', '', 'x y'])(
-		'rejects the value %j without a request',
-		async (value) => {
-			const harness = createHarness(() => searchNone());
-			expect(await rejectionOf(harness.wikidata.findEntityByExternalId('P2850', value))).toBeInstanceOf(
-				TypeError,
-			);
-			expect(harness.requests).toHaveLength(0);
-		},
-	);
+	// Everything the search syntax could read as an operator, a second term or a quote.
+	it.each([
+		'1000 0001',
+		'1000"0001',
+		'1000|0001',
+		'a=b',
+		'',
+		'x y',
+		'1000*',
+		'1000\\0001',
+		'(1000)',
+		'1000~',
+		'!1000',
+		'+1000',
+		'1000\n0001',
+		'1000\t0001',
+		'10\u00e900',
+		"1000'0001",
+		'1000&0001',
+	])('rejects the value %j without a request', async (value) => {
+		const harness = createHarness(() => searchNone());
+		expect(await rejectionOf(harness.wikidata.findEntityByExternalId('P2850', value))).toBeInstanceOf(
+			TypeError,
+		);
+		expect(harness.requests).toHaveLength(0);
+	});
 
 	it('rejects a property that is not a property id without a request', async () => {
 		const harness = createHarness(() => searchNone());
@@ -331,9 +341,21 @@ describe('searchEntities', () => {
 		expect(await rejectionOf(harness.wikidata.searchEntities('x', { language: 'EN|de' }))).toBeInstanceOf(
 			TypeError,
 		);
+		for (const limit of [0, 51, 1.5]) {
+			expect(
+				await rejectionOf(harness.wikidata.searchEntities('x', { language: 'en', limit })),
+				String(limit),
+			).toBeInstanceOf(RangeError);
+		}
 		expect(
-			await rejectionOf(harness.wikidata.searchEntities('x', { language: 'en', limit: 0 })),
-		).toBeInstanceOf(RangeError);
+			await rejectionOf(harness.wikidata.searchEntities(42 as never, { language: 'en' })),
+		).toBeInstanceOf(TypeError);
 		expect(harness.requests).toHaveLength(0);
+	});
+
+	it('asks for up to 50 candidates, the most the service gives an anonymous client', async () => {
+		const harness = createHarness(() => ({ body: { search: [] } }));
+		await harness.wikidata.searchEntities('x', { language: 'en', limit: 50 });
+		expect(harness.requests[0]?.get('limit')).toBe('50');
 	});
 });

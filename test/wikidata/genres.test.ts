@@ -61,6 +61,17 @@ describe('getGenres', () => {
 		).toBeInstanceOf(RangeError);
 	});
 
+	it('rejects a language list that is missing or empty without a request', async () => {
+		const harness = createHarness(() => claims('P136'));
+		for (const options of [{}, { languages: [] }, { languages: 'en' }]) {
+			expect(
+				await rejectionOf(harness.wikidata.getGenres('Q9000001', options as never)),
+				JSON.stringify(options),
+			).toBeInstanceOf(TypeError);
+		}
+		expect(harness.requests).toHaveLength(0);
+	});
+
 	it('sends no label request for an item without genres', async () => {
 		const harness = createHarness(() => claims('P136'));
 		expect(await harness.wikidata.getGenres('Q9000001', { languages: ['en'] })).toEqual([]);

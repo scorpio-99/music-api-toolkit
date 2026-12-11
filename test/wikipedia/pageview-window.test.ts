@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WIKIPEDIA_PAGEVIEWS_FIRST_DAY, resolveWikipediaPageviewWindow } from '../../src/wikipedia/index';
 import { at } from './fixtures';
 
@@ -175,5 +175,47 @@ describe('resolveWikipediaPageviewWindow: range', () => {
 		expect(() =>
 			resolveWikipediaPageviewWindow({ kind: 'range', start, end, granularity: 'daily' }, now),
 		).toThrow(RangeError);
+	});
+});
+
+describe('resolveWikipediaPageviewWindow: the runtime zone', () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	// The API's buckets are UTC days. West of UTC a local reading of UTC midnight is the day
+	// before; east of it, an instant late in the UTC day is already the next one. Both sides,
+	// whatever zone the suite itself runs in.
+	it.each([
+		['America/Los_Angeles', 1],
+		['Pacific/Kiritimati', -1],
+	])('reads every date in UTC under %s', (zone, sign) => {
+		vi.stubEnv('TZ', zone);
+		// Proof that the zone took effect: under UTC this test would mean nothing.
+		expect(Math.sign(new Date(2026, 9, 3).getTimezoneOffset())).toBe(sign);
+
+		expect(resolveWikipediaPageviewWindow({ kind: 'all-time' }, at('2026-10-03T23:30:00Z')).end).toBe(
+			'20260831',
+		);
+		expect(resolveWikipediaPageviewWindow({ kind: 'all-time' }, at('2026-10-04T00:00:00Z')).end).toBe(
+			'20260930',
+		);
+		expect(
+			resolveWikipediaPageviewWindow({ kind: 'months', count: 12 }, at('2026-01-04T00:00:00Z')),
+		).toEqual({ start: '20250101', end: '20251231', granularity: 'monthly' });
+		expect(
+			resolveWikipediaPageviewWindow({ kind: 'days', count: 2 }, at('2024-03-02T00:00:00Z')),
+		).toEqual({ start: '20240228', end: '20240229', granularity: 'daily' });
+		expect(
+			resolveWikipediaPageviewWindow({ kind: 'days', count: 1 }, at('2024-03-02T23:59:59Z'), {
+				dayPublishLagDays: 0,
+			}),
+		).toEqual({ start: '20240302', end: '20240302', granularity: 'daily' });
+		expect(
+			resolveWikipediaPageviewWindow(
+				{ kind: 'range', start: '20240101', end: '20240131', granularity: 'daily' },
+				at('2026-10-26T00:00:00Z'),
+			),
+		).toEqual({ start: '20240101', end: '20240131', granularity: 'daily' });
 	});
 });

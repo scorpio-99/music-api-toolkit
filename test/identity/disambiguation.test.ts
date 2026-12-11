@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createIdentityBridge, disambiguateIdentitySameNameWith } from '../../src/identity/index';
 import type { WikidataClient, WikidataExternalIdMatch } from '../../src/wikidata/index';
-import { createWorld, errorBody, searchHit, searchNone } from './fixtures';
+import { DB_ERROR, createWorld, errorBody, searchHit, searchNone } from './fixtures';
 
 interface Entry {
 	name: string;
@@ -211,7 +211,7 @@ describe('disambiguateSameName on the bridge', () => {
 		const world = createWorld({
 			'search:P2850=1000000001': searchHit('Q9000001', 3),
 			'search:P2850=1000000002': searchHit('Q9000002', 80),
-			'search:P2850=1000000003': errorBody('internal_api_error_DBQueryError'),
+			'search:P2850=1000000003': errorBody(DB_ERROR),
 			'search:P2850=1000000004': searchNone(),
 		});
 		const artists = [

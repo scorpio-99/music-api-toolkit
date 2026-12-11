@@ -89,6 +89,8 @@ describe('assertBaseUrl', () => {
 			'https://api.example.org:65536',
 			'https://api.example.org:x',
 			'https://[zz]/',
+			// An IPv4 address in brackets: brackets hold an IPv6 literal only.
+			'https://[192.0.2.10]/',
 			'https://api.example.org/a//b',
 			'https://api.example.org/a/../b',
 			'https://api.example.org/./b',

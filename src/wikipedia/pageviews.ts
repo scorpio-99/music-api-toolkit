@@ -326,7 +326,6 @@ export async function getPageviewSpike(
 	const leadInDays = resolveSpikeLeadInDays(options?.leadInDays);
 	const list = distinct(articles);
 	const call = callReadOf(options);
-	if (list.length === 0) return null;
 	// The window is the measure's own: both periods and, in front of them, the days that show
 	// the article existed when the baseline began. Without those, one day without views at the
 	// baseline's start would read as "too young". Which traffic is counted is the caller's
@@ -337,5 +336,7 @@ export async function getPageviewSpike(
 		agent: options?.agent,
 		now: options?.now,
 	});
+	// After the options are checked: a wrong one is refused for an empty list too.
+	if (list.length === 0) return null;
 	return measureResolvedSpike(await readEach(context, list, read, call), spike);
 }

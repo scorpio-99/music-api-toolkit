@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError, type Cache } from '../../src/core/internal';
 import { createWikidataClient } from '../../src/wikidata/index';
+import { sitelinksKey } from '../../src/wikidata/keys';
 import {
 	createWikimediaClient,
 	wikipediaEditionLanguage,
@@ -20,6 +21,12 @@ import {
 } from './helpers';
 
 const Q = 'Q9000001';
+
+/** Answers every asked id with one English article. */
+function sitelinksForEvery(params: URLSearchParams) {
+	const ids = (params.get('ids') ?? '').split('|');
+	return entities(Object.fromEntries(ids.map((qid) => [qid, sitelinksOf({ enwiki: `Title of ${qid}` })])));
+}
 
 function answerEverything(params: URLSearchParams) {
 	switch (params.get('action')) {
@@ -92,6 +99,41 @@ describe('results of cached reads', () => {
 		const copy = await wikidata.getClaims(Q, 'P136');
 		expect(Object.isFrozen(copy)).toBe(true);
 		expect(Object.isFrozen(copy[0])).toBe(true);
+	});
+});
+
+describe('createWikidataClient', () => {
+	it('requires the Wikimedia client and a usable lifetime', () => {
+		expect(() => createWikidataClient({} as never)).toThrow(ConfigError);
+		expect(() => createWikidataClient({ wikimedia: {} } as never)).toThrow(
+			'wikidata: `wikimedia` is required',
+		);
+		const wikimedia = { action: async () => ({}) as never, getJson: async () => null };
+		for (const readsMs of [-1, Number.NaN, Number.POSITIVE_INFINITY, null, '7']) {
+			expect(() => createWikidataClient({ wikimedia, ttl: { readsMs: readsMs as never } })).toThrow(
+				ConfigError,
+			);
+		}
+		expect(() => createWikidataClient({ wikimedia, ttl: { readsMs: 0, maxStaleMs: 0 } })).not.toThrow();
+		expect(() => createWikidataClient({ wikimedia, ttl: { readsMs: undefined } })).not.toThrow();
+	});
+
+	it('refuses an option it does not read and a ttl that is no object, naming them', () => {
+		const wikimedia = { action: async () => ({}) as never, getJson: async () => null };
+		expect(() => createWikidataClient({ wikimedia, ttl: 5 } as never)).toThrow('`ttl`');
+		expect(() => createWikidataClient({ wikimedia, cacheTtl: 5 } as never)).toThrow('`cacheTtl`');
+		expect(() => createWikidataClient({ wikimedia, ttl: { reads: 5 } } as never)).toThrow('`ttl.reads`');
+	});
+
+	it('fetches every read and stores nothing with ttl.readsMs 0', async () => {
+		const harness = createHarness(sitelinksForEvery, { ttl: { readsMs: 0 } });
+		const read = () => harness.wikidata.getSitelinks(['Q9000001'], { languages: ['en'] });
+		await expect(read()).resolves.toEqual({
+			Q9000001: { qid: 'Q9000001', titles: { en: 'Title of Q9000001' } },
+		});
+		await read();
+		expect(harness.requests).toHaveLength(2);
+		expect(await harness.cache.peek(sitelinksKey('enwiki', 'Q9000001'))).toBeNull();
 	});
 });
 

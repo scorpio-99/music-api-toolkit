@@ -8,11 +8,13 @@ import {
 	type FetchLike,
 	type FetchResponseLike,
 } from '../../src/core/index';
-import { fakeResponse } from './helpers';
+import { fakeResponse, fastestRunMs } from './helpers';
 
 // A secret that travels in a HEADER is in no URL, so the URL cannot tell the summariser what
 // to look for: the caller names it. These tests read an error the way a crash reporter does.
 
+// An invented token of the JWT shape (header `{"alg":"ES256","kid":"ABC123"}`, payload
+// `{"iss":"TEAM123"}`, the signature the bytes of the word "signature"): no key signs it.
 const TOKEN = 'eyJhbGciOiJFUzI1NiIsImtpZCI6IkFCQzEyMyJ9.eyJpc3MiOiJURUFNMTIzIn0.c2lnbmF0dXJl-_x';
 const KEY = 'k3y/with+odd chars&more=1';
 const URL = 'https://api.example.org/v1/catalog/us/albums/1';
@@ -188,14 +190,9 @@ describe('secrets in errors', () => {
 		expect(redactText('saw AbCdEf123456 somewhere')).toBe('saw AbCdEf123456 somewhere');
 	});
 
-	it('stays linear on a long hostile message', () => {
-		const started = performance.now();
-		redactText(
-			`${'_'.repeat(200_000)}token ${'authorization'.repeat(20_000)} ${'Bearer '.repeat(30_000)}`,
-			URL,
-			[TOKEN],
-		);
-		expect(performance.now() - started).toBeLessThan(1_000);
+	it('stays linear on a long hostile message', async () => {
+		const hostile = `${'_'.repeat(200_000)}token ${'authorization'.repeat(20_000)} ${'Bearer '.repeat(30_000)}`;
+		expect(await fastestRunMs(() => redactText(hostile, URL, [TOKEN]), 1_000)).toBeLessThan(1_000);
 	});
 
 	it('takes the userinfo, the fragment and a form-encoded value of the request URL out of a foreign text', () => {
@@ -330,7 +327,9 @@ describe('requestJson and the secrets of a request', () => {
 			{},
 			'ok',
 			{ ok: true, status: 200 },
-			{ status: '200', headers: {} },
+			// Headers that work, so only the status type refuses it.
+			{ status: '200', headers: { get: () => null } },
+			{ status: 200, headers: {} },
 		];
 		for (const answer of answers) {
 			const error = await failure(async () => answer as FetchResponseLike);

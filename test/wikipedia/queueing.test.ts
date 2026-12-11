@@ -2,20 +2,26 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, createQueueTicket, isQueueTicket } from '../../src/core/internal';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import { createWikipediaClient, type WikipediaArticle } from '../../src/wikipedia/index';
-import { fakeResponse } from '../core/helpers';
-import { at, daysBetween, extractAnswer, fakeWikimedia, pageviewAnswer, paragraphs, prose } from './fixtures';
+import { DAY_MS, fakeResponse } from '../core/helpers';
+import {
+	DE,
+	EN,
+	NOW,
+	daysBetween,
+	extractAnswer,
+	fakeWikimedia,
+	pageviewAnswer,
+	paragraphs,
+	prose,
+} from './fixtures';
 
-const NOW = at('2026-10-26T12:00:00Z');
 const START = Date.parse('2030-01-01T00:00:00Z');
-const DAY_MS = 86_400_000;
-const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
-const DE: WikipediaArticle = { language: 'de', title: 'Beispielband' };
 const FR: WikipediaArticle = { language: 'fr', title: 'Groupe exemple' };
 /** Every day of the last months, 100 views each: enough for any spike window. */
 const DAYS = pageviewAnswer(daysBetween('20260601', '20261025').map((day) => [day, 100] as const));
-const MONTHS = pageviewAnswer([
-	['2026080100', 10],
-	['2026090100', 20],
+const TWO_MONTHS = pageviewAnswer([
+	['20260801', 10],
+	['20260901', 20],
 ]);
 
 afterEach(() => {
@@ -24,7 +30,7 @@ afterEach(() => {
 
 describe('one ticket per call', () => {
 	it('hands the same ticket of its own to every edition of a total, and a new one to the next call', async () => {
-		const wikimedia = fakeWikimedia({ json: () => MONTHS });
+		const wikimedia = fakeWikimedia({ json: () => TWO_MONTHS });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 		await wikipedia.getPageviewTotal([EN, DE, FR]);
 		await wikipedia.getPageviewTotal([EN, DE, FR], { totalStore: 'total', refresh: true });
@@ -38,7 +44,7 @@ describe('one ticket per call', () => {
 
 	it("takes the caller's ticket and queue bound to every request of every read", async () => {
 		const wikimedia = fakeWikimedia({
-			json: (call) => (call.url.includes('/daily/') ? DAYS : MONTHS),
+			json: (call) => (call.url.includes('/daily/') ? DAYS : TWO_MONTHS),
 			action: () => extractAnswer({ title: 'T', html: paragraphs(prose(30)) }),
 		});
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
@@ -57,7 +63,7 @@ describe('one ticket per call', () => {
 	});
 
 	it('passes maxQueueMs false through as "no bound"', async () => {
-		const wikimedia = fakeWikimedia({ json: () => MONTHS });
+		const wikimedia = fakeWikimedia({ json: () => TWO_MONTHS });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 		await wikipedia.getPageviews(EN, { maxQueueMs: false });
 		expect(wikimedia.json[0]?.options).toMatchObject({ maxQueueMs: false });
@@ -72,7 +78,7 @@ describe('one ticket per call', () => {
 		['maxQueueMs null', { maxQueueMs: null }, RangeError],
 	])('refuses %s on every read, before any request', async (_what, given, kind) => {
 		const wikimedia = fakeWikimedia({
-			json: () => MONTHS,
+			json: () => TWO_MONTHS,
 			action: () => extractAnswer({ title: 'T', html: '' }),
 		});
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
@@ -94,7 +100,7 @@ describe('calls issued together on the shipped limits', () => {
 			userAgent: 'example-app/1.0 (https://example.org/contact)',
 			fetch: () =>
 				new Promise((resolve) => {
-					setTimeout(() => resolve(fakeResponse({ body: MONTHS })), 100);
+					setTimeout(() => resolve(fakeResponse({ body: TWO_MONTHS })), 100);
 				}),
 		});
 		const wikipedia = createWikipediaClient({ wikimedia, now: () => NOW });
@@ -140,7 +146,7 @@ describe('the default cache', () => {
 		const wikimedia = fakeWikimedia({
 			json: () => {
 				if (down) throw new Error('the metrics endpoint is down');
-				return MONTHS;
+				return TWO_MONTHS;
 			},
 		});
 		const wikipedia = createWikipediaClient({

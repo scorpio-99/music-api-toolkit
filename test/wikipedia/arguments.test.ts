@@ -5,12 +5,8 @@ import {
 	measureWikipediaPageviewSpike,
 	resolveWikipediaPageviewWindow,
 	wikipediaArticleUrl,
-	type WikipediaArticle,
 } from '../../src/wikipedia/index';
-import { at, dailySeries, extractAnswer, fakeWikimedia, pageviewAnswer, rejectionOf } from './fixtures';
-
-const NOW = at('2026-10-26T12:00:00Z');
-const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
+import { EN, NOW, dailySeries, extractAnswer, fakeWikimedia, pageviewAnswer, rejectionOf } from './fixtures';
 
 function client(routes: Parameters<typeof fakeWikimedia>[0] = {}) {
 	const wikimedia = fakeWikimedia(routes);
@@ -45,7 +41,12 @@ describe('call arguments a JavaScript caller can get wrong', () => {
 	it('refuses an instant outside the range of a date, before any request', async () => {
 		const { wikipedia, wikimedia } = client();
 		for (const now of [Number.NaN, Number.POSITIVE_INFINITY, 1e20, -1e20, '1' as never]) {
-			expect(await rejectionOf(wikipedia.getPageviews(EN, { now }))).toBeInstanceOf(RangeError);
+			const error = await rejectionOf(wikipedia.getPageviews(EN, { now }));
+			expect(error).toBeInstanceOf(RangeError);
+			// The call's own option is named, with the value it was given.
+			expect((error as Error).message).toBe(
+				`wikipedia: \`now\` must be a finite number of epoch ms, got ${String(now)}.`,
+			);
 		}
 		expect(() => resolveWikipediaPageviewWindow({ kind: 'all-time' }, 1e20)).toThrow(RangeError);
 		expect(wikimedia.json).toHaveLength(0);
@@ -63,17 +64,23 @@ describe('call arguments a JavaScript caller can get wrong', () => {
 		const range = { kind: 'range', start: '20240101', end: '20240131', granularity: 'weekly' };
 		expect(() => resolveWikipediaPageviewWindow(range as never, NOW)).toThrow(RangeError);
 		expect(() => resolveWikipediaPageviewWindow({ kind: 'weeks' } as never, NOW)).toThrow(RangeError);
+		// The lag is refused by name, not later as a window outside the years it would lead to.
 		expect(() =>
 			resolveWikipediaPageviewWindow({ kind: 'days', count: 7 }, NOW, {
 				dayPublishLagDays: Number.NaN,
 			}),
-		).toThrow(RangeError);
+		).toThrow(new RangeError('wikipedia: `dayPublishLagDays` must be a non-negative number, got NaN.'));
 		expect(() =>
 			resolveWikipediaPageviewWindow({ kind: 'all-time' }, NOW, { monthPublishLagDays: -1 }),
-		).toThrow(RangeError);
+		).toThrow(new RangeError('wikipedia: `monthPublishLagDays` must be a non-negative number, got -1.'));
 		expect(() =>
 			resolveWikipediaPageviewWindow({ kind: 'all-time' }, NOW, { monthPublishLagDays: Number.NaN }),
-		).toThrow(RangeError);
+		).toThrow(new RangeError('wikipedia: `monthPublishLagDays` must be a non-negative number, got NaN.'));
+		expect(() =>
+			resolveWikipediaPageviewWindow({ kind: 'all-time' }, NOW, {
+				monthPublishLagDays: Number.POSITIVE_INFINITY,
+			}),
+		).toThrow(/`monthPublishLagDays` must be a non-negative number/);
 	});
 
 	it('refuses spike thresholds that are no number and a series window that is no day', () => {

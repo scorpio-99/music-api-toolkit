@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
 	ConfigError,
 	HttpError,
@@ -26,6 +26,7 @@ import {
 	uniqueSorted,
 	utf8Bytes,
 } from '../../src/core/internal';
+import { expectNoUnhandledRejection, platformTurns } from './helpers';
 
 function messageOf(run: () => unknown): string {
 	try {
@@ -112,14 +113,18 @@ describe('callSafely', () => {
 			(error) => seen.push(error),
 		);
 		callSafely(async () => Promise.reject(rejected));
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(seen).toEqual([thrown, rejected]);
+		// A thenable of another library that rejects through its callback.
+		const foreign = new Error('foreign');
+		callSafely(
+			() => ({ then: (_resolved: unknown, failed: (error: unknown) => void) => failed(foreign) }),
+			(error) => seen.push(error),
+		);
+		await platformTurns();
+		expect(seen).toEqual([thrown, foreign, rejected]);
 	});
 
 	it('a failing report goes nowhere', async () => {
-		const unhandled = vi.fn();
-		process.on('unhandledRejection', unhandled);
-		try {
+		await expectNoUnhandledRejection(() => {
 			callSafely(
 				() => {
 					throw new Error('first');
@@ -132,11 +137,7 @@ describe('callSafely', () => {
 				async () => Promise.reject(new Error('first')),
 				async () => Promise.reject(new Error('second')),
 			);
-			await new Promise((resolve) => setTimeout(resolve, 10));
-			expect(unhandled).not.toHaveBeenCalled();
-		} finally {
-			process.off('unhandledRejection', unhandled);
-		}
+		});
 	});
 });
 
