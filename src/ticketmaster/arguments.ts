@@ -1,19 +1,21 @@
-import { isQueueTicket, optionalObject, priorityRank } from '../core/internal';
+import {
+	checkedQueueTicket,
+	nonNegativeNumber,
+	optionalObject,
+	positiveInteger,
+	priorityRank,
+	queueBound,
+	rangeFailure,
+	typeFailure,
+	type Fail,
+} from '../core/internal';
+import { TICKETMASTER_PROVIDER } from './errors';
 import type { TicketmasterRetryOverride } from './model';
 
 /** The `Fail` of a call argument of a wrong shape: a `TypeError`. */
-export function argumentFailure(message: string): never {
-	throw new TypeError(`ticketmaster: ${message}`);
-}
-
-/** A wrong value as message text, whatever its type. */
-function shown(value: unknown): string {
-	if (typeof value === 'string') return JSON.stringify(value);
-	if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
-		return String(value);
-	}
-	return value === null ? 'null' : `a value of type ${typeof value}`;
-}
+export const argumentFailure: Fail = typeFailure(TICKETMASTER_PROVIDER);
+/** The `Fail` of a call argument out of its range: a `RangeError`. */
+const outOfRange: Fail = rangeFailure(TICKETMASTER_PROVIDER);
 
 const RETRY_OVERRIDE_FIELDS: readonly string[] = ['attempts', 'throttleAttempts', 'maxDelayMs'];
 
@@ -38,24 +40,10 @@ export function assertRetryOverride(
 	);
 	if (checked === undefined) return;
 	const { attempts, throttleAttempts, maxDelayMs } = checked as Record<string, unknown>;
-	for (const [name, value] of [
-		['attempts', attempts],
-		['throttleAttempts', throttleAttempts],
-	] as const) {
-		if (value !== undefined && (!Number.isInteger(value) || (value as number) < 1)) {
-			throw new RangeError(
-				`ticketmaster: \`retry.${name}\` must be a whole number of at least 1, got ${shown(value)}.`,
-			);
-		}
-	}
-	if (
-		maxDelayMs !== undefined &&
-		(typeof maxDelayMs !== 'number' || !Number.isFinite(maxDelayMs) || maxDelayMs < 0)
-	) {
-		throw new RangeError(
-			`ticketmaster: \`retry.maxDelayMs\` must be a non-negative number, got ${shown(maxDelayMs)}.`,
-		);
-	}
+	if (attempts !== undefined) positiveInteger(outOfRange, 'retry.attempts', attempts);
+	if (throttleAttempts !== undefined)
+		positiveInteger(outOfRange, 'retry.throttleAttempts', throttleAttempts);
+	if (maxDelayMs !== undefined) nonNegativeNumber(outOfRange, 'retry.maxDelayMs', maxDelayMs);
 }
 
 /**
@@ -77,18 +65,8 @@ export function assertReadOptions(options: unknown): void {
 	};
 	priorityRank(priority, 'ticketmaster');
 	assertRetryOverride(retry);
-	if (ticket !== undefined && !isQueueTicket(ticket)) {
-		throw new TypeError('ticketmaster: `ticket` must be a ticket from `createQueueTicket`.');
-	}
-	if (
-		maxQueueMs !== undefined &&
-		maxQueueMs !== false &&
-		!(typeof maxQueueMs === 'number' && maxQueueMs > 0)
-	) {
-		throw new RangeError(
-			`ticketmaster: \`maxQueueMs\` must be a positive number or false, got ${shown(maxQueueMs)}.`,
-		);
-	}
+	checkedQueueTicket(ticket, TICKETMASTER_PROVIDER);
+	if (maxQueueMs !== undefined) queueBound(outOfRange, 'maxQueueMs', maxQueueMs);
 	// The list reads' own collapse setting: an unknown field would leave the default in force.
 	if (collapseUpsells !== undefined && typeof collapseUpsells !== 'boolean') {
 		optionalObject(argumentFailure, 'collapseUpsells', collapseUpsells as object, COLLAPSE_UPSELL_FIELDS);

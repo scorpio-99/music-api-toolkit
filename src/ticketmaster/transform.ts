@@ -1,4 +1,4 @@
-import { isUuid } from '../core/internal';
+import { finiteNumberOf, isUuid } from '../core/internal';
 import { pickImage } from './images';
 import type {
 	TicketmasterAttraction,
@@ -35,10 +35,6 @@ const SLUG_SALES_WORD =
 
 function text(value: unknown): string | undefined {
 	return typeof value === 'string' && value !== '' ? value : undefined;
-}
-
-function finite(value: unknown): number | undefined {
-	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 /** A web address the result may carry: `http:` or `https:` only. Provider text is
@@ -140,8 +136,8 @@ function mbidsOf(links: TicketmasterRawExternalLinks | undefined): string[] {
 function toImage(raw: TicketmasterRawImage, url: string): TicketmasterImage {
 	return compact({
 		url,
-		width: finite(raw.width),
-		height: finite(raw.height),
+		width: finiteNumberOf(raw.width),
+		height: finiteNumberOf(raw.height),
 		ratio: text(raw.ratio),
 		fallback: typeof raw.fallback === 'boolean' ? raw.fallback : undefined,
 		attribution: text(raw.attribution),
@@ -200,7 +196,7 @@ export function toTicketmasterVenue(
 		// event does.
 		id: text(raw.id) ?? '',
 		images: toImages(raw.images, options?.images),
-		upcomingEventsTotal: finite(raw.upcomingEvents?._total),
+		upcomingEventsTotal: finiteNumberOf(raw.upcomingEvents?._total),
 	});
 }
 
@@ -235,7 +231,7 @@ export function toTicketmasterAttraction(
 		images: toImages(raw.images, options?.images),
 		mbids: mbidsOf(raw.externalLinks),
 		externalLinks: Object.keys(externalLinks).length === 0 ? undefined : externalLinks,
-		upcomingEventsTotal: finite(raw.upcomingEvents?._total),
+		upcomingEventsTotal: finiteNumberOf(raw.upcomingEvents?._total),
 	});
 }
 
@@ -286,8 +282,8 @@ function toPriceRanges(raw: TicketmasterRawEvent['priceRanges']): TicketmasterPr
 	const ranges: TicketmasterPriceRange[] = [];
 	for (const range of list(raw)) {
 		const currency = text(range?.currency);
-		const min = finite(range?.min);
-		const max = finite(range?.max);
+		const min = finiteNumberOf(range?.min);
+		const max = finiteNumberOf(range?.max);
 		if (currency === undefined || min === undefined || max === undefined) continue;
 		ranges.push(compact({ type: text(range.type), currency, min, max }));
 	}

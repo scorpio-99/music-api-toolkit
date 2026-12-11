@@ -5,14 +5,12 @@ import type {
 	TicketmasterReadOptions,
 	TicketmasterPage,
 } from './model';
-import { assertPageAllowed, pageInfo, pageSizeOf } from './paging';
+import { DEFAULT_SEARCH_PAGE_SIZE, assertPageAllowed, pageInfo, pageSizeOf } from './paging';
 import { pinSegment, resourceId } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawAttraction, TicketmasterRawCollection } from './raw';
 import { toTicketmasterAttraction } from './transform';
 import { requestOptionsOf } from './transport';
-
-const SEARCH_PAGE_SIZE = 20;
 
 export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 	const { config, transport, store, keys } = context;
@@ -22,7 +20,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 		options?: TicketmasterAttractionSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterAttraction>> {
 		if (typeof keyword !== 'string') throw new TypeError('ticketmaster: the keyword must be a string.');
-		const size = pageSizeOf(options?.size, SEARCH_PAGE_SIZE);
+		const size = pageSizeOf(options?.size, DEFAULT_SEARCH_PAGE_SIZE);
 		const number = options?.page ?? 0;
 		assertPageAllowed(size, number);
 		const params: TicketmasterParams = { locale: config.locale };

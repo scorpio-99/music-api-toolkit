@@ -34,6 +34,7 @@ Zero runtime dependencies. ESM and CommonJS builds with type declarations.
 - [Ticketmaster Discovery API client: concerts for an artist by MusicBrainz id](#ticketmaster-discovery-api-client-concerts-for-an-artist-by-musicbrainz-id)
 - [Results and errors](#results-and-errors)
 - [Rate limits and caching](#rate-limits-and-caching)
+- [Per-call options](#per-call-options)
 - [Privacy and data flows](#privacy-and-data-flows)
 - [Showing Wikipedia text](#showing-wikipedia-text)
 - [Stability](#stability)
@@ -222,6 +223,16 @@ from provider documentation or from observation and has not checked against the 
 Read it for the modules you use. Runnable scripts are in
 [examples/](https://github.com/scorpio-99/music-api-toolkit/blob/main/examples/README.md).
 
+Every name a provider module exports carries its provider, so the root entry has no clashes and a
+name tells you where it comes from. Factories are `create<Provider>Client` (`createIdentityBridge`). Helpers that
+work on a value are named after what they give, provider first (`appleMusicArtworkUrl`,
+`wikidataItemIdOf`, `ticketmasterDistanceKm`, `ticketmasterGenresConflict`); helpers that do
+something start with the verb (`flattenAppleMusicSong`, `pickTicketmasterImage`,
+`cleanWikipediaBiographyExtract`; `bestWikidataClaim` is the one adjective); guards and tests
+start with `is` (`isRateLimitError`, `isTicketmasterTributeAct`). Constants are
+`<PROVIDER>_<NAME>` (`APPLE_MUSIC_DEFAULT_TTL`); core's own have no provider
+(`DEFAULT_TIMEOUT_MS`).
+
 ## Apple Music API without a user token
 
 The catalog endpoints of the Apple Music API (`/v1/catalog/{storefront}/…`) accept a developer
@@ -389,6 +400,33 @@ client refuses a lifetime above 24 hours for what it treats as Event Content (`C
 ceiling bounds what answers a read; it deletes nothing from a store of yours. To drop what a
 Ticketmaster client holds, call its `reset()`: it empties the client's own memory and its cache
 (all of a cache the client created, the `ticketmaster:` keys of one you passed in).
+
+## Per-call options
+
+Every read method takes an optional options object as its last argument. What each module accepts
+there (✓):
+
+| Option                                    | Wikimedia | MusicBrainz | Wikidata | Wikipedia | Identity | Apple Music | Ticketmaster |
+| ----------------------------------------- | --------- | ----------- | -------- | --------- | -------- | ----------- | ------------ |
+| `priority`: `'high'`, `'normal'`, `'low'` | ✓         | ✓           | ✓        | ✓         | ✓        | ✓           | ✓            |
+| `ticket` (from `createQueueTicket`)       | ✓         | ✓           | ✓        | ✓         | ✓        | ✓           | ✓            |
+| `maxQueueMs` (replaces the client's)      | ✓         | ✓           | ✓        | ✓         | ✓        | ✓           | ✓            |
+| `refresh` (skip the stored answer)        |           |             | ✓        | ✓         | ✓        | ✓           | ✓            |
+| `timeoutMs` (replaces the client's)       | ✓         | ✓           |          |           |          |             |              |
+| `staleOnError` (replaces the client's)    |           |             | ✓        |           |          |             |              |
+| `cache`: `false` or `{ ttlMs }`           |           |             |          |           |          | ✓           |              |
+| `retry`: lower re-send bounds             |           |             |          |           |          |             | ✓            |
+| `storefront`, `language`                  |           |             |          |           |          | ✓           |              |
+
+The rule behind the gaps: `timeoutMs` per call only on the two transport clients, which cache
+nothing (Wikidata, Wikipedia and the identity bridge send through them; Apple Music and
+Ticketmaster take a timeout in their configuration); `refresh` on every module that caches;
+`cache`, `retry` and `staleOnError` only where that module's behaviour makes a per-call value
+meaningful. A few reads take more: the Wikipedia pageview reads `now`, the Ticketmaster list reads
+`maxItems`, `collapseUpsells` and `includeUndated`. Paging follows each provider's own words:
+Apple Music `limit`, `offset` and `maxPages`; Ticketmaster `size`, `page` and `maxItems`. A wrong
+value is a `TypeError` or `RangeError` before anything is sent. Each module page has the full list
+with defaults.
 
 ## Privacy and data flows
 

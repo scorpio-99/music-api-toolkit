@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_RATE_MARGIN_MS, RateLimitError, type FetchResponseLike } from '../../src/core/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import {
+	expectPlatformTimers,
 	fakeResponse,
 	heldFetch,
 	rejectionOf,
@@ -23,12 +24,17 @@ function refusalOf(outcome: Outcome<unknown> | undefined): RateLimitError {
 const M = DEFAULT_RATE_MARGIN_MS;
 
 beforeEach(() => {
+	expectPlatformTimers();
 	vi.useFakeTimers();
 	vi.setSystemTime(START);
 });
 
 afterEach(() => {
+	// Spies on a driven timer go first: restored after the driven clock, they would put its
+	// functions back on `globalThis`.
+	vi.restoreAllMocks();
 	vi.useRealTimers();
+	expectPlatformTimers();
 });
 
 describe('throttle answers', () => {
@@ -331,23 +337,16 @@ describe('the end of a pause', () => {
 		await tick(915);
 
 		// Platform timers may fire a millisecond before their time; every wait here does. The spy
-		// wraps the DRIVEN timer and is undone inside the test: restored after the file's
-		// `useRealTimers`, it would put the driven timer back on `globalThis`.
+		// wraps the DRIVEN timer; the file's `afterEach` restores it before the driven clock.
 		const drivenSetTimeout = globalThis.setTimeout;
-		const early = vi
-			.spyOn(globalThis, 'setTimeout')
-			.mockImplementation((handler: () => void, ms?: number) =>
-				drivenSetTimeout(handler, Math.max(0, (ms ?? 0) - 1)),
-			);
-		try {
-			// 85 ms of the pause are left: inside the tolerated wait, so the request is let in.
-			const waited = settle(client.getJson(`${ACTION_URL}&n=2`));
-			await tick(1_000);
-			expect(await waited).toEqual({ ok: true, value: {} });
-			expect((recorded.calls[1]?.at ?? 0) - START).toBeGreaterThanOrEqual(1_000);
-		} finally {
-			early.mockRestore();
-		}
+		vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler: () => void, ms?: number) =>
+			drivenSetTimeout(handler, Math.max(0, (ms ?? 0) - 1)),
+		);
+		// 85 ms of the pause are left: inside the tolerated wait, so the request is let in.
+		const waited = settle(client.getJson(`${ACTION_URL}&n=2`));
+		await tick(1_000);
+		expect(await waited).toEqual({ ok: true, value: {} });
+		expect((recorded.calls[1]?.at ?? 0) - START).toBeGreaterThanOrEqual(1_000);
 	});
 });
 

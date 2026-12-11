@@ -7,14 +7,12 @@ import type {
 	TicketmasterVenue,
 	TicketmasterVenueSearchOptions,
 } from './model';
-import { assertPageAllowed, pageInfo, pageSizeOf } from './paging';
+import { DEFAULT_SEARCH_PAGE_SIZE, assertPageAllowed, pageInfo, pageSizeOf } from './paging';
 import { countryCodeOf, geoParams, resourceId } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawCollection, TicketmasterRawVenue } from './raw';
 import { toTicketmasterVenue } from './transform';
 import { requestOptionsOf } from './transport';
-
-const SEARCH_PAGE_SIZE = 20;
 
 function keyPart(value: string | undefined): string {
 	return typeof value === 'string' ? foldName(value) : '';
@@ -56,7 +54,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		lead: TicketmasterParams,
 		options: TicketmasterVenueSearchOptions | undefined,
 	): { params: TicketmasterParams; size: number; number: number } {
-		const size = pageSizeOf(options?.size, SEARCH_PAGE_SIZE);
+		const size = pageSizeOf(options?.size, DEFAULT_SEARCH_PAGE_SIZE);
 		const number = options?.page ?? 0;
 		assertPageAllowed(size, number);
 		const params: TicketmasterParams = { locale: config.locale, ...lead };

@@ -179,7 +179,7 @@ function standardOf(
 }
 
 /** An upsell listing: a name with a marker that is billed as one (`isTicketmasterUpsellName`),
- *  or whose lineup holds a package ("Northgate Premium") NEXT TO an act (a lineup of one act
+ *  or whose lineup holds a package ("Example Venue Premium") NEXT TO an act (a lineup of one act
  *  whose name happens to hold a marker word is that act's concert), or that is a pure add-on
  *  ("Lounge Access" at the lounge's own venue). */
 function isUpsell(event: TicketmasterEvent, upsellPattern: RegExp, addOnPattern: RegExp): boolean {

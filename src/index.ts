@@ -2,8 +2,9 @@
 // clients names (errors and guards, the cache contract, the logger and fetch types, the stale
 // signal, priorities and tickets, the option groups that appear in client configs, the
 // User-Agent helper). The building blocks for another client stay on `music-api-toolkit/core`.
-// Every exported identifier must be unique package-wide: `export *` silently drops a name two
-// modules declare.
+// Every exported identifier must be unique package-wide. A name two modules declare is a TS2308
+// error of `npm run typecheck`; the bundle would leave it out of this entry point without a
+// word, so the type check is the guard.
 export {
 	ConfigError,
 	HttpError,

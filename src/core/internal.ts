@@ -9,7 +9,7 @@ export { retryAfterMsOf } from './request';
 export { resolveCache } from './memory-cache';
 export { resolveStaleOnError, staleCopyMayAnswer, staleOnErrorCovers, type StaleCopyRule } from './stale';
 export { loggerOption, safeLogger, silentLogger } from './logger';
-export { isQueueTicket } from './queue';
+export { checkedQueueTicket, isQueueTicket } from './queue';
 export { createClock, elapsedMs, remainingMs, type Clock, type Countdown, type Instant } from './clock';
 export { MAX_TIMER_MS } from './timeout';
 export { isStallError } from './stall-breaker';
@@ -20,17 +20,35 @@ export {
 	configFailure,
 	nonNegativeInteger,
 	nonNegativeNumber,
+	nonNegativeOrDefault,
 	optionalObject,
 	orDefault,
 	positiveInteger,
+	positiveIntegerOrDefault,
 	positiveNumber,
 	queueBound,
+	rangeFailure,
 	resolveUserAgent,
 	shownValue,
+	typeFailure,
 	type Fail,
 } from './config';
 export { callSafely } from './callback';
 export { priorityRank } from './priority';
-export { DAY_MS, HOUR_MS, chunksOf, errorMessage, isUuid, queryString, uniqueSorted } from './util';
+export {
+	DAY_MS,
+	DEFAULT_MAX_STALE_MS,
+	HOUR_MS,
+	MINUTE_MS,
+	chunksOf,
+	errorMessage,
+	finiteNumberOf,
+	hasOwn,
+	isStorefrontCode,
+	isUuid,
+	ownValueOf,
+	queryString,
+	uniqueSorted,
+} from './util';
 export { hasWordCharacter, patternMatches, wordIndexOf } from './words';
-export { base64Encode, base64UrlEncode, utf8Bytes } from './redact';
+export { BASE64_ALPHABET, base64Encode, base64UrlEncode, utf8Bytes } from './redact';

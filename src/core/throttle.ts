@@ -1,5 +1,6 @@
 import { createClock, remainingMs, type Countdown } from './clock';
-import { ConfigError, MusicApiError } from './errors';
+import { configFailure, nonNegativeNumber, positiveNumber, type Fail } from './config';
+import { MusicApiError } from './errors';
 import { resolvePlace, type QueueDeadline, type QueuePlace } from './queue';
 import type { RateLimiter } from './rate-limiter';
 import { sleep } from './timeout';
@@ -90,9 +91,7 @@ export function createThrottle(options?: ThrottleOptions, context?: ThrottleCont
 	const provider = context?.provider;
 	const prefix = provider === undefined ? '' : `${provider}: `;
 	const where = context?.field === undefined ? '' : `${context.field}.`;
-	function fail(message: string): never {
-		throw new ConfigError(`${prefix}${message}`, { provider });
-	}
+	const fail: Fail = configFailure(provider);
 	if (options !== undefined) {
 		if (typeof options !== 'object' || options === null || Array.isArray(options)) {
 			fail(
@@ -113,12 +112,7 @@ export function createThrottle(options?: ThrottleOptions, context?: ThrottleCont
 	}
 	function duration(name: string, value: unknown, fallback: number, positive: boolean): number {
 		const ms = value === undefined ? fallback : value;
-		if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || (positive && ms === 0)) {
-			fail(
-				`\`${where}${name}\` must be a ${positive ? 'positive' : 'non-negative'} number, got ${typeof ms === 'number' ? String(ms) : ms === null ? 'null' : typeof ms}.`,
-			);
-		}
-		return ms;
+		return (positive ? positiveNumber : nonNegativeNumber)(fail, `${where}${name}`, ms);
 	}
 	const baseDelayMs = duration('baseDelayMs', options?.baseDelayMs, DEFAULT_THROTTLE_BASE_DELAY_MS, false);
 	const maxDelayMs = duration('maxDelayMs', options?.maxDelayMs, DEFAULT_THROTTLE_MAX_DELAY_MS, false);

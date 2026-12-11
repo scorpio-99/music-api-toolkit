@@ -3,6 +3,7 @@ import { ConfigError, DEFAULT_RATE_MARGIN_MS, RateLimitError } from '../../src/c
 import { createMusicBrainzClient } from '../../src/musicbrainz/index';
 import {
 	expectNoUnhandledRejection,
+	expectPlatformTimers,
 	fakeResponse,
 	heldFetch,
 	rejectionOf,
@@ -18,12 +19,17 @@ const M = DEFAULT_RATE_MARGIN_MS;
 const URL_US = 'https://music.apple.com/us/artist/1000000001';
 
 beforeEach(() => {
+	expectPlatformTimers();
 	vi.useFakeTimers();
 	vi.setSystemTime(START);
 });
 
 afterEach(() => {
+	// Spies on a driven timer go first: restored after the driven clock, they would put its
+	// functions back on `globalThis`.
+	vi.restoreAllMocks();
 	vi.useRealTimers();
+	expectPlatformTimers();
 });
 
 describe('declined requests', () => {
@@ -165,23 +171,16 @@ describe('declined requests', () => {
 		await rejectionOf(client.getArtistUrlRelations(MBID_A));
 		await vi.advanceTimersByTimeAsync(15_000);
 
-		// Every wait fires a millisecond early. The spy wraps the DRIVEN timer and is undone inside
-		// the test: restored after the file's `useRealTimers`, it would put the driven timer back
-		// on `globalThis`.
+		// Every wait fires a millisecond early. The spy wraps the DRIVEN timer; the file's
+		// `afterEach` restores it before the driven clock.
 		const drivenSetTimeout = globalThis.setTimeout;
-		const early = vi
-			.spyOn(globalThis, 'setTimeout')
-			.mockImplementation((handler: () => void, ms?: number) =>
-				drivenSetTimeout(handler, Math.max(0, (ms ?? 0) - 1)),
-			);
-		try {
-			const waited = settle(client.getArtistUrlRelations(MBID_B));
-			await vi.advanceTimersByTimeAsync(10_000);
-			expect((await waited).ok).toBe(true);
-			expect((sent[1]?.at ?? 0) - START).toBeGreaterThanOrEqual(20_000);
-		} finally {
-			early.mockRestore();
-		}
+		vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler: () => void, ms?: number) =>
+			drivenSetTimeout(handler, Math.max(0, (ms ?? 0) - 1)),
+		);
+		const waited = settle(client.getArtistUrlRelations(MBID_B));
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect((await waited).ok).toBe(true);
+		expect((sent[1]?.at ?? 0) - START).toBeGreaterThanOrEqual(20_000);
 	});
 
 	it('rejects a 503 without Retry-After the same way and keeps the usual spacing', async () => {

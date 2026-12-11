@@ -1,4 +1,4 @@
-import { chunksOf, deepFreeze } from '../core/internal';
+import { chunksOf, deepFreeze, finiteNumberOf } from '../core/internal';
 import { TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS } from './config';
 import type { IndexedEvent, TicketmasterContext } from './context';
 import { compareTicketmasterEventsByStart, undatedLast } from './dates';
@@ -108,7 +108,7 @@ export interface EventOrigin {
 /** The origin of an answer whose events all came with one response. */
 export function eventOriginOf(result: StoreResult<{ fetchedAt?: unknown }>): EventOrigin {
 	const { fetchedAt } = result.value;
-	const at = typeof fetchedAt === 'number' && Number.isFinite(fetchedAt) ? fetchedAt : undefined;
+	const at = finiteNumberOf(fetchedAt);
 	return { fetchedAt: () => at, fromNetwork: () => result.fromNetwork };
 }
 

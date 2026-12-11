@@ -1,11 +1,11 @@
 import {
 	DAY_MS,
+	DEFAULT_MAX_STALE_MS,
 	assertKnownFields,
 	configFailure,
 	loggerOption,
-	orDefault,
 	type Fail,
-	nonNegativeNumber,
+	nonNegativeOrDefault,
 	optionalObject,
 	resolveCache,
 	resolveStaleOnError,
@@ -19,7 +19,6 @@ import { findEntityByExternalId, searchEntities } from './search';
 import type { WikidataClient, WikidataClientConfig } from './types';
 
 const DEFAULT_READS_TTL_MS = 7 * DAY_MS;
-const DEFAULT_MAX_STALE_MS = 30 * DAY_MS;
 
 const CONFIG_FIELDS: readonly string[] = ['wikimedia', 'cache', 'logger', 'ttl', 'staleOnError', 'onStale'];
 const TTL_FIELDS: readonly string[] = ['readsMs', 'maxStaleMs'];
@@ -34,16 +33,8 @@ export function createWikidataClient(config: WikidataClientConfig): WikidataClie
 	}
 	assertKnownFields(fail, '', config, CONFIG_FIELDS);
 	const ttl = optionalObject(fail, 'ttl', config.ttl, TTL_FIELDS);
-	const ttlMs = nonNegativeNumber(
-		fail,
-		'ttl.readsMs',
-		orDefault(fail, 'ttl.readsMs', ttl?.readsMs, DEFAULT_READS_TTL_MS),
-	);
-	const maxStaleMs = nonNegativeNumber(
-		fail,
-		'ttl.maxStaleMs',
-		orDefault(fail, 'ttl.maxStaleMs', ttl?.maxStaleMs, DEFAULT_MAX_STALE_MS),
-	);
+	const ttlMs = nonNegativeOrDefault(fail, 'ttl.readsMs', ttl?.readsMs, DEFAULT_READS_TTL_MS);
+	const maxStaleMs = nonNegativeOrDefault(fail, 'ttl.maxStaleMs', ttl?.maxStaleMs, DEFAULT_MAX_STALE_MS);
 	if (config.onStale !== undefined && typeof config.onStale !== 'function') {
 		fail('`onStale` must be a function.');
 	}

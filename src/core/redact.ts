@@ -75,7 +75,8 @@ function secretsOf(url: string): string[] {
 	return [...all].sort((a, b) => b.length - a.length);
 }
 
-const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+/** The standard base64 alphabet, in digit order. */
+export const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 /** The UTF-8 bytes of `text`. Written out: `TextEncoder` is not a global on every runtime the
@@ -103,7 +104,7 @@ export function utf8Bytes(text: string): number[] {
 
 /** `bytes` in base64, standard alphabet, without padding. */
 export function base64Encode(bytes: ArrayLike<number>): string {
-	return base64FromBytes(bytes, BASE64);
+	return base64FromBytes(bytes, BASE64_ALPHABET);
 }
 
 /** `bytes` in the URL-safe base64 alphabet (`-`, `_`) without padding: how a JWT segment is

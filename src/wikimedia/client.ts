@@ -10,7 +10,7 @@ import {
 	createClock,
 	createQueueDeadline,
 	elapsedMs,
-	isQueueTicket,
+	checkedQueueTicket,
 	isTimeoutError,
 	nonNegativeNumber,
 	optionalObject,
@@ -18,6 +18,7 @@ import {
 	priorityRank,
 	queryString,
 	queueBound,
+	rangeFailure as rangeFailureOf,
 	requestJson,
 	resolveFetch,
 	resolveUserAgent,
@@ -39,9 +40,7 @@ import type { WikimediaClient, WikimediaClientConfig, WikimediaReadOptions } fro
 const fail: Fail = configFailure(WIKIMEDIA_PROVIDER);
 
 /** A call argument: a wrong one is a `RangeError`. */
-function rangeFailure(message: string): never {
-	throw new RangeError(`${WIKIMEDIA_PROVIDER}: ${message}`);
-}
+const rangeFailure: Fail = rangeFailureOf(WIKIMEDIA_PROVIDER);
 
 const CONFIG_FIELDS = [
 	'userAgent',
@@ -191,12 +190,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 			options?.timeoutMs === undefined ? defaultTimeoutMs : options.timeoutMs,
 		);
 		const priority = priorityRank(options?.priority, WIKIMEDIA_PROVIDER);
-		const ticket = options?.ticket;
-		if (ticket !== undefined && !isQueueTicket(ticket)) {
-			throw new TypeError(
-				`${WIKIMEDIA_PROVIDER}: \`ticket\` must be a ticket from \`createQueueTicket\`.`,
-			);
-		}
+		const ticket = checkedQueueTicket(options?.ticket, WIKIMEDIA_PROVIDER);
 		const maxQueueMs = queueBound(
 			rangeFailure,
 			'maxQueueMs',

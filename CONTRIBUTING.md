@@ -28,5 +28,9 @@ repository.
   it is mentioned there, and an entry under "Unreleased" in [CHANGELOG.md](CHANGELOG.md). An
   "Exports" entry lists its names on the first line of its bullet (``- `Name`, `Other`: …``).
 - Comments state the constraint behind the code, not its history.
+- A new export follows the naming rule in the README ("Modules"): provider in every name,
+  `create<Provider>Client`, `<provider><Thing>` for a helper that gives a value,
+  `<verb><Provider><Thing>` for one that does something, `is…` for a guard or test,
+  `<PROVIDER>_<NAME>` for a constant. Every exported name is unique package-wide.
 - Nothing in the repository names an application, a host or a person: examples use placeholders
   such as `example.org`.

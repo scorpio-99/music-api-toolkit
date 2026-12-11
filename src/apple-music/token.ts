@@ -1,4 +1,11 @@
-import { ConfigError, base64UrlEncode, shownValue, utf8Bytes } from '../core/internal';
+import {
+	BASE64_ALPHABET,
+	ConfigError,
+	base64UrlEncode,
+	finiteNumberOf,
+	shownValue,
+	utf8Bytes,
+} from '../core/internal';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 
 /** The longest lifetime (`exp − iat`) of a developer token in ms, about six months
@@ -38,7 +45,8 @@ export interface AppleMusicDeveloperTokenOptions {
 	origin?: string | readonly string[] | undefined;
 	/** When the token is issued, in epoch ms; `iat` is its whole seconds. Default: now
 	 *  (`Date.now()`). Back-date it against clock skew: a token whose `iat` lies in Apple's
-	 *  future is rejected. A figure below 1e11 (before 1973) is taken for seconds and refused. */
+	 *  future is rejected. A figure below 1e11 (before 1973) is taken for seconds and refused,
+	 *  one from the start of 2100 (`4_102_444_800_000`) on as a unit mistake. */
 	issuedAtMs?: number | undefined;
 	/** Default: `globalThis.crypto.subtle`. */
 	subtle?: AppleMusicSubtleCrypto | undefined;
@@ -60,7 +68,6 @@ export interface AppleMusicDeveloperTokenClaims {
 	readonly origin?: readonly string[];
 }
 
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const PEM_HINT =
 	'expected the PKCS#8 .p8 file as downloaded ' +
 	'(-----BEGIN PRIVATE KEY----- … -----END PRIVATE KEY-----), not a converted or bare key';
@@ -191,6 +198,9 @@ const IDENTIFIER_PATTERN = /^[A-Z0-9]{10}$/;
 
 /** The smallest `issuedAtMs` read as epoch ms (March 1973); below it the figure is seconds. */
 const MIN_ISSUED_AT_MS = 1e11;
+/** The largest `issuedAtMs` taken: the start of 2100 (UTC). Past it the figure is a unit
+ *  mistake (microseconds) or a typo, not a moment a token is issued. */
+const MAX_ISSUED_AT_MS = 4_102_444_800_000;
 
 const OPTION_FIELDS: readonly string[] = [
 	'teamId',
@@ -282,6 +292,11 @@ function issuedAtSeconds(issuedAtMs: unknown): number {
 			`apple-music: \`issuedAtMs\` is epoch MILLISECONDS; ${String(at)} looks like seconds.`,
 		);
 	}
+	if (at >= MAX_ISSUED_AT_MS) {
+		throw new RangeError(
+			`apple-music: \`issuedAtMs\` is epoch MILLISECONDS; ${String(at)} lies past the year 2100.`,
+		);
+	}
 	return Math.floor(at / 1000);
 }
 
@@ -293,7 +308,7 @@ function issuedAtSeconds(issuedAtMs: unknown): number {
  * the client the token (`getToken` of the client configuration).
  *
  * Throws `RangeError` for a lifetime outside 1 000..`APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS` ms and
- * for an `issuedAtMs` that is negative or looks like seconds, `TypeError` for an unknown option
+ * for an `issuedAtMs` that is negative, looks like seconds or lies past 2100, `TypeError` for an unknown option
  * and for a key that is not the P-256 PKCS#8 `.p8` file (the key text is never put into a
  * message), `ConfigError` where WebCrypto is missing.
  */
@@ -370,13 +385,9 @@ function stringOf(value: unknown): string | undefined {
 	return typeof value === 'string' ? value : undefined;
 }
 
-function numberOf(value: unknown): number | undefined {
-	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
 /** A claim of Unix seconds as epoch ms. */
 function epochMsOf(value: unknown): number | undefined {
-	const seconds = numberOf(value);
+	const seconds = finiteNumberOf(value);
 	return seconds === undefined ? undefined : seconds * 1000;
 }
 

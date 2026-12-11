@@ -101,19 +101,19 @@ console.log(expiresAtMs === undefined ? 'no exp' : new Date(expiresAtMs).toISOSt
 `signAppleMusicDeveloperToken(options)` resolves with the token string; `options` is an
 `AppleMusicDeveloperTokenOptions`:
 
-| Option          | Default                    | Meaning                                                                                                                                                                   |
-| --------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `teamId`        | required                   | The Team ID; becomes `iss`. Ten upper-case letters and digits.                                                                                                            |
-| `keyId`         | required                   | The Key ID; becomes the header's `kid`. Ten upper-case letters and digits.                                                                                                |
-| `privateKeyPem` | required                   | The contents of the `.p8` file (PKCS#8 PEM).                                                                                                                              |
-| `expiresInMs`   | required                   | Lifetime from `issuedAtMs`, in ms: an integer from `1000` to `APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS` (`15777000000`). `exp` is `iat` plus the whole seconds of it.            |
-| `origin`        | none                       | Restricts the token to web origins: the `origin` claim, always emitted as an array.                                                                                       |
-| `issuedAtMs`    | `Date.now()`               | When the token is issued, in epoch ms; `iat` is its whole seconds. Back-date it against clock skew. A figure below `1e11` is taken for seconds and refused.               |
-| `subtle`        | `globalThis.crypto.subtle` | A WebCrypto implementation (`AppleMusicSubtleCrypto`: `importKey(format, keyData: ArrayBuffer, …)` and `sign(algorithm, key, data: ArrayBuffer)`, declared structurally). |
+| Option          | Default                    | Meaning                                                                                                                                                                                                            |
+| --------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `teamId`        | required                   | The Team ID; becomes `iss`. Ten upper-case letters and digits.                                                                                                                                                     |
+| `keyId`         | required                   | The Key ID; becomes the header's `kid`. Ten upper-case letters and digits.                                                                                                                                         |
+| `privateKeyPem` | required                   | The contents of the `.p8` file (PKCS#8 PEM).                                                                                                                                                                       |
+| `expiresInMs`   | required                   | Lifetime from `issuedAtMs`, in ms: an integer from `1000` to `APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS` (`15777000000`). `exp` is `iat` plus the whole seconds of it.                                                     |
+| `origin`        | none                       | Restricts the token to web origins: the `origin` claim, always emitted as an array.                                                                                                                                |
+| `issuedAtMs`    | `Date.now()`               | When the token is issued, in epoch ms; `iat` is its whole seconds. Back-date it against clock skew. A figure below `1e11` is taken for seconds, one from the start of 2100 on as a unit mistake; both are refused. |
+| `subtle`        | `globalThis.crypto.subtle` | A WebCrypto implementation (`AppleMusicSubtleCrypto`: `importKey(format, keyData: ArrayBuffer, …)` and `sign(algorithm, key, data: ArrayBuffer)`, declared structurally).                                          |
 
 It rejects with `RangeError` for an `expiresInMs` outside its range and for an `issuedAtMs` that is
-negative, not finite or looks like seconds ("`issuedAtMs` is epoch MILLISECONDS; … looks like
-seconds"); with `TypeError` for an unknown option, a malformed `teamId`, `keyId` or `origin`, and a
+negative, not finite, looks like seconds ("`issuedAtMs` is epoch MILLISECONDS; … looks like
+seconds") or lies past the start of 2100 ("… lies past the year 2100"); with `TypeError` for an unknown option, a malformed `teamId`, `keyId` or `origin`, and a
 key that is not the P-256 PKCS#8 file; and with `ConfigError` where WebCrypto is missing. Every
 message starts with `apple-music: `; none quotes the key or an id. The `cause` of a failed key
 import or signature is an `Error` carrying only the name of the platform's error, so that no key
@@ -612,10 +612,12 @@ The multi-id methods split the ids into requests and return the resources in the
 | `albums`       | 100                                             | 100                                               |
 | `music-videos` | 100                                             | 100                                               |
 | `artists`      | 50                                              | 50                                                |
-| `playlists`    | 50                                              | 50                                                |
+| `playlists`    | 50                                              | 25                                                |
 
 The resource names are the `AppleMusicBatchResource` union. Above the cap the API answers 400 with
-code 40010. `chunkSize` (`AppleMusicBatchOptions`) overrides the default per call; a value above the
+code 40010, whose message names the cap. The caps were observed against the live API in one
+storefront; the default chunks for songs and artists are figures in production use, the one for
+playlists stays at 25 until a larger figure is. `chunkSize` (`AppleMusicBatchOptions`) overrides the default per call; a value above the
 cap throws `RangeError` before any request. Songs sit below their cap on purpose: with `include`, a
 300-song answer is very large. An id that contains a comma throws `TypeError`.
 
@@ -963,9 +965,9 @@ live response. They are marked "Per Apple documentation" in the type declaration
   `genres`.
 - The chart option `with` (`dailyGlobalTopCharts`, `cityCharts`).
 - The `origin` claim of a developer token and the lifetime ceiling of 15,777,000 seconds.
-- The ids Apple accepts in one request (`APPLE_MUSIC_ID_CAPS`), `artists` and `playlists` above
-  all: should their cap be lower than listed, a default chunk answers 400; pass a smaller
-  `chunkSize`.
+- The ids Apple accepts in one request (`APPLE_MUSIC_ID_CAPS`): observed in one storefront, not
+  checked against Apple's current reference. Should a cap be lower elsewhere, a default chunk
+  answers 400 (40010); pass a smaller `chunkSize`.
 - Whether the API ever answers an id with an entry under another id (such an entry is left out).
 - Whether a `next` href keeps `sort` (it is sent again with every follow-up page either way).
 - That a long album or playlist pages its included `tracks` relationship with a `next` href on

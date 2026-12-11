@@ -1,4 +1,6 @@
 import {
+	DEFAULT_THROTTLE_MAX_PAUSE_MS,
+	DEFAULT_THROTTLE_MAX_WAIT_MS,
 	RateLimitError,
 	assertKnownFields,
 	configFailure,
@@ -7,13 +9,14 @@ import {
 	createSemaphore,
 	createStallBreaker,
 	createThrottle,
-	isQueueTicket,
+	checkedQueueTicket,
 	loggerOption,
 	optionalObject,
 	orDefault,
 	positiveNumber,
 	priorityRank,
 	queueBound,
+	rangeFailure as rangeFailureOf,
 	requestJson,
 	resolveFetch,
 	resolveUserAgent,
@@ -40,10 +43,6 @@ const API_ROOT = 'https://musicbrainz.org/ws/2';
 const DEFAULT_MIN_INTERVAL_MS = 1_100;
 const MIN_INTERVAL_FLOOR_MS = 1_000;
 const DEFAULT_TIMEOUT_MS = 6_000;
-const DEFAULT_MAX_WAIT_MS = 10_000;
-/** The longest pause one declined request can start by default, whatever its `Retry-After`
- *  says: a mistaken or hostile header must not close the client for the life of the process. */
-const DEFAULT_MAX_PAUSE_MS = 300_000;
 /** Assumed from MusicBrainz documentation of batched lookups, not verified against the
  *  service: the most `resource` parameters one URL lookup takes. */
 const MAX_URLS_PER_LOOKUP = 100;
@@ -63,9 +62,7 @@ const THROTTLE_FIELDS = ['maxPauseMs', 'maxWaitMs'];
 const fail: Fail = configFailure(PROVIDER);
 
 /** A call argument: a wrong one is a `RangeError`. */
-function rangeFailure(message: string): never {
-	throw new RangeError(`${PROVIDER}: ${message}`);
-}
+const rangeFailure: Fail = rangeFailureOf(PROVIDER);
 
 /** What one lookup carries to the queue and the wire. */
 interface MusicBrainzRead {
@@ -130,13 +127,20 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 		{
 			baseDelayMs: 0,
 			maxDelayMs: 0,
+			// The longest pause one declined request can start, whatever its `Retry-After` says: a
+			// mistaken or hostile header must not close the client for the life of the process.
 			maxPauseMs: orDefault(
 				fail,
 				'throttle.maxPauseMs',
 				throttleConfig?.maxPauseMs,
-				DEFAULT_MAX_PAUSE_MS,
+				DEFAULT_THROTTLE_MAX_PAUSE_MS,
 			),
-			maxWaitMs: orDefault(fail, 'throttle.maxWaitMs', throttleConfig?.maxWaitMs, DEFAULT_MAX_WAIT_MS),
+			maxWaitMs: orDefault(
+				fail,
+				'throttle.maxWaitMs',
+				throttleConfig?.maxWaitMs,
+				DEFAULT_THROTTLE_MAX_WAIT_MS,
+			),
 		},
 		{ provider: PROVIDER, field: 'throttle' },
 	);
@@ -174,10 +178,7 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 			'timeoutMs',
 			options.timeoutMs === undefined ? defaultTimeoutMs : options.timeoutMs,
 		);
-		const ticket = options.ticket;
-		if (ticket !== undefined && !isQueueTicket(ticket)) {
-			throw new TypeError(`${PROVIDER}: \`ticket\` must be a ticket from \`createQueueTicket\`.`);
-		}
+		const ticket = checkedQueueTicket(options.ticket, PROVIDER);
 		const maxQueueMs = queueBound(
 			rangeFailure,
 			'maxQueueMs',

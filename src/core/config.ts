@@ -14,6 +14,22 @@ export function configFailure(provider?: string): Fail {
 	};
 }
 
+/** The `Fail` of a call argument out of its range: a `RangeError`, its message prefixed
+ *  `<provider>: `. */
+export function rangeFailure(provider: string): Fail {
+	return (message) => {
+		throw new RangeError(`${provider}: ${message}`);
+	};
+}
+
+/** The `Fail` of a call argument of a wrong shape: a `TypeError`, its message prefixed
+ *  `<provider>: `. */
+export function typeFailure(provider: string): Fail {
+	return (message) => {
+		throw new TypeError(`${provider}: ${message}`);
+	};
+}
+
 /** `value` as a message shows it: a number or a boolean as written, `null`, else its type. */
 export function shownValue(value: unknown): string {
 	if (value === null) return 'null';
@@ -68,6 +84,26 @@ export function nonNegativeNumber(fail: Fail, name: string, value: unknown): num
 		fail(`\`${name}\` must be a non-negative number, got ${shownValue(value)}.`);
 	}
 	return value;
+}
+
+/** A finite number, zero or above, `fallback` when left out; `null` is refused. */
+export function nonNegativeOrDefault(
+	fail: Fail,
+	name: string,
+	value: number | null | undefined,
+	fallback: number,
+): number {
+	return nonNegativeNumber(fail, name, orDefault(fail, name, value, fallback));
+}
+
+/** A whole number of at least one, `fallback` when left out; `null` is refused. */
+export function positiveIntegerOrDefault(
+	fail: Fail,
+	name: string,
+	value: number | null | undefined,
+	fallback: number,
+): number {
+	return positiveInteger(fail, name, orDefault(fail, name, value, fallback));
 }
 
 /** A whole number of at least one. */

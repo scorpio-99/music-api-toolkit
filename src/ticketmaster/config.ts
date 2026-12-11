@@ -8,10 +8,10 @@ import {
 	configFailure,
 	loggerOption,
 	nonNegativeInteger,
-	nonNegativeNumber,
+	nonNegativeOrDefault,
 	optionalObject,
 	orDefault,
-	positiveInteger,
+	positiveIntegerOrDefault,
 	positiveNumber,
 	queueBound,
 	resolveStaleOnError,
@@ -354,7 +354,7 @@ const TTL_FIELDS: readonly string[] = [
 
 /** A duration: zero or above, `fallback` when left out. */
 function durationMs(name: string, value: number | null | undefined, fallback: number): number {
-	return nonNegativeNumber(fail, name, orDefault(fail, name, value, fallback));
+	return nonNegativeOrDefault(fail, name, value, fallback);
 }
 
 /** A duration that holds Event Content: at most 24 hours. */
@@ -370,7 +370,7 @@ function eventContentMs(name: string, value: number | null | undefined, fallback
 
 /** A count of at least one, `fallback` when left out. */
 function count(name: string, value: number | null | undefined, fallback: number): number {
-	return positiveInteger(fail, name, orDefault(fail, name, value, fallback));
+	return positiveIntegerOrDefault(fail, name, value, fallback);
 }
 
 function wordList(name: string, value: unknown): void {

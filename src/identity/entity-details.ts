@@ -1,12 +1,20 @@
-import { ParseError, isRateLimitError, isStalledError, isTimeoutError, sleep } from '../core/internal';
+import {
+	ParseError,
+	isRateLimitError,
+	isStalledError,
+	isTimeoutError,
+	ownValueOf,
+	sleep,
+} from '../core/internal';
 import { isMusicBrainzId } from '../musicbrainz/index';
 import {
+	WIKIDATA_API_URL,
 	bestWikidataClaim,
 	wikidataItemIdOf,
 	wikidataYearOf,
 	type WikidataEntitySitelinks,
 	type WikidataReadOptions,
-} from '../wikidata/index';
+} from '../wikidata/internal';
 import { IDENTITY_PROVIDER, MUSICBRAINZ_ARTIST_ID_PROPERTY, type IdentityContext } from './context';
 import { isProgrammingError } from './log';
 import type { IdentityArtistLinks } from './types';
@@ -19,9 +27,6 @@ const INCEPTION_PROPERTY = 'P571';
 const WORK_PERIOD_START_PROPERTY = 'P2031';
 const COUNTRY_OF_ORIGIN_PROPERTY = 'P495';
 const CITIZENSHIP_PROPERTY = 'P27';
-
-/** The endpoint the sitelinks are read from, named on the error of an answer without the item. */
-const WIKIDATA_API_URL = 'https://www.wikidata.org/w/api.php';
 
 /** Everything of `IdentityArtistLinks` an item itself answers. `qid` is the item that
  *  answered: the target, when the asked id redirects. */
@@ -114,10 +119,6 @@ export async function readOriginQid(
 	);
 }
 
-function ownValue(table: Readonly<Record<string, string>>, key: string): string | undefined {
-	return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
-}
-
 /** The titles a result carries: the configured editions that exist, in their order, plus the
  *  home edition of `originQid` when the table lists the country and the article exists. Own
  *  entries only: "constructor" is a well-formed edition code and a well-formed key. Keyed
@@ -131,11 +132,11 @@ export function selectTitles(
 ): { titles: Record<string, string>; homeLanguage: string | null } {
 	const selected: Record<string, string> = {};
 	for (const language of context.languages) {
-		const title = ownValue(titles, language);
+		const title = ownValueOf(titles, language);
 		if (title !== undefined) selected[language] = title;
 	}
-	const home = originQid === null ? undefined : ownValue(context.homeWikiByCountry, originQid);
-	const homeTitle = home === undefined ? undefined : ownValue(titles, home);
+	const home = originQid === null ? undefined : ownValueOf(context.homeWikiByCountry, originQid);
+	const homeTitle = home === undefined ? undefined : ownValueOf(titles, home);
 	if (home === undefined || homeTitle === undefined) return { titles: selected, homeLanguage: null };
 	selected[home] = homeTitle;
 	return { titles: selected, homeLanguage: home };

@@ -1,5 +1,6 @@
 import {
 	DEFAULT_RATE_MARGIN_MS,
+	MINUTE_MS,
 	configFailure,
 	type Fail,
 	createRateLimiter,
@@ -18,7 +19,7 @@ import {
 	type StallBreakerOptions,
 	type ThrottleOptions,
 } from '../core/internal';
-import type { WikimediaLane } from './classify';
+import { WIKIMEDIA_PROVIDER, type WikimediaLane } from './classify';
 
 interface WikimediaGateSettings {
 	actionConcurrency: number;
@@ -79,11 +80,9 @@ interface LaneState {
 	breaker: StallBreaker;
 }
 
-const PROVIDER = 'wikimedia';
 const SECOND_MS = 1_000;
-const MINUTE_MS = 60_000;
 
-const fail: Fail = configFailure(PROVIDER);
+const fail: Fail = configFailure(WIKIMEDIA_PROVIDER);
 
 /** A budget: a positive integer, or `false` for none. */
 function assertBudget(name: string, value: number | false): void {
@@ -109,7 +108,7 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 
 	// `maxPauseMs` must be positive: every pause is cut to it, and at 0 a throttle answer would
 	// start none at all, sending the next request straight to a server that has just declined.
-	const throttle = createThrottle(settings.throttle, { provider: PROVIDER, field: 'throttle' });
+	const throttle = createThrottle(settings.throttle, { provider: WIKIMEDIA_PROVIDER, field: 'throttle' });
 
 	function createLane(concurrency: number, name: WikimediaLane): LaneState {
 		return {
@@ -120,7 +119,7 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 					? createRateLimiter({ minIntervalMs: settings.minIntervalMs })
 					: undefined,
 			breaker: createStallBreaker(settings.stallBreaker, {
-				provider: PROVIDER,
+				provider: WIKIMEDIA_PROVIDER,
 				subject: `the ${name} lane`,
 			}),
 		};

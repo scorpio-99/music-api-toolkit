@@ -253,6 +253,20 @@ describe('signAppleMusicDeveloperToken', () => {
 		},
 	);
 
+	it('refuses an issuedAtMs from the start of 2100 on: microseconds or a typo, never an issue time', async () => {
+		const start2100 = Date.UTC(2100, 0, 1);
+		for (const issuedAtMs of [start2100, 9_999_999_999_000, 1_800_000_000_000 * 1000]) {
+			await expect(signAppleMusicDeveloperToken({ ...options, issuedAtMs })).rejects.toThrow(
+				/`issuedAtMs` is epoch MILLISECONDS; \d+ lies past the year 2100\./,
+			);
+		}
+		// The last figure taken.
+		const { payload } = parts(
+			await signAppleMusicDeveloperToken({ ...options, issuedAtMs: start2100 - 1 }),
+		);
+		expect(payload.iat).toBe(Math.floor((start2100 - 1) / 1000));
+	});
+
 	it('names seconds when issuedAtMs looks like them', async () => {
 		await expect(signAppleMusicDeveloperToken({ ...options, issuedAtMs: 1_800_000_000 })).rejects.toThrow(
 			/looks like seconds/,

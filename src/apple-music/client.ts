@@ -10,6 +10,7 @@ import {
 	createThrottle,
 	loggerOption,
 	nonNegativeNumber,
+	nonNegativeOrDefault,
 	optionalObject,
 	orDefault,
 	positiveInteger,
@@ -220,10 +221,11 @@ function resolveTtl(given: AppleMusicTtlConfig | undefined): ResolvedTtl {
 	const ttl = optionalObject(fail, 'ttl', given, TTL_FIELDS);
 	const resolved: Record<string, number> = {};
 	for (const name of TTL_FIELDS as (keyof ResolvedTtl)[]) {
-		resolved[name] = nonNegativeNumber(
+		resolved[name] = nonNegativeOrDefault(
 			fail,
 			`ttl.${name}`,
-			orDefault(fail, `ttl.${name}`, ttl?.[name], APPLE_MUSIC_DEFAULT_TTL[name]),
+			ttl?.[name],
+			APPLE_MUSIC_DEFAULT_TTL[name],
 		);
 	}
 	return resolved as ResolvedTtl;

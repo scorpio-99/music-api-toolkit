@@ -17,7 +17,8 @@ export const WIKIPEDIA_DE_BIOGRAPHY_CLEANUP: Readonly<WikipediaBiographyCleanupR
 	parentheticalPrefixes: Object.freeze(['*', 'geboren', 'geb.', 'bürgerlich']),
 });
 
-const LIST_FIELDS = ['pronunciationWords', 'parentheticalWords', 'parentheticalPrefixes'] as const;
+/** The fields of a rule object that are word lists. */
+export const LIST_FIELDS = ['pronunciationWords', 'parentheticalWords', 'parentheticalPrefixes'] as const;
 /** Every field a rule object may carry. */
 export const RULE_FIELDS: readonly string[] = [...LIST_FIELDS, 'transform'];
 

@@ -1,8 +1,6 @@
-import { assertKnownFields, shownValue } from '../core/internal';
+import { assertKnownFields, shownValue, typeFailure, type Fail } from '../core/internal';
 
-function invalidOption(message: string): never {
-	throw new TypeError(`wikipedia: ${message}`);
-}
+const invalidOption: Fail = typeFailure('wikipedia');
 
 /** The options of an exported helper: left out, or an object whose fields are all `known`
  *  (`TypeError` otherwise). An option under a name nothing reads would leave its default in

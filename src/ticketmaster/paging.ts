@@ -1,3 +1,4 @@
+import { finiteNumberOf } from '../core/internal';
 import { TicketmasterDeepPagingError } from './errors';
 import type { TicketmasterPageInfo } from './model';
 import type { TicketmasterRawPage } from './raw';
@@ -5,10 +6,13 @@ import type { TicketmasterRawPage } from './raw';
 /** The API refuses `size * page >= 1000`; nothing past item 1000 can be read. */
 const DEEP_PAGING_ITEMS = 1000;
 const MAX_PAGE_SIZE = 200;
+/** The page size of a search that names none. */
+export const DEFAULT_SEARCH_PAGE_SIZE = 20;
 
-/** A `size` option: `fallback` when it is left out; otherwise a whole number from 1 to 200,
- *  the API's page sizes, and anything else (a fraction, 0, 201, `NaN`, a non-number) a
- *  `RangeError`. Nothing is rounded or clamped. */
+/** A `size` option: `fallback` when it is left out; otherwise a whole number from 1 to 200
+ *  (assumed: the API's largest page; a page of 200 is not verified against the live API), and
+ *  anything else (a fraction, 0, 201, `NaN`, a non-number) a `RangeError`. Nothing is rounded
+ *  or clamped. */
 export function pageSizeOf(size: number | undefined, fallback: number): number {
 	if (size === undefined) return fallback;
 	if (!Number.isInteger(size) || size < 1 || size > MAX_PAGE_SIZE) {
@@ -74,10 +78,6 @@ export interface PageBatch<T> {
 	total?: number;
 }
 
-function finiteNumber(value: unknown): number | undefined {
-	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
 /** The `page` object of a collection as it arrived (any value), or `{}`. */
 function rawPageOf(page: unknown): Record<keyof TicketmasterRawPage, unknown> | Record<string, never> {
 	return typeof page === 'object' && page !== null
@@ -87,7 +87,7 @@ function rawPageOf(page: unknown): Record<keyof TicketmasterRawPage, unknown> | 
 
 /** `page.totalElements` of a collection, when it is a finite number. */
 export function totalOf(page: unknown): number | undefined {
-	return finiteNumber(rawPageOf(page).totalElements);
+	return finiteNumberOf(rawPageOf(page).totalElements);
 }
 
 /** The `page` object of a collection, or one built from what was read where the API sent
@@ -95,10 +95,10 @@ export function totalOf(page: unknown): number | undefined {
 export function pageInfo(page: unknown, size: number, number: number, count: number): TicketmasterPageInfo {
 	const raw: Partial<Record<keyof TicketmasterRawPage, unknown>> = rawPageOf(page);
 	return {
-		size: finiteNumber(raw.size) ?? size,
-		number: finiteNumber(raw.number) ?? number,
-		totalElements: finiteNumber(raw.totalElements) ?? count,
-		totalPages: finiteNumber(raw.totalPages) ?? (count > 0 ? number + 1 : 0),
+		size: finiteNumberOf(raw.size) ?? size,
+		number: finiteNumberOf(raw.number) ?? number,
+		totalElements: finiteNumberOf(raw.totalElements) ?? count,
+		totalPages: finiteNumberOf(raw.totalPages) ?? (count > 0 ? number + 1 : 0),
 	};
 }
 
@@ -127,9 +127,11 @@ export interface CollectedPages<T> {
  * One page is never trusted to be the list: a date-ascending page shared by many attractions
  * fills with near-term events, and one two months out silently never arrives.
  *
- * The event loop gets a turn between two pages: a 200-event page is well over a megabyte of
- * JSON, and its parse is one unsplittable task on a single-threaded runtime. The API has no
- * sparse-fieldset parameter, so the payload cannot be trimmed on the server.
+ * The event loop gets a turn between two pages: a 200-event page is large (assumed: about a
+ * megabyte or more of JSON, not measured against the live API), and its parse is one
+ * unsplittable task on a single-threaded runtime. The library asks for no field subset
+ * (assumed: the API reference names no sparse-fieldset parameter), so the payload is not
+ * trimmed on the server.
  *
  * Page snapshots shift between requests, so the same item can sit on two pages: `dedupeKey`.
  */
