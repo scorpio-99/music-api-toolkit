@@ -66,7 +66,7 @@ describe('identity staleOnError', () => {
 		vi.setSystemTime(Date.now() + DAY_MS);
 		takeDown(routes);
 		const failed = await bridge.resolveArtistLinks(APPLE_ID);
-		expect(failed).toMatchObject({ status: 'failed', links: { wikidataQid: null } });
+		expect(failed).toMatchObject({ status: 'failed', links: { qid: null } });
 		expect(failed.stale).toBeUndefined();
 		expect(failed.error).toBeInstanceOf(HttpError);
 		expect((await bridge.resolveEntityLinks(Q1)).status).toBe('failed');
@@ -83,7 +83,7 @@ describe('identity staleOnError', () => {
 			status: 'found',
 			stale: true,
 			staleAgeMs: DAY_MS,
-			links: { wikidataQid: Q1, mbid: MBID_A },
+			links: { qid: Q1, mbid: MBID_A },
 		});
 		expect(await bridge.resolveEntityLinks(Q1, { refresh: true })).toMatchObject({
 			status: 'found',
@@ -115,12 +115,12 @@ describe('identity staleOnError', () => {
 	});
 });
 
-describe('getArticleTitles with the item already held', () => {
+describe('the article titles of an item already held', () => {
 	const routes = (): Routes => ({ [`sitelinks:${Q1}`]: sitelinks(Q1, { en: 'Example Artist' }) });
 
-	it('needs no Apple id: null in its place, one sitelinks read, no search', async () => {
+	it('getEntityArticleTitles needs no Apple id: one sitelinks read, no search', async () => {
 		const { bridge, sent } = createWorld(routes());
-		expect(await bridge.getArticleTitles(null, { knownQid: Q1 })).toEqual({
+		expect(await bridge.getEntityArticleTitles(Q1)).toEqual({
 			qid: Q1,
 			titles: { en: 'Example Artist' },
 			homeLanguage: null,
@@ -128,19 +128,22 @@ describe('getArticleTitles with the item already held', () => {
 		expect(sent).toEqual([`sitelinks:${Q1}`]);
 	});
 
-	it('answers the same with an Apple id next to the item', async () => {
+	it('getArticleTitles answers the same with an Apple id next to the item', async () => {
 		const { bridge, sent } = createWorld(routes());
 		const withId = await bridge.getArticleTitles(APPLE_ID, { knownQid: Q1 });
-		expect(withId).toEqual(await bridge.getArticleTitles(null, { knownQid: Q1 }));
+		expect(withId).toEqual(await bridge.getEntityArticleTitles(Q1));
 		expect(sent).toEqual([`sitelinks:${Q1}`]);
 	});
 
-	it('rejects with TypeError, before any request, when neither an id nor an item is given', async () => {
+	it('rejects with TypeError, before any request, without an Apple id or an item id', async () => {
 		const { bridge, sent } = createWorld(routes());
-		for (const options of [undefined, {}, { knownQid: null }, { knownQid: 'not-an-item' }]) {
-			expect(await rejectionOf(bridge.getArticleTitles(null, options as never))).toBeInstanceOf(
-				TypeError,
-			);
+		for (const options of [undefined, {}, { knownQid: null }, { knownQid: Q1 }]) {
+			expect(
+				await rejectionOf(bridge.getArticleTitles(null as never, options as never)),
+			).toBeInstanceOf(TypeError);
+		}
+		for (const qid of [null, '', 'not-an-item', 'Q', 42]) {
+			expect(await rejectionOf(bridge.getEntityArticleTitles(qid as never))).toBeInstanceOf(TypeError);
 		}
 		// An id that is given is still checked, item or not.
 		expect(await rejectionOf(bridge.getArticleTitles('abc', { knownQid: Q1 }))).toBeInstanceOf(TypeError);

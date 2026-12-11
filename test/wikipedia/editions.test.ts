@@ -19,16 +19,16 @@ describe('edition codes that are not the edition subdomain', () => {
 	it.each([
 		['nb', 'no'],
 		['be-x-old', 'be-tarask'],
-	])('reads the single article { lang: %s } from %s.wikipedia.org', async (code, subdomain) => {
+	])('reads the single article { language: %s } from %s.wikipedia.org', async (code, subdomain) => {
 		const { wikimedia, wikipedia } = world();
-		const biography = await wikipedia.getBiography({ lang: code, title: 'Tittel' });
+		const biography = await wikipedia.getBiography({ language: code, title: 'Tittel' });
 		expect(wikimedia.actions.map((call) => call.host)).toEqual([`${subdomain}.wikipedia.org`]);
-		expect(biography?.lang).toBe(subdomain);
+		expect(biography?.language).toBe(subdomain);
 		expect(biography?.attribution.articleUrl).toBe(`https://${subdomain}.wikipedia.org/wiki/Tittel`);
 
-		const series = await wikipedia.getPageviews({ lang: code, title: 'Tittel' });
+		const series = await wikipedia.getPageviews({ language: code, title: 'Tittel' });
 		expect(wikimedia.json[0]?.url).toContain(`/per-article/${subdomain}.wikipedia/`);
-		expect(series.article).toEqual({ lang: subdomain, title: 'Tittel' });
+		expect(series.article).toEqual({ language: subdomain, title: 'Tittel' });
 		expect(wikipediaArticleUrl(code, 'Tittel')).toBe(`https://${subdomain}.wikipedia.org/wiki/Tittel`);
 	});
 
@@ -36,11 +36,11 @@ describe('edition codes that are not the edition subdomain', () => {
 		const { wikimedia, wikipedia } = world({ languages: ['be-x-old', 'nb', 'en'] });
 		const titles = { 'be-tarask': 'Тарашкевіца', no: 'Norsk tittel', en: 'English' };
 		const first = await wikipedia.getBiography({ titles });
-		expect(first).toMatchObject({ lang: 'be-tarask', title: 'Тарашкевіца' });
+		expect(first).toMatchObject({ language: 'be-tarask', title: 'Тарашкевіца' });
 		expect(wikimedia.actions.map((call) => call.host)).toEqual(['be-tarask.wikipedia.org']);
 
 		const second = await wikipedia.getBiography({ titles: { no: 'Norsk tittel', en: 'English' } });
-		expect(second).toMatchObject({ lang: 'no', title: 'Norsk tittel' });
+		expect(second).toMatchObject({ language: 'no', title: 'Norsk tittel' });
 		expect(wikimedia.actions[1]?.host).toBe('no.wikipedia.org');
 	});
 
@@ -50,7 +50,7 @@ describe('edition codes that are not the edition subdomain', () => {
 			titles: { nb: 'Skrevet for hånd', 'be-x-old': 'Уручную' },
 			languages: ['no', 'be-tarask'],
 		});
-		expect(biography).toMatchObject({ lang: 'no', requestedTitle: 'Skrevet for hånd' });
+		expect(biography).toMatchObject({ language: 'no', requestedTitle: 'Skrevet for hånd' });
 		expect(wikimedia.actions[0]).toMatchObject({
 			host: 'no.wikipedia.org',
 			params: { titles: 'Skrevet for hånd' },
@@ -69,11 +69,11 @@ describe('edition codes that are not the edition subdomain', () => {
 		expect(wikimedia.actions).toHaveLength(1);
 
 		const total = await wikipedia.getPageviewTotal([
-			{ lang: 'nb', title: 'Tittel' },
-			{ lang: 'no', title: 'Tittel' },
+			{ language: 'nb', title: 'Tittel' },
+			{ language: 'no', title: 'Tittel' },
 		]);
 		expect(wikimedia.json).toHaveLength(1);
-		expect(total.editions).toEqual([{ article: { lang: 'no', title: 'Tittel' }, total: 5 }]);
+		expect(total.editions).toEqual([{ article: { language: 'no', title: 'Tittel' }, total: 5 }]);
 	});
 
 	it('applies clean-up rules written under either code of an edition', async () => {
@@ -86,8 +86,10 @@ describe('edition codes that are not the edition subdomain', () => {
 				},
 			},
 		});
-		expect((await wikipedia.getBiography({ lang: 'no', title: 'T' }))?.text).toMatch(/^nb: /);
-		expect((await wikipedia.getBiography({ lang: 'be-x-old', title: 'T' }))?.text).toMatch(/^tarask: /);
+		expect((await wikipedia.getBiography({ language: 'no', title: 'T' }))?.text).toMatch(/^nb: /);
+		expect((await wikipedia.getBiography({ language: 'be-x-old', title: 'T' }))?.text).toMatch(
+			/^tarask: /,
+		);
 	});
 
 	it('refuses a `languages` that is not a list of edition codes', () => {
@@ -116,10 +118,10 @@ describe('callbacks of the caller', () => {
 				},
 			},
 		});
-		const plain = (await world().wikipedia.getBiography({ lang: 'en', title: 'T' }))?.text;
+		const plain = (await world().wikipedia.getBiography({ language: 'en', title: 'T' }))?.text;
 		expect(plain).toBeTruthy();
-		expect((await wikipedia.getBiography({ lang: 'en', title: 'T' }))?.text).toBe(plain);
-		expect((await wikipedia.getBiography({ lang: 'de', title: 'T' }))?.text).toBe(plain);
+		expect((await wikipedia.getBiography({ language: 'en', title: 'T' }))?.text).toBe(plain);
+		expect((await wikipedia.getBiography({ language: 'de', title: 'T' }))?.text).toBe(plain);
 		expect(warnings).toEqual([
 			'wikipedia: `cleanup.transform` threw; text left as it was',
 			'wikipedia: `cleanup.transform` returned no string; text left as it was',
@@ -161,9 +163,9 @@ describe('callbacks of the caller', () => {
 					now: () => NOW,
 					logger,
 				});
-				expect(await wikipedia.getBiography({ lang: 'en', title: 'Missing' })).toBeNull();
-				expect(await wikipedia.getBiography({ lang: 'en', title: 'Invalid' })).toBeNull();
-				expect((await wikipedia.getPageviews({ lang: 'en', title: 'T' })).total).toBe(0);
+				expect(await wikipedia.getBiography({ language: 'en', title: 'Missing' })).toBeNull();
+				expect(await wikipedia.getBiography({ language: 'en', title: 'Invalid' })).toBeNull();
+				expect((await wikipedia.getPageviews({ language: 'en', title: 'T' })).total).toBe(0);
 			}
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			expect(unhandled).toEqual([]);

@@ -1,23 +1,14 @@
-import { deepFreeze, neverStale, staleOnErrorCovers } from '../core/internal';
+import { callSafely, deepFreeze, errorMessage, neverStale, staleOnErrorCovers } from '../core/internal';
 import { isMusicBrainzId, wikidataIdFromMusicBrainzRelations } from '../musicbrainz/index';
 import { isWikidataQid, type WikidataReadOptions } from '../wikidata/index';
 import { appleArtistUrls, assertAppleArtistId } from './apple-urls';
 import {
 	APPLE_ARTIST_ID_PROPERTY,
+	IDENTITY_PROVIDER,
 	MUSICBRAINZ_ARTIST_ID_PROPERTY,
-	PartialLinksSignal,
-	answeredResult,
-	emptyLinks,
-	failedResult,
-	hostOfError,
-	isProgrammingError,
-	messageOfError,
 	musicBrainzReadOf,
-	partialResult,
-	partialSignal,
-	readOptionsOf,
+	partsReadOf,
 	searchReadOf,
-	staleResult,
 	type IdentityContext,
 } from './context';
 import { readEntityDetails, type EntityDetailsRead } from './entity-details';
@@ -28,7 +19,18 @@ import {
 	musicBrainzItemKey,
 	musicBrainzLinksKey,
 } from './keys';
+import { hostOfError, isProgrammingError, warnFailure } from './log';
 import { hasFreshNameMatch, resolveByName } from './name-match';
+import {
+	answeredResult,
+	emptyLinks,
+	failedResult,
+	filledFromCopy,
+	partialOf,
+	partialResult,
+	partialSignal,
+	staleResult,
+} from './results';
 import type {
 	IdentityArtistLinks,
 	IdentityArtistLinksResult,
@@ -49,15 +51,68 @@ interface ComputedLinks {
 	error?: unknown;
 }
 
-/** What the P2850 search said in THIS call. Unset when the resolve was answered from the
- *  cache or joined a resolve another caller had in flight. */
-interface RouteTrace {
-	search?: 'hit' | 'none' | 'failed';
+/** What the P2850 search answered: the item that carries the Apple id, definitively no item,
+ *  or no answer. */
+type AppleIdSearch = { readonly qid: string } | 'none' | { readonly failed: unknown };
+
+function isHit(search: AppleIdSearch): search is { readonly qid: string } {
+	return typeof search === 'object' && 'qid' in search;
 }
 
-/** The outcome of a P2850 search this call already ran, handed to the MusicBrainz-enabled
- *  resolve so it is not asked again. */
-type SearchPreset = 'none' | { failed: unknown } | undefined;
+function failureOf(search: AppleIdSearch): { readonly failed: unknown } | null {
+	return typeof search === 'object' && 'failed' in search ? search : null;
+}
+
+/**
+ * The P2850 search of one call: asked at most once, by whichever step needs it first, and the
+ * same answer for every step after. The Wikidata client caches the answer itself; this keeps a
+ * failed search, which it does not cache, from being asked again within the call (a second ask
+ * would only add a wait) and keeps every step of the call on one answer.
+ */
+interface AppleIdSearchStep {
+	/** Whether the call has asked it yet. */
+	readonly asked: boolean;
+	/** `refresh` counts on the first ask only: a link computation asks with the call's
+	 *  `refresh`; a route that needs the answer after a resolve the call did not compute itself
+	 *  (answered from the cache, or joined to another caller's) asks without it, because the
+	 *  resolve that ran has just asked. */
+	outcome(refresh: boolean): Promise<AppleIdSearch>;
+}
+
+async function askAppleIdSearch(
+	context: IdentityContext,
+	appleArtistId: string,
+	read: WikidataReadOptions,
+): Promise<AppleIdSearch> {
+	try {
+		const hit = await context.wikidata.findEntityByExternalId(
+			APPLE_ARTIST_ID_PROPERTY,
+			appleArtistId,
+			read,
+		);
+		return hit === null ? 'none' : { qid: hit.qid };
+	} catch (error) {
+		if (isProgrammingError(error)) throw error;
+		return { failed: error };
+	}
+}
+
+function appleIdSearchStep(
+	context: IdentityContext,
+	appleArtistId: string,
+	read: WikidataReadOptions,
+): AppleIdSearchStep {
+	let answer: Promise<AppleIdSearch> | undefined;
+	return {
+		get asked() {
+			return answer !== undefined;
+		},
+		outcome(refresh) {
+			answer ??= askAppleIdSearch(context, appleArtistId, refresh ? read : searchReadOf(read));
+			return answer;
+		},
+	};
+}
 
 /** The stored copy with an item behind it and its age, up to `maxStaleMs` old: beyond that an
  *  artist's item, titles and ids are no longer a fair answer to "the lookup failed". A stored
@@ -70,43 +125,22 @@ async function storedFoundCopy(
 	try {
 		const stored = await context.cache.peek<IdentityArtistLinks | null>(key);
 		const links = stored?.value;
-		if (stored === null || links === null || links === undefined || !isWikidataQid(links.wikidataQid))
+		if (stored === null || links === null || links === undefined || !isWikidataQid(links.qid))
 			return null;
 		// An age that is no number cannot be shown to be inside the bound.
 		if (!(stored.ageMs <= context.maxStaleMs) || context.maxStaleMs === 0) return null;
-		if (qid !== null && links.wikidataQid !== qid) return null;
+		if (qid !== null && links.qid !== qid) return null;
 		return { links, ageMs: Math.max(0, stored.ageMs) };
 	} catch {
 		return null;
 	}
 }
 
-/** A partial result of the same item as a stored complete copy: the titles just read stay
- *  (they are never replaced by older ones), and only the fields the failed reads may have
- *  left `null` are taken from the copy. */
-function filledFromCopy(
-	fresh: IdentityArtistLinks,
-	copy: IdentityArtistLinks,
-	ageMs: number,
-	error: unknown,
-): IdentityArtistLinksResult {
-	let origin = fresh.origin ?? copy.origin;
-	// The country was read but its label was not: the copy's label of the same country.
-	if (origin !== null && origin.label === null && copy.origin?.qid === origin.qid) origin = copy.origin;
-	const links: IdentityArtistLinks = {
-		...fresh,
-		mbid: fresh.mbid ?? copy.mbid,
-		activeSince: fresh.activeSince ?? copy.activeSince,
-		origin,
-	};
-	return {
-		status: 'found',
-		links: deepFreeze(links),
-		partial: true,
-		stale: true,
-		staleAgeMs: ageMs,
-		error,
-	};
+/** Tells the caller's `onStale` that a stored copy answers in place of a failure. */
+function reportStale(context: IdentityContext, key: string, ageMs: number, error: unknown): void {
+	const { onStale } = context;
+	if (onStale === undefined) return;
+	callSafely(() => onStale({ provider: IDENTITY_PROVIDER, kind: 'links', key, ageMs, error }));
 }
 
 /**
@@ -114,13 +148,13 @@ function filledFromCopy(
  * A partial one and a failure are not — the entry's lifetime would serve them as the complete
  * answer. A failure is answered by a stored complete copy when there is one, even one past
  * its lifetime but no older than `ttl.maxStaleMs`, and the result says so (`stale`,
- * `staleAgeMs`); a partial result keeps its fresh titles and takes only the missing fields
- * from such a copy. This is the ONE place of the bridge and of the Wikidata reads below it
- * where an old copy answers a failure: the cache's own fallback is off everywhere
- * (`neverStale`), because it cannot tell a stored item from a stored miss. Which lookups it
- * answers is the bridge's `staleOnError`: by default not one made with `refresh`, whose
- * failure or partial result surfaces. A `TypeError` or `RangeError` is a mistake in the code,
- * not an outage: it rejects.
+ * `staleAgeMs`, `onStale`); a partial result keeps its fresh titles and takes only the missing
+ * fields from such a copy. This is the ONE place of the bridge and of the Wikidata reads below
+ * it where an old copy answers a failure: the cache's own fallback is off everywhere
+ * (`neverStale`), because it cannot tell a stored item from a stored miss, and the Wikidata
+ * reads are made with `staleOnError: 'never'`. Which lookups it answers is the bridge's
+ * `staleOnError`: by default not one made with `refresh`, whose failure or partial result
+ * surfaces. A `TypeError` or `RangeError` is a mistake in the code, not an outage: it rejects.
  */
 async function cachedLinks(
 	context: IdentityContext,
@@ -143,22 +177,19 @@ async function cachedLinks(
 		return answeredResult(links);
 	} catch (error) {
 		if (isProgrammingError(error)) throw error;
-		const partial = error instanceof PartialLinksSignal ? error : null;
+		const partial = partialOf(error);
 		const reason: unknown = partial === null ? error : partial.reason;
-		const host = hostOfError(reason);
-		context.logger.warn(
-			`identity: ${partial === null ? 'the lookup' : 'an optional read'} for ${subject} got no answer from ${host}: ${messageOfError(reason)}`,
-			{ subject, host, error: reason },
-		);
+		warnFailure(context, partial === null ? 'the lookup' : 'an optional read', subject, reason);
 		if (staleOnErrorCovers(context.staleOnError, refresh)) {
-			const stored = await storedFoundCopy(context, key, partial?.links.wikidataQid ?? null);
+			const stored = await storedFoundCopy(context, key, partial?.links.qid ?? null);
 			if (stored !== null) {
+				reportStale(context, key, stored.ageMs, reason);
 				return partial === null
 					? staleResult(stored.links, stored.ageMs, reason)
 					: filledFromCopy(partial.links, stored.links, stored.ageMs, reason);
 			}
 		}
-		return partial === null ? failedResult(reason) : partialResult(partial);
+		return partial === null ? failedResult(reason) : partialResult(partial.links, partial.reason);
 	}
 }
 
@@ -184,18 +215,18 @@ export async function resolveEntityLinks(
 			};
 		},
 	);
-	const answeredBy = result.links.wikidataQid;
+	const answeredBy = result.links.qid;
 	// The asked item redirects (it was merged): the caller's stored id is out of date.
 	return answeredBy !== null && answeredBy !== qid ? { ...result, correctedQid: answeredBy } : result;
 }
 
-function requireMusicBrainz(context: IdentityContext): NonNullable<IdentityContext['musicbrainz']> {
-	if (context.musicbrainz === undefined) {
+function requireMusicBrainz(context: IdentityContext): NonNullable<IdentityContext['musicBrainz']> {
+	if (context.musicBrainz === undefined) {
 		throw new TypeError(
-			'identity: this `musicBrainz` mode needs a bridge created with a `musicbrainz` client.',
+			'identity: this `musicBrainzMode` needs a bridge created with a `musicBrainz` client.',
 		);
 	}
-	return context.musicbrainz;
+	return context.musicBrainz;
 }
 
 /** The MusicBrainz artist behind the Apple URL forms, in ONE batched lookup. When the forms
@@ -205,12 +236,12 @@ async function musicBrainzArtistId(
 	appleArtistId: string,
 	read: WikidataReadOptions,
 ): Promise<string | null> {
-	const musicbrainz = requireMusicBrainz(context);
+	const musicBrainz = requireMusicBrainz(context);
 	return context.cache.wrap<string | null>(
 		musicBrainzArtistKey(context.storefrontTag, appleArtistId),
 		context.linksTtlMs,
 		async () => {
-			const ids = await musicbrainz.findArtistIdsByUrls(
+			const ids = await musicBrainz.findArtistIdsByUrls(
 				appleArtistUrls(appleArtistId, context.appleStorefronts),
 				musicBrainzReadOf(read),
 			);
@@ -229,12 +260,12 @@ async function itemOfMusicBrainzArtist(
 	mbid: string,
 	read: WikidataReadOptions,
 ): Promise<string | null> {
-	const musicbrainz = requireMusicBrainz(context);
+	const musicBrainz = requireMusicBrainz(context);
 	const related = await context.cache.wrap<string | null>(
 		musicBrainzItemKey(mbid),
 		context.linksTtlMs,
 		async () => {
-			const relations = await musicbrainz.getArtistUrlRelations(mbid, musicBrainzReadOf(read));
+			const relations = await musicBrainz.getArtistUrlRelations(mbid, musicBrainzReadOf(read));
 			return relations === null ? null : wikidataIdFromMusicBrainzRelations(relations);
 		},
 		{ refresh: read.refresh === true, staleIfError: neverStale },
@@ -245,54 +276,43 @@ async function itemOfMusicBrainzArtist(
 }
 
 /**
- * The identifier routes for one Apple id: the P2850 search, and — `useMusicBrainz` only —
- * the MusicBrainz URL lookup when the search found no item, ALSO when the search failed (a
- * busy search backend must not block the other identifier route). Rejects unless every route
- * it asked answered: only then is "no item" a statement.
+ * The identifier routes for one Apple id under `mode`: the P2850 search, and — unless `'off'`
+ * — the MusicBrainz URL lookup when the search found no item, ALSO when the search failed (a
+ * busy search backend must not block the other identifier route). Only
+ * `'when-unbridged-or-no-mbid'` asks MusicBrainz for the MBID of an item the search found
+ * without a P434. Rejects unless every route it asked answered: only then is "no item" a
+ * statement.
  */
 async function computeIdentityLinks(
 	context: IdentityContext,
 	appleArtistId: string,
-	useMusicBrainz: boolean,
+	mode: IdentityMusicBrainzMode,
+	search: AppleIdSearchStep,
 	read: WikidataReadOptions,
-	trace: RouteTrace,
-	preset: SearchPreset,
 ): Promise<ComputedLinks> {
-	let searchFailure: { error: unknown } | null = null;
-	let entity: EntityDetailsRead | null = null;
-	let matchedBy: IdentityArtistLinks['matchedBy'] = 'apple-id';
-
-	if (preset === 'none') {
-		trace.search = 'none';
-	} else if (preset !== undefined) {
-		trace.search = 'failed';
-		searchFailure = { error: preset.failed };
-	} else {
-		let qid: string | null = null;
-		try {
-			const hit = await context.wikidata.findEntityByExternalId(
-				APPLE_ARTIST_ID_PROPERTY,
-				appleArtistId,
-				read,
-			);
-			qid = hit?.qid ?? null;
-			trace.search = qid === null ? 'none' : 'hit';
-		} catch (error) {
-			trace.search = 'failed';
-			if (!useMusicBrainz) throw error;
-			searchFailure = { error };
+	const firstAsk = !search.asked;
+	const searched = await search.outcome(read.refresh === true);
+	const searchFailure = failureOf(searched);
+	if (searchFailure !== null) {
+		if (mode === 'off') throw searchFailure.failed;
+		// Reported once per call: a failure an earlier step of the call met is reported there.
+		if (firstAsk) {
+			const host = hostOfError(searchFailure.failed);
 			context.logger.warn(
-				`identity: the Apple id search for ${appleArtistId} got no answer from ${hostOfError(error)}, asking MusicBrainz: ${messageOfError(error)}`,
-				{ appleArtistId, host: hostOfError(error), error },
+				`identity: the Apple id search for ${appleArtistId} got no answer from ${host}, asking MusicBrainz: ${errorMessage(searchFailure.failed)}`,
+				{ subject: appleArtistId, host, error: searchFailure.failed },
 			);
 		}
-		if (qid !== null) entity = await readEntityDetails(context, qid, read);
 	}
+	let entity: EntityDetailsRead | null = isHit(searched)
+		? await readEntityDetails(context, searched.qid, read)
+		: null;
+	let matchedBy: IdentityArtistLinks['matchedBy'] = 'apple-id';
 
 	let lookedUpMbid: string | null = null;
 	let musicBrainzAsked = false;
 	// No item: the search found none, failed, or named an item that no longer exists.
-	if ((entity === null || entity.details === null) && useMusicBrainz) {
+	if ((entity === null || entity.details === null) && mode !== 'off') {
 		lookedUpMbid = await musicBrainzArtistId(context, appleArtistId, read);
 		musicBrainzAsked = true;
 		const qid = lookedUpMbid === null ? null : await itemOfMusicBrainzArtist(context, lookedUpMbid, read);
@@ -304,7 +324,7 @@ async function computeIdentityLinks(
 
 	if (entity === null || entity.details === null) {
 		// MusicBrainz answered "none" but the search never answered: not a statement.
-		if (searchFailure !== null) throw searchFailure.error;
+		if (searchFailure !== null) throw searchFailure.failed;
 		return { links: { ...emptyLinks(), mbid: lookedUpMbid }, complete: true };
 	}
 
@@ -314,7 +334,7 @@ async function computeIdentityLinks(
 	let error = entity.error;
 	// The item is known but carries no P434: MusicBrainz is then the only MBID source. One
 	// lookup, and its failure costs the MBID alone, never the titles.
-	if (mbid === null && useMusicBrainz && !musicBrainzAsked) {
+	if (mbid === null && mode === 'when-unbridged-or-no-mbid' && !musicBrainzAsked) {
 		try {
 			mbid = await musicBrainzArtistId(context, appleArtistId, read);
 		} catch (lookupError) {
@@ -325,21 +345,22 @@ async function computeIdentityLinks(
 	return { links: { ...entity.details, mbid, matchedBy }, complete, error };
 }
 
+/** The resolve of one mode, on its own entry: a Wikidata-only miss must not pin "none" for a
+ *  caller willing to pay the MusicBrainz route, and a `'when-unbridged'` result, which never
+ *  asks MusicBrainz for the MBID of a bridged item, must not answer the mode that does. */
 function resolveIdentity(
 	context: IdentityContext,
 	appleArtistId: string,
-	useMusicBrainz: boolean,
+	mode: IdentityMusicBrainzMode,
+	search: AppleIdSearchStep,
 	read: WikidataReadOptions,
-	trace: RouteTrace,
-	preset?: SearchPreset,
 ): Promise<IdentityArtistLinksResult> {
-	// Its own entry per MusicBrainz reach: a Wikidata-only miss must not pin "none" for a
-	// caller willing to pay the MusicBrainz route.
-	const key = useMusicBrainz
-		? musicBrainzLinksKey(context.configTag, context.storefrontTag, appleArtistId)
-		: linksKey(context.configTag, appleArtistId);
+	const key =
+		mode === 'off'
+			? linksKey(context.configTag, appleArtistId)
+			: musicBrainzLinksKey(context.configTag, context.storefrontTag, appleArtistId);
 	return cachedLinks(context, key, appleArtistId, read.refresh === true, () =>
-		computeIdentityLinks(context, appleArtistId, useMusicBrainz, read, trace, preset),
+		computeIdentityLinks(context, appleArtistId, mode, search, read),
 	);
 }
 
@@ -354,6 +375,57 @@ async function readArtistName(source: IdentityResolveOptions['artistName']): Pro
 	}
 }
 
+/** The opt-in guess by name for one call: the name is read at most once (a thunk may cost its
+ *  caller a request), the guard is asked at most once. */
+interface NameRoute {
+	/** The call opened the route: `allowNameMatch` and an `artistName`. */
+	readonly wanted: boolean;
+	/** Whether the call has asked the guard yet. */
+	readonly asked: boolean;
+	/** A match stored for this call's name is still within its lifetime. */
+	hasFreshMatch(): Promise<boolean>;
+	/** The guard's verdict, asked once; later calls get the first answer. `mbid`: the
+	 *  MusicBrainz artist the identifier routes found for this Apple id, when they found one;
+	 *  the guard then refuses every act whose P434 names another. `null`: no name, or no
+	 *  acceptable item. */
+	verdict(mbid: string | null): Promise<IdentityArtistLinksResult | null>;
+}
+
+function nameRouteOf(
+	context: IdentityContext,
+	appleArtistId: string,
+	options: IdentityResolveOptions,
+	read: WikidataReadOptions,
+): NameRoute {
+	let nameRead: Promise<string> | undefined;
+	let answer: Promise<IdentityArtistLinksResult | null> | undefined;
+	function artistName(): Promise<string> {
+		nameRead ??= readArtistName(options.artistName);
+		return nameRead;
+	}
+	async function ask(mbid: string | null): Promise<IdentityArtistLinksResult | null> {
+		const name = await artistName();
+		return name === '' ? null : resolveByName(context, appleArtistId, name, read, mbid);
+	}
+	return {
+		wanted:
+			options.allowNameMatch === true &&
+			options.artistName !== undefined &&
+			options.artistName !== null,
+		get asked() {
+			return answer !== undefined;
+		},
+		async hasFreshMatch() {
+			const name = await artistName();
+			return name !== '' && (await hasFreshNameMatch(context, appleArtistId, name));
+		},
+		verdict(mbid) {
+			answer ??= ask(mbid);
+			return answer;
+		},
+	};
+}
+
 /** The identifier routes in the order the mode allows, then — opt-in, and only when the
  *  P2850 search ANSWERED "none" — the guarded name match. */
 async function resolveByRoutes(
@@ -363,92 +435,63 @@ async function resolveByRoutes(
 	options: IdentityResolveOptions,
 	read: WikidataReadOptions,
 ): Promise<IdentityArtistLinksResult> {
-	const nameWanted =
-		options.allowNameMatch === true && options.artistName !== undefined && options.artistName !== null;
-	const trace: RouteTrace = {};
-	/** `undefined`: the name route was not asked in this call. `null`: it gave no result. */
-	let byName: IdentityArtistLinksResult | null | undefined;
-	let nameRead: Promise<string> | undefined;
-
-	/** The name, read ONCE per call: a thunk may cost its caller a request. */
-	function artistName(): Promise<string> {
-		nameRead ??= readArtistName(options.artistName);
-		return nameRead;
-	}
-
-	/** A failed search says nothing, and asking it once more would only add a wait. Without a
-	 *  trace (cached or joined resolve) the search's own cached answer is read — never with
-	 *  `refresh`: the resolve this call joined has just asked. */
-	async function searchAnsweredNone(): Promise<boolean> {
-		if (trace.search !== undefined) return trace.search === 'none';
-		try {
-			const hit = await context.wikidata.findEntityByExternalId(
-				APPLE_ARTIST_ID_PROPERTY,
-				appleArtistId,
-				searchReadOf(read),
-			);
-			return hit === null;
-		} catch {
-			return false;
-		}
-	}
-
-	/** `mbid`: the MusicBrainz artist the identifier routes found for this Apple id, when
-	 *  they found one; the guard then refuses every act whose P434 names another. */
-	async function askByName(mbid: string | null): Promise<IdentityArtistLinksResult | null> {
-		const name = await artistName();
-		return name === '' ? null : resolveByName(context, appleArtistId, name, read, mbid);
-	}
+	const search = appleIdSearchStep(context, appleArtistId, read);
+	const byName = nameRouteOf(context, appleArtistId, options, read);
 
 	/** Whether a name match stored for this call's name may answer in place of MusicBrainz.
 	 *  The stored match is keyed by the name, so the name is read here: before MusicBrainz,
-	 *  and only once the search is known not to have named an item or failed in this call. */
+	 *  and only while the search is not known to have named an item or failed in this call. */
 	async function nameMatchStands(): Promise<boolean> {
 		// A refresh asks the identifier routes again; a guess stored earlier answers nothing.
-		if (!nameWanted || read.refresh === true) return false;
-		if (trace.search !== undefined && trace.search !== 'none') return false;
-		const name = await artistName();
-		if (name === '' || !(await hasFreshNameMatch(context, appleArtistId, name))) return false;
-		return searchAnsweredNone();
+		if (!byName.wanted || read.refresh === true) return false;
+		if (search.asked && (await search.outcome(false)) !== 'none') return false;
+		if (!(await byName.hasFreshMatch())) return false;
+		return (await search.outcome(false)) === 'none';
 	}
 
-	async function withMusicBrainz(preset: SearchPreset): Promise<IdentityArtistLinksResult> {
+	async function withMusicBrainz(
+		musicBrainzMode: Exclude<IdentityMusicBrainzMode, 'off'>,
+	): Promise<IdentityArtistLinksResult> {
 		// While a name match is fresh, MusicBrainz is not asked: during an outage it would cost
 		// its timeout on every call. Checked BEFORE the shared resolve, so a caller without the
 		// name match never joins a resolve that skipped MusicBrainz. Once the match expires
-		// MusicBrainz is asked first again, and an identifier replaces the guess.
+		// MusicBrainz is asked first again, and an identifier replaces the guess. MusicBrainz is
+		// not asked, so no MBID is known: the stored guess answers as it is.
 		if (await nameMatchStands()) {
-			// MusicBrainz is not asked, so no MBID is known: the stored guess answers as it is.
-			byName = await askByName(null);
-			if (byName !== null && byName.status === 'found') return byName;
+			const match = await byName.verdict(null);
+			if (match !== null && match.status === 'found') return match;
 		}
-		return resolveIdentity(context, appleArtistId, true, read, trace, preset);
+		return resolveIdentity(context, appleArtistId, musicBrainzMode, search, read);
+	}
+
+	/** No item carries the Apple id, as far as this call can tell: the Wikidata-only answer is
+	 *  "none" (the search found no item, or the item it named no longer exists), or that
+	 *  answer failed and the search did not name an item. A named item whose details did not
+	 *  answer is bridged: MusicBrainz is not asked for it. */
+	async function isUnbridged(answer: IdentityArtistLinksResult): Promise<boolean> {
+		if (answer.status === 'none') return true;
+		if (answer.status !== 'failed') return false;
+		return !isHit(await search.outcome(false));
 	}
 
 	let result: IdentityArtistLinksResult;
 	if (mode === 'when-unbridged-or-no-mbid') {
-		result = await withMusicBrainz(undefined);
+		result = await withMusicBrainz(mode);
 	} else {
-		result = await resolveIdentity(context, appleArtistId, false, read, trace);
-		// An item the search named is never taken to MusicBrainz in this mode, whether its
-		// details answered or not; a named item that no longer exists counts as no item.
-		const itemNamed = trace.search === 'hit' && result.status === 'failed';
-		if (mode === 'when-unbridged' && result.links.wikidataQid === null && !itemNamed) {
-			let preset: SearchPreset;
-			if (trace.search === 'none') preset = 'none';
-			else if (trace.search === 'failed') preset = { failed: result.error };
-			result = await withMusicBrainz(preset);
-		}
+		result = await resolveIdentity(context, appleArtistId, 'off', search, read);
+		if (mode === 'when-unbridged' && (await isUnbridged(result))) result = await withMusicBrainz(mode);
 	}
 
-	if (result.links.wikidataQid === null) {
-		if (nameWanted && byName === undefined && (await searchAnsweredNone())) {
-			// A `none` names the MusicBrainz artist of this Apple id when MusicBrainz knew it.
-			byName = await askByName(result.status === 'none' ? result.links.mbid : null);
+	if (result.links.qid === null && byName.wanted) {
+		// A `none` names the MusicBrainz artist of this Apple id when MusicBrainz knew it.
+		let match: IdentityArtistLinksResult | null = null;
+		if (byName.asked) match = await byName.verdict(null);
+		else if ((await search.outcome(false)) === 'none') {
+			match = await byName.verdict(result.status === 'none' ? result.links.mbid : null);
 		}
 		// A match, or a guard that did not answer. "No acceptable item" leaves what the
 		// identifier routes said.
-		if (byName !== null && byName !== undefined) result = byName;
+		if (match !== null) result = match;
 	}
 	return result;
 }
@@ -463,14 +506,14 @@ export async function resolveArtistLinks(
 	options: IdentityResolveOptions = {},
 ): Promise<IdentityArtistLinksResult> {
 	const id = assertAppleArtistId(appleArtistId);
-	const mode = options.musicBrainz ?? 'off';
+	const mode = options.musicBrainzMode ?? 'off';
 	if (!MUSICBRAINZ_MODES.has(mode)) {
 		throw new TypeError(
-			'identity: `musicBrainz` must be "off", "when-unbridged" or "when-unbridged-or-no-mbid".',
+			'identity: `musicBrainzMode` must be "off", "when-unbridged" or "when-unbridged-or-no-mbid".',
 		);
 	}
 	if (mode !== 'off') requireMusicBrainz(context);
-	const read = readOptionsOf(options);
+	const read = partsReadOf(options);
 
 	const knownQid = isWikidataQid(options.knownQid) ? options.knownQid : null;
 	const known = knownQid === null ? null : await resolveEntityLinks(context, knownQid, read);
@@ -483,10 +526,10 @@ export async function resolveArtistLinks(
 
 	const result = await resolveByRoutes(context, id, mode, options, read);
 	if (known === null) return result;
-	if (result.links.wikidataQid !== null) {
+	if (result.links.qid !== null) {
 		// Only an identifier may replace what the caller stored; a guess never does.
-		const corrected = result.links.matchedBy !== 'name' && result.links.wikidataQid !== knownQid;
-		return corrected ? { ...result, correctedQid: result.links.wikidataQid } : result;
+		const corrected = result.links.matchedBy !== 'name' && result.links.qid !== knownQid;
+		return corrected ? { ...result, correctedQid: result.links.qid } : result;
 	}
 	// The stored item has no article and nothing replaced it: that is an answer only when
 	// both sides answered.
@@ -513,10 +556,7 @@ async function withLookedUpMbid(
 		return mbid === null ? known : { ...known, links: deepFreeze({ ...known.links, mbid }) };
 	} catch (error) {
 		if (isProgrammingError(error)) throw error;
-		context.logger.warn(
-			`identity: an optional read for ${appleArtistId} got no answer from ${hostOfError(error)}: ${messageOfError(error)}`,
-			{ subject: appleArtistId, host: hostOfError(error), error },
-		);
+		warnFailure(context, 'an optional read', appleArtistId, error);
 		return { ...known, partial: true, error: known.error ?? error };
 	}
 }

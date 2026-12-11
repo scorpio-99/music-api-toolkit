@@ -24,11 +24,11 @@ describe('resolveArtistLinks with a known item id', () => {
 		const world = createWorld({ [`sitelinks:${Q1}`]: sitelinks(Q1, { en: 'Example Artist' }) });
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, {
 			knownQid: Q1,
-			musicBrainz: 'when-unbridged',
+			musicBrainzMode: 'when-unbridged',
 		});
 		expect(result).toMatchObject({
 			status: 'found',
-			links: { wikidataQid: Q1, matchedBy: 'known-qid', titles: { en: 'Example Artist' } },
+			links: { qid: Q1, matchedBy: 'known-qid', titles: { en: 'Example Artist' } },
 		});
 		expect(result.correctedQid).toBeUndefined();
 		expect(world.count('search:')).toBe(0);
@@ -45,7 +45,7 @@ describe('resolveArtistLinks with a known item id', () => {
 		expect(result).toMatchObject({
 			status: 'found',
 			correctedQid: Q2,
-			links: { wikidataQid: Q2, matchedBy: 'apple-id' },
+			links: { qid: Q2, matchedBy: 'apple-id' },
 		});
 	});
 
@@ -56,7 +56,7 @@ describe('resolveArtistLinks with a known item id', () => {
 			}),
 		});
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, { knownQid: Q1 });
-		expect(result).toMatchObject({ status: 'found', correctedQid: Q2, links: { wikidataQid: Q2 } });
+		expect(result).toMatchObject({ status: 'found', correctedQid: Q2, links: { qid: Q2 } });
 		expect(world.count('search:')).toBe(0);
 	});
 
@@ -70,7 +70,7 @@ describe('resolveArtistLinks with a known item id', () => {
 			[SEARCH]: searchHit(Q1, 4),
 		});
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, { knownQid: Q1 });
-		expect(result).toMatchObject({ status: 'found', links: { wikidataQid: Q1 } });
+		expect(result).toMatchObject({ status: 'found', links: { qid: Q1 } });
 		expect(result.correctedQid).toBeUndefined();
 	});
 
@@ -89,7 +89,7 @@ describe('resolveArtistLinks with a known item id', () => {
 		});
 		expect(result).toMatchObject({
 			status: 'found',
-			links: { wikidataQid: Q3, matchedBy: 'name', mbid: null },
+			links: { qid: Q3, matchedBy: 'name', mbid: null },
 		});
 		expect(result.correctedQid).toBeUndefined();
 	});
@@ -104,7 +104,7 @@ describe('resolveArtistLinks with a known item id', () => {
 		expect(result).toMatchObject({
 			status: 'found',
 			partial: false,
-			links: { wikidataQid: Q1, mbid: MBID_A, titles: {}, matchedBy: 'known-qid' },
+			links: { qid: Q1, mbid: MBID_A, titles: {}, matchedBy: 'known-qid' },
 		});
 		expect(world.count('search:')).toBe(1);
 	});
@@ -113,7 +113,7 @@ describe('resolveArtistLinks with a known item id', () => {
 		const world = createWorld({ [`sitelinks:${Q1}`]: missingEntity(Q1), [SEARCH]: searchNone() });
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID, { knownQid: Q1 })).resolves.toMatchObject({
 			status: 'none',
-			links: { wikidataQid: null },
+			links: { qid: null },
 		});
 	});
 
@@ -124,14 +124,14 @@ describe('resolveArtistLinks with a known item id', () => {
 		});
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID, { knownQid: Q1 })).resolves.toMatchObject({
 			status: 'failed',
-			links: { wikidataQid: null },
+			links: { qid: null },
 		});
 	});
 
 	it('answers "failed" when the known item did not answer and the routes answer "none"', async () => {
 		const world = createWorld({ [`sitelinks:${Q1}`]: errorBody(DB_ERROR), [SEARCH]: searchNone() });
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, { knownQid: Q1 });
-		expect(result).toMatchObject({ status: 'failed', links: { wikidataQid: null } });
+		expect(result).toMatchObject({ status: 'failed', links: { qid: null } });
 		expect(result.error).toBeInstanceOf(Error);
 	});
 
@@ -141,7 +141,7 @@ describe('resolveArtistLinks with a known item id', () => {
 			[`sitelinks:${Q1}`]: sitelinks(Q1, { en: 'Example Artist' }),
 		});
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, { knownQid });
-		expect(result).toMatchObject({ status: 'found', links: { wikidataQid: Q1, matchedBy: 'apple-id' } });
+		expect(result).toMatchObject({ status: 'found', links: { qid: Q1, matchedBy: 'apple-id' } });
 		expect(result.correctedQid).toBeUndefined();
 		expect(world.sent[0]).toBe(SEARCH);
 		expect(world.count('sitelinks:')).toBe(1);

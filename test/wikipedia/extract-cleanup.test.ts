@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
 	cleanWikipediaBiographyExtract,
-	wikipediaDeBiographyCleanup,
-	wikipediaEnBiographyCleanup,
+	WIKIPEDIA_DE_BIOGRAPHY_CLEANUP,
+	WIKIPEDIA_EN_BIOGRAPHY_CLEANUP,
 	mergeWikipediaCleanupRules,
 	type WikipediaArticle,
 } from '../../src/wikipedia/index';
@@ -48,7 +48,10 @@ describe('pronunciation elements', () => {
 		expect(clean(html)).toBe('Beispielband is a German band.');
 		expect(
 			clean(html, {
-				rules: mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup),
+				rules: mergeWikipediaCleanupRules(
+					WIKIPEDIA_EN_BIOGRAPHY_CLEANUP,
+					WIKIPEDIA_DE_BIOGRAPHY_CLEANUP,
+				),
 			}),
 		).toBe('Beispielband is a German band.');
 	});
@@ -88,25 +91,25 @@ describe('pronunciation elements', () => {
 		const italic =
 			'<p>Example (<i title="English pronunciation respelling">ig-ZAM-pul</i>) is a band.</p>';
 		const span = '<p>Beispiel (<span title="Aussprache">BAI-shpeel</span>) ist eine Band.</p>';
-		expect(clean(italic, { rules: wikipediaEnBiographyCleanup })).toBe('Example is a band.');
-		expect(clean(span, { rules: wikipediaDeBiographyCleanup })).toBe('Beispiel ist eine Band.');
+		expect(clean(italic, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe('Example is a band.');
+		expect(clean(span, { rules: WIKIPEDIA_DE_BIOGRAPHY_CLEANUP })).toBe('Beispiel ist eine Band.');
 	});
 
 	it('reads the title of <i> and <span> only', () => {
 		const html =
 			'<p>Example <b title="English pronunciation">kept</b> <a title="Help:Pronunciation">too</a>.</p>';
-		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Example kept too.');
+		expect(clean(html, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe('Example kept too.');
 	});
 
 	it('reads the title attribute, not any attribute', () => {
 		const html = '<p>Example <span data-note="pronunciation">kept</span> here.</p>';
-		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Example kept here.');
+		expect(clean(html, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe('Example kept here.');
 	});
 
 	it('removes the label a removed notation leaves behind', () => {
 		const html =
 			'<p>Beispielband (<small>German pronunciation: </small><span class="IPA">[ˈbaɪ̯ʃpiːl]</span>) is a band.</p>';
-		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Beispielband is a band.');
+		expect(clean(html, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe('Beispielband is a band.');
 		// A label that ends in a colon with nothing behind it needs no language rule.
 		expect(clean(html)).toBe('Beispielband is a band.');
 	});
@@ -181,19 +184,21 @@ describe('language rules', () => {
 	});
 
 	it('removes them with the shipped rule sets', () => {
-		expect(clean(en, { rules: wikipediaEnBiographyCleanup })).toBe('Jane Example is a stubborn singer.');
-		expect(clean(de, { rules: wikipediaDeBiographyCleanup })).toBe('Jana Beispiel ist eine Sängerin.');
+		expect(clean(en, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe(
+			'Jane Example is a stubborn singer.',
+		);
+		expect(clean(de, { rules: WIKIPEDIA_DE_BIOGRAPHY_CLEANUP })).toBe('Jana Beispiel ist eine Sängerin.');
 	});
 
 	it('removes by prefix only at the start of the parenthetical', () => {
 		const html = '<p>Das Album (bewertet mit 4 * von 5) von Jana (* 1990) erschien 2010.</p>';
-		expect(clean(html, { rules: wikipediaDeBiographyCleanup })).toBe(
+		expect(clean(html, { rules: WIKIPEDIA_DE_BIOGRAPHY_CLEANUP })).toBe(
 			'Das Album (bewertet mit 4 * von 5) von Jana erschien 2010.',
 		);
 	});
 
 	it('removes a pronunciation label only where the word ends the parenthetical', () => {
-		const rules = wikipediaEnBiographyCleanup;
+		const rules = WIKIPEDIA_EN_BIOGRAPHY_CLEANUP;
 		expect(clean('<p>Example (English pronunciation) is a band.</p>', { rules })).toBe(
 			'Example is a band.',
 		);
@@ -207,7 +212,7 @@ describe('language rules', () => {
 
 	it('matches whole words only', () => {
 		const html = '<p>The act (a stubborn newborn duo) plays on.</p>';
-		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe(
+		expect(clean(html, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe(
 			'The act (a stubborn newborn duo) plays on.',
 		);
 	});
@@ -217,13 +222,13 @@ describe('language rules', () => {
 			'Jane sings.',
 		);
 		// "(Born to Shine, 2011)" is a title, "(born 1998)" a clause.
-		expect(clean('<p>Jane (Born 1998) sings.</p>', { rules: wikipediaEnBiographyCleanup })).toBe(
+		expect(clean('<p>Jane (Born 1998) sings.</p>', { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe(
 			'Jane (Born 1998) sings.',
 		);
 	});
 
 	it('matches a word that ends in a dot', () => {
-		const rules = wikipediaDeBiographyCleanup;
+		const rules = WIKIPEDIA_DE_BIOGRAPHY_CLEANUP;
 		expect(clean('<p>Jana Beispiel (geb. 1990) singt.</p>', { rules })).toBe('Jana Beispiel singt.');
 		expect(clean('<p>Jana Beispiel (geb.1990) singt.</p>', { rules })).toBe('Jana Beispiel singt.');
 		expect(clean('<p>Die Band (angeb. 1990) spielt.</p>', { rules })).toBe(
@@ -232,7 +237,7 @@ describe('language rules', () => {
 	});
 
 	it('matches a word with a non-ASCII letter, and not inside a longer word', () => {
-		const rules = wikipediaDeBiographyCleanup;
+		const rules = WIKIPEDIA_DE_BIOGRAPHY_CLEANUP;
 		expect(clean('<p>Beispiel (bürgerlich Jana Muster) singt.</p>', { rules })).toBe('Beispiel singt.');
 		expect(clean('<p>Beispiel (Bürgerlich Jana Muster) singt.</p>', { rules })).toBe(
 			'Beispiel (Bürgerlich Jana Muster) singt.',
@@ -251,13 +256,13 @@ describe('language rules', () => {
 
 	it('removes a clause with a nested pair whole', () => {
 		const html = '<p>Jane Example (born 4 April 1998 in Sampletown (Sample County)) sings.</p>';
-		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Jane Example sings.');
+		expect(clean(html, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe('Jane Example sings.');
 	});
 
 	it('applies to the whole text, not only the lead', () => {
 		const html =
 			'<p>The band formed in 2001.</p><p>Its drummer John Sample (born 1980) left in 2010.</p>';
-		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe(
+		expect(clean(html, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe(
 			'The band formed in 2001. Its drummer John Sample left in 2010.',
 		);
 	});
@@ -607,13 +612,13 @@ describe('ending on a sentence', () => {
 describe('transform', () => {
 	it('runs last, on the finished text, and receives the article', () => {
 		const seen: { text: string; article: WikipediaArticle }[] = [];
-		const article = { lang: 'en', title: 'The Example Band' };
+		const article = { language: 'en', title: 'The Example Band' };
 		const result = cleanWikipediaBiographyExtract(
 			'<p><b>Example</b> (born 1990) plays. And then the tail...</p>',
 			{
 				minLengthAfterSentenceTrim: 0,
 				article,
-				rules: mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, {
+				rules: mergeWikipediaCleanupRules(WIKIPEDIA_EN_BIOGRAPHY_CLEANUP, {
 					transform: (text, given) => {
 						seen.push({ text, article: given });
 						return text.toUpperCase();
@@ -628,7 +633,9 @@ describe('transform', () => {
 
 describe('mergeWikipediaCleanupRules', () => {
 	it('concatenates the lists', () => {
-		expect(mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup)).toEqual({
+		expect(
+			mergeWikipediaCleanupRules(WIKIPEDIA_EN_BIOGRAPHY_CLEANUP, WIKIPEDIA_DE_BIOGRAPHY_CLEANUP),
+		).toEqual({
 			pronunciationWords: ['pronunciation', 'Aussprache'],
 			parentheticalPrefixes: ['born', '*', 'geboren', 'geb.', 'bürgerlich'],
 		});
@@ -640,20 +647,20 @@ describe('mergeWikipediaCleanupRules', () => {
 			{ parentheticalWords: ['x'] },
 			{ transform: (text) => `${text}2` },
 		);
-		expect(merged.transform?.('t', { lang: 'en', title: 'T' })).toBe('t12');
+		expect(merged.transform?.('t', { language: 'en', title: 'T' })).toBe('t12');
 	});
 
 	it('is empty for no rules and leaves its arguments alone', () => {
 		expect(mergeWikipediaCleanupRules()).toEqual({});
-		mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, { parentheticalWords: ['x'] });
-		expect(wikipediaEnBiographyCleanup).toEqual({
+		mergeWikipediaCleanupRules(WIKIPEDIA_EN_BIOGRAPHY_CLEANUP, { parentheticalWords: ['x'] });
+		expect(WIKIPEDIA_EN_BIOGRAPHY_CLEANUP).toEqual({
 			pronunciationWords: ['pronunciation'],
 			parentheticalPrefixes: ['born'],
 		});
 	});
 
 	it('the shipped rule sets carry what the documentation names', () => {
-		expect(wikipediaDeBiographyCleanup).toEqual({
+		expect(WIKIPEDIA_DE_BIOGRAPHY_CLEANUP).toEqual({
 			pronunciationWords: ['Aussprache'],
 			parentheticalPrefixes: ['*', 'geboren', 'geb.', 'bürgerlich'],
 		});
@@ -670,7 +677,7 @@ describe('the full chain', () => {
 			'<h3>Later years</h3>',
 			'<p>She then moved to Exampleville (the capital of Sam...</p>',
 		].join('\n');
-		expect(cleanWikipediaBiographyExtract(html, { rules: wikipediaEnBiographyCleanup })).toEqual({
+		expect(cleanWikipediaBiographyExtract(html, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toEqual({
 			text: `Jane Example, known as J/E, is a singer & songwriter from Sampletown. ${prose(3)}`,
 			truncated: true,
 		});
@@ -689,7 +696,7 @@ describe('real text is never rewritten', () => {
 	const ja = 'サンプル（英語: Sample）は、日本のロックバンド。1990年に結成された。';
 	const ar = 'فرقة مثال [ʿAbd] من القاهرة؟ نعم، تأسست عام 1990.';
 	const haw = 'Ka hui /Hawaiʻi/ mai Oʻahu [ʻōlelo Hawaiʻi] i hoʻokumu ʻia i 1990.';
-	const all = mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup);
+	const all = mergeWikipediaCleanupRules(WIKIPEDIA_EN_BIOGRAPHY_CLEANUP, WIKIPEDIA_DE_BIOGRAPHY_CLEANUP);
 
 	it.each([
 		['English', en],
@@ -777,8 +784,8 @@ describe('an unclosed "(" that the API did not cut', () => {
 });
 
 describe('prefix rules', () => {
-	const en = wikipediaEnBiographyCleanup;
-	const de = wikipediaDeBiographyCleanup;
+	const en = WIKIPEDIA_EN_BIOGRAPHY_CLEANUP;
+	const de = WIKIPEDIA_DE_BIOGRAPHY_CLEANUP;
 
 	it('keep a parenthetical that only contains the word, or starts with it capitalised', () => {
 		expect(
@@ -924,6 +931,6 @@ describe('markup deletion rules', () => {
 
 	it('decodes entities in a title attribute before matching it', () => {
 		const html = '<p>Example (<i title="English&#32;pronunciation">ig-ZAM</i>) plays.</p>';
-		expect(clean(html, { rules: wikipediaEnBiographyCleanup })).toBe('Example plays.');
+		expect(clean(html, { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP })).toBe('Example plays.');
 	});
 });

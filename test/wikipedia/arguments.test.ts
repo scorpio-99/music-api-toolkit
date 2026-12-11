@@ -10,7 +10,7 @@ import {
 import { at, dailySeries, extractAnswer, fakeWikimedia, pageviewAnswer, rejectionOf } from './fixtures';
 
 const NOW = at('2026-10-26T12:00:00Z');
-const EN: WikipediaArticle = { lang: 'en', title: 'The Example Band' };
+const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
 
 function client(routes: Parameters<typeof fakeWikimedia>[0] = {}) {
 	const wikimedia = fakeWikimedia(routes);
@@ -124,11 +124,11 @@ describe('article titles', () => {
 		expect(wikipediaArticleUrl('ar', '\u200fمثال\u200e')).toBe(wikipediaArticleUrl('ar', 'مثال'));
 		const { wikipedia, wikimedia } = client({ json: () => pageviewAnswer([['20260901', 10]]) });
 		const total = await wikipedia.getPageviewTotal([
-			{ lang: 'en', title: decomposed },
-			{ lang: 'en', title: composed },
-			{ lang: 'en', title: '\u202aCaf\u00e9 Example\u202c' },
+			{ language: 'en', title: decomposed },
+			{ language: 'en', title: composed },
+			{ language: 'en', title: '\u202aCaf\u00e9 Example\u202c' },
 		]);
-		expect(total.editions).toEqual([{ article: { lang: 'en', title: composed }, total: 10 }]);
+		expect(total.editions).toEqual([{ article: { language: 'en', title: composed }, total: 10 }]);
 		expect(wikimedia.json).toHaveLength(1);
 	});
 
@@ -136,7 +136,7 @@ describe('article titles', () => {
 		const lone = `Example ${String.fromCharCode(0xd800)}`;
 		expect(() => wikipediaArticleUrl('en', lone)).toThrow(TypeError);
 		const { wikipedia } = client();
-		expect(await rejectionOf(wikipedia.getPageviews({ lang: 'en', title: lone }))).toBeInstanceOf(
+		expect(await rejectionOf(wikipedia.getPageviews({ language: 'en', title: lone }))).toBeInstanceOf(
 			TypeError,
 		);
 	});
@@ -148,8 +148,8 @@ describe('article titles', () => {
 				query: { interwiki: [{ title: call.params.titles, iw: 'de' }] },
 			}),
 		});
-		expect(await wikipedia.getBiography({ lang: 'en', title: 'de:Beispiel' })).toBeNull();
-		expect(await wikipedia.getBiography({ lang: 'en', title: 'de:Beispiel' })).toBeNull();
+		expect(await wikipedia.getBiography({ language: 'en', title: 'de:Beispiel' })).toBeNull();
+		expect(await wikipedia.getBiography({ language: 'en', title: 'de:Beispiel' })).toBeNull();
 		expect(wikimedia.actions).toHaveLength(1);
 	});
 });
@@ -231,7 +231,7 @@ describe('repeated and aliased languages', () => {
 				},
 			},
 		});
-		const biography = await wikipedia.getBiography({ lang: 'be-x-old', title: 'Прыклад' });
+		const biography = await wikipedia.getBiography({ language: 'be-x-old', title: 'Прыклад' });
 		expect(biography?.text).toBe('Прыклад (y 1991) — беларускі гурт, які існуе з 1990 года і грае рок.');
 	});
 });

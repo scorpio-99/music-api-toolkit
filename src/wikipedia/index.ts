@@ -4,14 +4,13 @@ export { createWikipediaClient } from './client';
 export { wikipediaArticleUrl } from './article';
 export { cleanWikipediaBiographyExtract, type WikipediaCleanExtractOptions } from './extract-cleanup';
 export {
+	WIKIPEDIA_DE_BIOGRAPHY_CLEANUP,
+	WIKIPEDIA_EN_BIOGRAPHY_CLEANUP,
 	mergeWikipediaCleanupRules,
-	wikipediaDeBiographyCleanup,
-	wikipediaEnBiographyCleanup,
 } from './cleanup-presets';
 export { WIKIPEDIA_PAGEVIEWS_FIRST_DAY, resolveWikipediaPageviewWindow } from './pageview-window';
 export { measureWikipediaPageviewSpike } from './spike';
 export { WIKIMEDIA_PAGEVIEWS_LICENSE, WIKIPEDIA_TEXT_LICENSE } from './licenses';
-export { WikipediaResponseError } from './errors';
 export type {
 	WikipediaArticle,
 	WikipediaBiography,
@@ -33,7 +32,7 @@ export type {
 	WikipediaPageviewTotal,
 	WikipediaPageviewWindow,
 	WikipediaReadOptions,
-	WikipediaRequestPriority,
 	WikipediaResolvedPageviewWindow,
+	WikipediaTitles,
 	WikipediaTtlConfig,
 } from './types';

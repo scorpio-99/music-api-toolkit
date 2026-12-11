@@ -6,7 +6,7 @@
  * MusicBrainz route. Replace or extend it with `IdentityBridgeConfig.appleStorefronts`; every
  * entry adds one URL to the one batched lookup.
  */
-export const DEFAULT_IDENTITY_APPLE_STOREFRONTS: readonly string[] = Object.freeze([
+export const IDENTITY_DEFAULT_APPLE_STOREFRONTS: readonly string[] = Object.freeze([
 	'us',
 	'gb',
 	'ie',

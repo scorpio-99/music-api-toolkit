@@ -135,10 +135,10 @@ describe('a bridge configured with an edition whose name is not its language', (
 			['be-tarask.wikipedia.org', 'Тарашкевіца'],
 			['no.wikipedia.org', 'Norsk tittel'],
 		]);
-		expect(biography).toMatchObject({ lang: 'no', title: 'Norsk tittel' });
+		expect(biography).toMatchObject({ language: 'no', title: 'Norsk tittel' });
 		expect(biography?.attribution.articleUrl).toBe('https://no.wikipedia.org/wiki/Norsk_tittel');
 
-		const articles = Object.entries(links.titles).map(([lang, title]) => ({ lang, title }));
+		const articles = Object.entries(links.titles).map(([language, title]) => ({ language, title }));
 		const total = await wikipedia.getPageviewTotal(articles);
 		expect(total.total).toBe(15);
 		expect(wikimedia.json.map((call) => /per-article\/([^/]+)\//.exec(call.url)?.[1])).toEqual([

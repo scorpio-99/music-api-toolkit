@@ -7,7 +7,7 @@
  * purpose. Replace or extend it with `IdentityBridgeConfig.homeWikiByCountry`, or switch it
  * off with `false`.
  */
-export const DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY: Readonly<Record<string, string>> = Object.freeze({
+export const IDENTITY_DEFAULT_HOME_WIKI_BY_COUNTRY: Readonly<Record<string, string>> = Object.freeze({
 	Q17: 'ja', // Japan
 	Q884: 'ko', // South Korea
 	Q29: 'es', // Spain

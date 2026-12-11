@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { HttpError, createMemoryCache, type Cache, type CacheWrapOptions } from '../../src/core/index';
+import {
+	HttpError,
+	ParseError,
+	createMemoryCache,
+	isParseError,
+	type Cache,
+	type CacheWrapOptions,
+} from '../../src/core/index';
 import { WikimediaApiError } from '../../src/wikimedia/index';
 import {
 	WIKIPEDIA_TEXT_LICENSE,
-	WikipediaResponseError,
 	createWikipediaClient,
-	wikipediaDeBiographyCleanup,
-	wikipediaEnBiographyCleanup,
+	WIKIPEDIA_DE_BIOGRAPHY_CLEANUP,
+	WIKIPEDIA_EN_BIOGRAPHY_CLEANUP,
 	mergeWikipediaCleanupRules,
 } from '../../src/wikipedia/index';
 import { deferred, flush } from '../core/helpers';
@@ -47,11 +53,11 @@ describe('getBiography: one article', () => {
 		});
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
 
-		const biography = await wikipedia.getBiography({ lang: 'en', title: 'Example_Band' });
+		const biography = await wikipedia.getBiography({ language: 'en', title: 'Example_Band' });
 
 		expect(biography).toEqual({
 			text: `The Example Band is loud. ${LONG}`,
-			lang: 'en',
+			language: 'en',
 			title: 'The Example Band',
 			requestedTitle: 'Example_Band',
 			attribution: {
@@ -76,7 +82,7 @@ describe('getBiography: one article', () => {
 				extractAnswer({ title: 'T', html: paragraphs(`${LONG} And then the band went on to...`) }),
 		});
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
-		const biography = await wikipedia.getBiography({ lang: 'en', title: 'T' });
+		const biography = await wikipedia.getBiography({ language: 'en', title: 'T' });
 		expect(biography?.text).toBe(LONG);
 		expect(biography?.attribution.truncated).toBe(true);
 	});
@@ -88,7 +94,7 @@ describe('getBiography: one article', () => {
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
 
 		await wikipedia.getBiography(
-			{ lang: 'zh-min-nan', title: ' The_Example Band ' },
+			{ language: 'zh-min-nan', title: ' The_Example Band ' },
 			{ priority: 'high' },
 		);
 
@@ -118,7 +124,7 @@ describe('getBiography: one article', () => {
 			wikimedia: wikimedia.client,
 			biography: { introOnly: true, maxChars: 600 },
 		});
-		await wikipedia.getBiography({ lang: 'en', title: 'T' });
+		await wikipedia.getBiography({ language: 'en', title: 'T' });
 		expect(wikimedia.actions[0]?.params).toMatchObject({ exintro: '1', exchars: '600' });
 	});
 
@@ -128,8 +134,8 @@ describe('getBiography: one article', () => {
 		});
 		const whole = createWikipediaClient({ wikimedia: wikimedia.client });
 		const lead = createWikipediaClient({ wikimedia: wikimedia.client, biography: { introOnly: true } });
-		expect((await whole.getBiography({ lang: 'en', title: 'T' }))?.attribution.truncated).toBe(false);
-		expect((await lead.getBiography({ lang: 'en', title: 'T' }))?.attribution).toMatchObject({
+		expect((await whole.getBiography({ language: 'en', title: 'T' }))?.attribution.truncated).toBe(false);
+		expect((await lead.getBiography({ language: 'en', title: 'T' }))?.attribution).toMatchObject({
 			modified: true,
 			truncated: true,
 		});
@@ -141,9 +147,9 @@ describe('getBiography: one article', () => {
 		});
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache: false });
 		for (const priority of ['high', 'normal', 'low'] as const) {
-			await wikipedia.getBiography({ lang: 'en', title: 'T' }, { priority });
+			await wikipedia.getBiography({ language: 'en', title: 'T' }, { priority });
 		}
-		await wikipedia.getBiography({ lang: 'en', title: 'T' });
+		await wikipedia.getBiography({ language: 'en', title: 'T' });
 		expect(wikimedia.actions.map((call) => call.options?.priority)).toEqual([
 			'high',
 			'normal',
@@ -155,10 +161,10 @@ describe('getBiography: one article', () => {
 	it('rejects with TypeError for an invalid language or title, before any request', async () => {
 		const wikimedia = fakeWikimedia();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, languages: ['en', 'de'] });
-		expect(await rejectionOf(wikipedia.getBiography({ lang: 'EN', title: 'T' }))).toBeInstanceOf(
+		expect(await rejectionOf(wikipedia.getBiography({ language: 'EN', title: 'T' }))).toBeInstanceOf(
 			TypeError,
 		);
-		expect(await rejectionOf(wikipedia.getBiography({ lang: 'en', title: 'a|b' }))).toBeInstanceOf(
+		expect(await rejectionOf(wikipedia.getBiography({ language: 'en', title: 'a|b' }))).toBeInstanceOf(
 			TypeError,
 		);
 		expect(await rejectionOf(wikipedia.getBiography({ titles: { en: 'Fine', de: '' } }))).toBeInstanceOf(
@@ -185,7 +191,7 @@ describe('getBiography: the language walk', () => {
 			'de.wikipedia.org': paragraphs(LONG_DE),
 		});
 		const biography = await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } });
-		expect(biography?.lang).toBe('en');
+		expect(biography?.language).toBe('en');
 		expect(hosts(wikimedia.actions)).toEqual(['en.wikipedia.org']);
 	});
 
@@ -195,7 +201,7 @@ describe('getBiography: the language walk', () => {
 			'de.wikipedia.org': paragraphs(LONG_DE),
 		});
 		const biography = await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } });
-		expect(biography).toMatchObject({ lang: 'de', title: 'B', text: LONG_DE });
+		expect(biography).toMatchObject({ language: 'de', title: 'B', text: LONG_DE });
 		expect(biography?.attribution.articleUrl).toBe('https://de.wikipedia.org/wiki/B');
 		expect(hosts(wikimedia.actions)).toEqual(['en.wikipedia.org', 'de.wikipedia.org']);
 	});
@@ -206,7 +212,7 @@ describe('getBiography: the language walk', () => {
 			'de.wikipedia.org': paragraphs(SHORTER),
 		});
 		expect(await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } })).toMatchObject({
-			lang: 'en',
+			language: 'en',
 			text: SHORT,
 		});
 	});
@@ -216,7 +222,7 @@ describe('getBiography: the language walk', () => {
 			'en.wikipedia.org': paragraphs(SHORT),
 			'de.wikipedia.org': paragraphs(SHORT.replace('rock', 'folk')),
 		});
-		expect((await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } }))?.lang).toBe('en');
+		expect((await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } }))?.language).toBe('en');
 	});
 
 	it('moves on when the first language has no article', async () => {
@@ -225,14 +231,14 @@ describe('getBiography: the language walk', () => {
 			'de.wikipedia.org': paragraphs(SHORTER),
 		});
 		expect(await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } })).toMatchObject({
-			lang: 'de',
+			language: 'de',
 			text: SHORTER,
 		});
 	});
 
 	it('skips a language without a title', async () => {
 		const { wikimedia, wikipedia } = clientFor({ 'de.wikipedia.org': paragraphs(LONG_DE) });
-		expect((await wikipedia.getBiography({ titles: { de: 'B' } }))?.lang).toBe('de');
+		expect((await wikipedia.getBiography({ titles: { de: 'B' } }))?.language).toBe('de');
 		expect(hosts(wikimedia.actions)).toEqual(['de.wikipedia.org']);
 	});
 
@@ -257,7 +263,7 @@ describe('getBiography: the language walk', () => {
 			titles: { en: 'A', fr: 'C' },
 			languages: ['fr', 'fr', 'en'],
 		});
-		expect(biography?.lang).toBe('fr');
+		expect(biography?.language).toBe('fr');
 		expect(hosts(wikimedia.actions)).toEqual(['fr.wikipedia.org']);
 	});
 
@@ -290,33 +296,33 @@ describe('getBiography: the language walk', () => {
 			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, languages: ['en', 'de'] });
 			const both = await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } });
 			const requests = wikimedia.actions.length;
-			const alone = await wikipedia.getBiography({ lang: 'en', title: 'A' });
+			const alone = await wikipedia.getBiography({ language: 'en', title: 'A' });
 			return { both, requests, alone };
 		}
 
 		it('39 characters are no biography', async () => {
 			const { both, alone } = await walk(39);
 			expect(alone).toBeNull();
-			expect(both?.lang).toBe('de');
+			expect(both?.language).toBe('de');
 		});
 
 		it('40 characters are one, and a candidate a longer language beats', async () => {
 			const { both, requests, alone } = await walk(40);
 			expect(alone?.text).toHaveLength(40);
-			expect(both?.lang).toBe('de');
+			expect(both?.language).toBe('de');
 			expect(requests).toBe(2);
 		});
 
 		it('119 characters do not end the walk', async () => {
 			const { both, requests, alone } = await walk(119);
 			expect(alone?.text).toHaveLength(119);
-			expect(both?.lang).toBe('de');
+			expect(both?.language).toBe('de');
 			expect(requests).toBe(2);
 		});
 
 		it('120 characters end it: the next language is never read', async () => {
 			const { both, requests } = await walk(120);
-			expect(both).toMatchObject({ lang: 'en' });
+			expect(both).toMatchObject({ language: 'en' });
 			expect(both?.text).toHaveLength(120);
 			expect(requests).toBe(1);
 		});
@@ -328,7 +334,7 @@ describe('getBiography: the language walk', () => {
 						extractAnswer({ title: 'T', html: paragraphs(`${exact(length)} And then a tail`) }),
 				});
 				const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
-				return wikipedia.getBiography({ lang: 'en', title: 'T' });
+				return wikipedia.getBiography({ language: 'en', title: 'T' });
 			};
 			expect((await read(121))?.text).toBe(`${exact(121)} And then a tail`);
 			expect((await read(121))?.attribution.truncated).toBe(false);
@@ -349,7 +355,7 @@ describe('getBiography: the language walk', () => {
 			languages: ['en', 'de'],
 			biography: { preferredLength: SHORT.length },
 		});
-		expect((await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } }))?.lang).toBe('en');
+		expect((await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } }))?.language).toBe('en');
 		expect(wikimedia.actions).toHaveLength(1);
 
 		const strict = createWikipediaClient({
@@ -368,7 +374,7 @@ describe('getBiography: misses', () => {
 		const wikimedia = fakeWikimedia({ action: () => answer });
 		const cache = recordingCache();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, ttl: TTL });
-		const biography = await wikipedia.getBiography({ lang: 'en', title: 'Example' });
+		const biography = await wikipedia.getBiography({ language: 'en', title: 'Example' });
 		return { biography, cache, wikimedia, wikipedia };
 	}
 	const KEY = 'wikipedia:extract:v1:en:Example:1200:full';
@@ -386,7 +392,7 @@ describe('getBiography: misses', () => {
 			wikimedia: wikimedia.client,
 			logger: { debug: () => {}, warn: (message) => warnings.push(message) },
 		});
-		expect(await wikipedia.getBiography({ lang: 'en', title: 'Example' })).toBeNull();
+		expect(await wikipedia.getBiography({ language: 'en', title: 'Example' })).toBeNull();
 		expect(warnings).toHaveLength(1);
 	});
 
@@ -418,7 +424,7 @@ describe('getBiography: misses', () => {
 		expect(biography).toBeNull();
 		expect(cache.writes).toEqual([{ key: KEY, ttlMs: 5_000, value: { title: 'Example', html } }]);
 		// Judged again from the stored extract, without a request.
-		expect(await wikipedia.getBiography({ lang: 'en', title: 'Example' })).toBeNull();
+		expect(await wikipedia.getBiography({ language: 'en', title: 'Example' })).toBeNull();
 		expect(wikimedia.actions).toHaveLength(1);
 	});
 
@@ -435,7 +441,7 @@ describe('getBiography: misses', () => {
 				wikimedia: wikimedia.client,
 				biography: { minLength: 0 },
 			});
-			expect(await wikipedia.getBiography({ lang: 'en', title: 'Example' })).toBeNull();
+			expect(await wikipedia.getBiography({ language: 'en', title: 'Example' })).toBeNull();
 		}
 	});
 
@@ -450,7 +456,7 @@ describe('getBiography: misses', () => {
 		});
 		expect(await wikipedia.getBiography({ titles: { en: 'A', de: 'B' } })).toMatchObject({
 			text: 'A.',
-			lang: 'de',
+			language: 'de',
 		});
 	});
 
@@ -462,7 +468,7 @@ describe('getBiography: misses', () => {
 			wikimedia: wikimedia.client,
 			biography: { minLength: 0, cleanup: { en: { transform: () => '' } } },
 		});
-		expect(await wikipedia.getBiography({ lang: 'en', title: 'Example' })).toBeNull();
+		expect(await wikipedia.getBiography({ language: 'en', title: 'Example' })).toBeNull();
 	});
 
 	it('the miss TTL defaults to the hit TTL', async () => {
@@ -473,13 +479,13 @@ describe('getBiography: misses', () => {
 			cache,
 			ttl: { biographyMs: 5_000 },
 		});
-		await wikipedia.getBiography({ lang: 'en', title: 'Example' });
+		await wikipedia.getBiography({ language: 'en', title: 'Example' });
 		expect(cache.writes[0]?.ttlMs).toBe(5_000);
 	});
 
 	it('a remembered miss costs no second request', async () => {
 		const { wikimedia, wikipedia } = await read(extractAnswer({ title: 'Example', missing: true }));
-		expect(await wikipedia.getBiography({ lang: 'en', title: 'Example' })).toBeNull();
+		expect(await wikipedia.getBiography({ language: 'en', title: 'Example' })).toBeNull();
 		expect(wikimedia.actions).toHaveLength(1);
 	});
 });
@@ -518,9 +524,14 @@ describe('getBiography: failures', () => {
 		const wikimedia = fakeWikimedia({ action: () => body });
 		const cache = recordingCache();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache });
-		const error = await rejectionOf(wikipedia.getBiography({ lang: 'en', title: 'A' }));
-		expect(error).toBeInstanceOf(WikipediaResponseError);
-		expect((error as WikipediaResponseError).provider).toBe('wikipedia');
+		const error = await rejectionOf(wikipedia.getBiography({ language: 'en', title: 'A' }));
+		expect(isParseError(error)).toBe(true);
+		expect(error).toMatchObject({
+			provider: 'wikipedia',
+			url: 'https://en.wikipedia.org/w/api.php',
+			message: 'wikipedia: en.wikipedia.org answered without a page entry',
+		});
+		expect(error).toBeInstanceOf(ParseError);
 		expect(cache.writes).toEqual([]);
 	});
 
@@ -557,8 +568,8 @@ describe('getBiography: failures', () => {
 		});
 		const cache = recordingCache();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache });
-		expect(await wikipedia.getBiography({ lang: 'en', title: 'A' })).toBeNull();
-		expect(await wikipedia.getBiography({ lang: 'en', title: 'B' })).toBeNull();
+		expect(await wikipedia.getBiography({ language: 'en', title: 'A' })).toBeNull();
+		expect(await wikipedia.getBiography({ language: 'en', title: 'B' })).toBeNull();
 		// `missing: ''` and `invalid: ''` are read as the flags they are: the stored record is
 		// "no article", not an article without text.
 		expect(cache.writes.map((write) => write.value)).toEqual([null, null]);
@@ -571,7 +582,7 @@ describe('getBiography: cache', () => {
 	it('answers a second call without a request', async () => {
 		const wikimedia = fakeWikimedia({ action: () => extractAnswer({ title: 'Jane Example', html }) });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
-		const first = await wikipedia.getBiography({ lang: 'en', title: 'Jane Example' });
+		const first = await wikipedia.getBiography({ language: 'en', title: 'Jane Example' });
 		const second = await wikipedia.getBiography({ titles: { en: 'Jane_Example' } });
 		expect(second?.text).toBe(first?.text);
 		expect(wikimedia.actions).toHaveLength(1);
@@ -584,11 +595,11 @@ describe('getBiography: cache', () => {
 		const withRules = createWikipediaClient({
 			wikimedia: wikimedia.client,
 			cache,
-			biography: { cleanup: { en: wikipediaEnBiographyCleanup } },
+			biography: { cleanup: { en: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP } },
 		});
 
-		const plain = await neutral.getBiography({ lang: 'en', title: 'Jane Example' });
-		const cleaned = await withRules.getBiography({ lang: 'en', title: 'Jane Example' });
+		const plain = await neutral.getBiography({ language: 'en', title: 'Jane Example' });
+		const cleaned = await withRules.getBiography({ language: 'en', title: 'Jane Example' });
 
 		expect(plain?.text).toBe(`Jane Example (born 4 April 1998) is a singer. ${LONG}`);
 		expect(cleaned?.text).toBe(`Jane Example is a singer. ${LONG}`);
@@ -610,7 +621,7 @@ describe('getBiography: cache', () => {
 			cache,
 			biography: { introOnly: true, maxChars: 600 },
 		});
-		await intro.getBiography({ lang: 'de', title: 'T' });
+		await intro.getBiography({ language: 'de', title: 'T' });
 		expect(cache.keys()).toEqual(['wikipedia:extract:v1:de:T:600:intro']);
 	});
 
@@ -627,8 +638,8 @@ describe('getBiography: cache', () => {
 			languages: ['de'],
 			biography: {
 				cleanup: {
-					'*': wikipediaEnBiographyCleanup,
-					de: wikipediaDeBiographyCleanup,
+					'*': WIKIPEDIA_EN_BIOGRAPHY_CLEANUP,
+					de: WIKIPEDIA_DE_BIOGRAPHY_CLEANUP,
 					fr: { transform: () => '' },
 				},
 			},
@@ -644,10 +655,10 @@ describe('getBiography: cache', () => {
 		const cache = recordingCache();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache });
 
-		await wikipedia.getBiography({ lang: 'en', title: 'T' });
+		await wikipedia.getBiography({ language: 'en', title: 'T' });
 		version = 2;
-		const refreshed = await wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true });
-		const after = await wikipedia.getBiography({ lang: 'en', title: 'T' });
+		const refreshed = await wikipedia.getBiography({ language: 'en', title: 'T' }, { refresh: true });
+		const after = await wikipedia.getBiography({ language: 'en', title: 'T' });
 
 		expect(refreshed?.text).toBe(`Version 2. ${LONG}`);
 		expect(after?.text).toBe(`Version 2. ${LONG}`);
@@ -677,18 +688,18 @@ describe('getBiography: cache', () => {
 
 		it('a failed refresh rejects although a text is stored', async () => {
 			const world = switchable(extractAnswer({ title: 'T', html: paragraphs(LONG) }));
-			expect((await world.wikipedia.getBiography({ lang: 'en', title: 'T' }))?.text).toBe(LONG);
+			expect((await world.wikipedia.getBiography({ language: 'en', title: 'T' }))?.text).toBe(LONG);
 
 			world.set(failure);
 			expect(
 				await rejectionOf(
-					world.wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true }),
+					world.wikipedia.getBiography({ language: 'en', title: 'T' }, { refresh: true }),
 				),
 			).toBe(failure);
 			// Every refresh asks again; none is answered from the copy the first one skipped.
 			expect(
 				await rejectionOf(
-					world.wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true }),
+					world.wikipedia.getBiography({ language: 'en', title: 'T' }, { refresh: true }),
 				),
 			).toBe(failure);
 			expect(world.wikimedia.actions).toHaveLength(3);
@@ -696,12 +707,12 @@ describe('getBiography: cache', () => {
 
 		it('a failed refresh rejects although a miss is remembered', async () => {
 			const world = switchable(extractAnswer({ title: 'T', missing: true }));
-			expect(await world.wikipedia.getBiography({ lang: 'en', title: 'T' })).toBeNull();
+			expect(await world.wikipedia.getBiography({ language: 'en', title: 'T' })).toBeNull();
 
 			world.set(failure);
 			expect(
 				await rejectionOf(
-					world.wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true }),
+					world.wikipedia.getBiography({ language: 'en', title: 'T' }, { refresh: true }),
 				),
 			).toBe(failure);
 		});
@@ -731,14 +742,14 @@ describe('getBiography: cache', () => {
 					extractAnswer({ title: 'T', html: paragraphs(LONG) }),
 					createMemoryCache(),
 				);
-				await world.wikipedia.getBiography({ lang: 'en', title: 'T' });
+				await world.wikipedia.getBiography({ language: 'en', title: 'T' });
 				world.set(failure);
 				// Inside the TTL the stored text is the answer and nothing is asked.
-				expect((await world.wikipedia.getBiography({ lang: 'en', title: 'T' }))?.text).toBe(LONG);
+				expect((await world.wikipedia.getBiography({ language: 'en', title: 'T' }))?.text).toBe(LONG);
 				expect(world.wikimedia.actions).toHaveLength(1);
 
 				vi.advanceTimersByTime(7 * 24 * 60 * 60 * 1000 + 1);
-				expect(await rejectionOf(world.wikipedia.getBiography({ lang: 'en', title: 'T' }))).toBe(
+				expect(await rejectionOf(world.wikipedia.getBiography({ language: 'en', title: 'T' }))).toBe(
 					failure,
 				);
 			} finally {
@@ -757,8 +768,8 @@ describe('getBiography: cache', () => {
 				},
 			};
 			const world = switchable(extractAnswer({ title: 'T', html: paragraphs(LONG) }), cache);
-			await world.wikipedia.getBiography({ lang: 'en', title: 'T' });
-			await world.wikipedia.getBiography({ lang: 'en', title: 'T' }, { refresh: true });
+			await world.wikipedia.getBiography({ language: 'en', title: 'T' });
+			await world.wikipedia.getBiography({ language: 'en', title: 'T' }, { refresh: true });
 			expect(seen.map((options) => options.refresh)).toEqual([false, true]);
 			for (const options of seen) {
 				expect(options.staleIfError?.(failure, 0, { title: 'T', html: 'x' })).toBe(false);
@@ -774,7 +785,7 @@ describe('getBiography: cache', () => {
 		const wikimedia = fakeWikimedia({ action: () => gate.promise });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache });
 
-		const first = wikipedia.getBiography({ lang: 'en', title: 'T' });
+		const first = wikipedia.getBiography({ language: 'en', title: 'T' });
 		const second = wikipedia.getBiography({ titles: { en: 'T' } });
 		await flush();
 		expect(wikimedia.actions).toHaveLength(1);
@@ -790,8 +801,8 @@ describe('getBiography: cache', () => {
 			action: () => extractAnswer({ title: 'T', html: paragraphs(LONG) }),
 		});
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache: false });
-		await wikipedia.getBiography({ lang: 'en', title: 'T' });
-		await wikipedia.getBiography({ lang: 'en', title: 'T' });
+		await wikipedia.getBiography({ language: 'en', title: 'T' });
+		await wikipedia.getBiography({ language: 'en', title: 'T' });
 		expect(wikimedia.actions).toHaveLength(2);
 	});
 });
@@ -811,7 +822,10 @@ describe('getBiography: the two-language configuration', () => {
 				minLengthAfterSentenceTrim: 122,
 				sentenceTerminators: ['.'],
 				cleanup: {
-					'*': mergeWikipediaCleanupRules(wikipediaEnBiographyCleanup, wikipediaDeBiographyCleanup),
+					'*': mergeWikipediaCleanupRules(
+						WIKIPEDIA_EN_BIOGRAPHY_CLEANUP,
+						WIKIPEDIA_DE_BIOGRAPHY_CLEANUP,
+					),
 				},
 			},
 		});
@@ -833,7 +847,7 @@ describe('getBiography: the two-language configuration', () => {
 		});
 		const biography = await wikipedia.getBiography({ titles });
 		expect(biography).toMatchObject({
-			lang: 'en',
+			language: 'en',
 			// Cut back to the last full stop: "!" is no sentence end in this configuration.
 			text: `Jane Example is a singer. ${LONG}`,
 			attribution: { truncated: true, articleUrl: 'https://en.wikipedia.org/wiki/Jane_Example' },
@@ -846,7 +860,7 @@ describe('getBiography: the two-language configuration', () => {
 	it('an English stub loses to a longer German article', async () => {
 		const { wikipedia } = twoLanguageClient({ 'en.wikipedia.org': enStub, 'de.wikipedia.org': deLong });
 		expect(await wikipedia.getBiography({ titles })).toMatchObject({
-			lang: 'de',
+			language: 'de',
 			text: `Jana Beispiel ist eine Sängerin. ${LONG_DE}`,
 		});
 	});
@@ -856,7 +870,7 @@ describe('getBiography: the two-language configuration', () => {
 		for (const de of [shorterDe, null]) {
 			const { wikipedia } = twoLanguageClient({ 'en.wikipedia.org': enStub, 'de.wikipedia.org': de });
 			expect(await wikipedia.getBiography({ titles })).toMatchObject({
-				lang: 'en',
+				language: 'en',
 				text: 'Jane Example is a singer from Sampletown.',
 			});
 		}
@@ -864,7 +878,7 @@ describe('getBiography: the two-language configuration', () => {
 
 	it('a missing English article leaves German, and nothing leaves null', async () => {
 		const german = twoLanguageClient({ 'en.wikipedia.org': null, 'de.wikipedia.org': deLong });
-		expect((await german.wikipedia.getBiography({ titles }))?.lang).toBe('de');
+		expect((await german.wikipedia.getBiography({ titles }))?.language).toBe('de');
 		const none = twoLanguageClient({ 'en.wikipedia.org': null, 'de.wikipedia.org': null });
 		expect(await none.wikipedia.getBiography({ titles })).toBeNull();
 	});

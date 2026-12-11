@@ -57,7 +57,7 @@ describe('the name match is opt-in', () => {
 		const world = createWorld(matchable());
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID, { artistName: NAME })).resolves.toMatchObject({
 			status: 'none',
-			links: { wikidataQid: null },
+			links: { qid: null },
 		});
 		await world.bridge.resolveArtistLinks(APPLE_ID, { artistName: NAME, allowNameMatch: false });
 		expect(world.count('names:')).toBe(0);
@@ -104,9 +104,9 @@ describe('the name match is opt-in', () => {
 
 	it.each(['when-unbridged', 'when-unbridged-or-no-mbid'] as const)(
 		'calls a name thunk at most once per call in %s, and only as that mode allows for an artist the search names',
-		async (musicBrainz) => {
+		async (musicBrainzMode) => {
 			const artistName = vi.fn(async () => NAME);
-			const options = { allowNameMatch: true, artistName, musicBrainz };
+			const options = { allowNameMatch: true, artistName, musicBrainzMode };
 
 			const unbridged = createWorld(matchable());
 			await expect(unbridged.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
@@ -123,11 +123,11 @@ describe('the name match is opt-in', () => {
 				[`sitelinks:${Q1}`]: sitelinks(Q1, { en: NAME }),
 			});
 			await expect(bridged.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
-				links: { wikidataQid: Q1, matchedBy: 'apple-id' },
+				links: { qid: Q1, matchedBy: 'apple-id' },
 			});
 			// 'when-unbridged' looks for a stored match only once the search answered "no item";
 			// 'when-unbridged-or-no-mbid' looks before the search, so the name is read once.
-			expect(artistName).toHaveBeenCalledTimes(musicBrainz === 'when-unbridged' ? 0 : 1);
+			expect(artistName).toHaveBeenCalledTimes(musicBrainzMode === 'when-unbridged' ? 0 : 1);
 			expect(bridged.count('names:')).toBe(0);
 		},
 	);
@@ -135,7 +135,7 @@ describe('the name match is opt-in', () => {
 	it('stays closed when the Apple id search failed, and does not ask that search again', async () => {
 		const world = createWorld(matchable({ [SEARCH]: errorBody(DB_ERROR) }));
 		await expect(
-			world.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainz: 'when-unbridged' }),
+			world.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainzMode: 'when-unbridged' }),
 		).resolves.toMatchObject({ status: 'failed' });
 		expect(world.count('names:')).toBe(0);
 		expect(world.count('search:P2850')).toBe(1);
@@ -155,10 +155,10 @@ describe('the name match is opt-in', () => {
 			{ type: 'wikidata', url: `https://www.wikidata.org/wiki/${Q2}`, ended: false },
 		];
 		await expect(
-			world.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainz: 'when-unbridged' }),
+			world.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainzMode: 'when-unbridged' }),
 		).resolves.toMatchObject({
 			status: 'found',
-			links: { wikidataQid: Q2, matchedBy: 'musicbrainz', mbid: MBID_B },
+			links: { qid: Q2, matchedBy: 'musicbrainz', mbid: MBID_B },
 		});
 		expect(world.count('names:')).toBe(0);
 	});
@@ -183,7 +183,7 @@ describe('the guard', () => {
 			status: 'found',
 			partial: false,
 			links: {
-				wikidataQid: Q1,
+				qid: Q1,
 				mbid: null,
 				activeSince: 1998,
 				origin: null,
@@ -202,12 +202,8 @@ describe('the guard', () => {
 		expect(search?.get('limit')).toBe('7');
 
 		// Its own key; the identifier key holds what the identifier route said.
-		expect(await storedLinks(world, 'identity:name:')).toMatchObject([
-			{ wikidataQid: Q1, matchedBy: 'name' },
-		]);
-		expect(await storedLinks(world, 'identity:links')).toMatchObject([
-			{ wikidataQid: null, matchedBy: null },
-		]);
+		expect(await storedLinks(world, 'identity:name:')).toMatchObject([{ qid: Q1, matchedBy: 'name' }]);
+		expect(await storedLinks(world, 'identity:links')).toMatchObject([{ qid: null, matchedBy: null }]);
 
 		// It lives for 24 hours, not for the lifetime of an identifier result.
 		vi.setSystemTime(Date.now() + 23 * HOUR_MS);
@@ -241,7 +237,7 @@ describe('the guard', () => {
 			world.bridge.resolveArtistLinks(APPLE_ID, { allowNameMatch: true, artistName }),
 		).resolves.toMatchObject({
 			status: 'found',
-			links: { wikidataQid: Q1, matchedBy: 'name', mbid: null },
+			links: { qid: Q1, matchedBy: 'name', mbid: null },
 		});
 	});
 
@@ -290,7 +286,7 @@ describe('the guard', () => {
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID, BY_NAME)).resolves.toMatchObject({
 			status: 'none',
 			partial: false,
-			links: { wikidataQid: null, matchedBy: null },
+			links: { qid: null, matchedBy: null },
 		});
 		expect(world.count('names:')).toBe(1);
 		expect(world.count('sitelinks:')).toBe(0);
@@ -321,7 +317,7 @@ describe('the guard', () => {
 		);
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID, BY_NAME)).resolves.toMatchObject({
 			status: 'found',
-			links: { wikidataQid: Q1, matchedBy: 'name' },
+			links: { qid: Q1, matchedBy: 'name' },
 		});
 	});
 
@@ -329,9 +325,9 @@ describe('the guard', () => {
 		const world = createWorld(matchable());
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, {
 			...BY_NAME,
-			musicBrainz: 'when-unbridged-or-no-mbid',
+			musicBrainzMode: 'when-unbridged-or-no-mbid',
 		});
-		expect(result.links).toMatchObject({ wikidataQid: Q1, matchedBy: 'name', mbid: null });
+		expect(result.links).toMatchObject({ qid: Q1, matchedBy: 'name', mbid: null });
 		expect(world.musicbrainz.lookups).toHaveLength(1);
 	});
 });
@@ -345,7 +341,7 @@ describe('what the name match answers and stores', () => {
 	])('answers "failed" and stores no verdict when %s did not answer', async (_what, routes) => {
 		const world = createWorld(matchable(routes));
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, BY_NAME);
-		expect(result).toMatchObject({ status: 'failed', links: { wikidataQid: null } });
+		expect(result).toMatchObject({ status: 'failed', links: { qid: null } });
 		expect(result.error).toBeInstanceOf(Error);
 		expect(world.writtenKeys('identity:name:')).toEqual([]);
 		expect(world.warnings.join('\n')).toContain('www.wikidata.org');
@@ -357,13 +353,13 @@ describe('what the name match answers and stores', () => {
 			throw musicBrainzDown();
 		};
 		await expect(
-			down.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainz: 'when-unbridged' }),
+			down.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainzMode: 'when-unbridged' }),
 		).resolves.toMatchObject({ status: 'failed' });
 		expect(down.count('names:')).toBe(1);
 
 		const answered = createWorld(matchable({ [NAMES]: searchCandidates() }));
 		await expect(
-			answered.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainz: 'when-unbridged' }),
+			answered.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainzMode: 'when-unbridged' }),
 		).resolves.toMatchObject({ status: 'none' });
 		expect(answered.musicbrainz.lookups).toHaveLength(1);
 	});
@@ -374,11 +370,11 @@ describe('what the name match answers and stores', () => {
 			throw musicBrainzDown();
 		};
 		await expect(
-			world.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainz: 'when-unbridged' }),
+			world.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, musicBrainzMode: 'when-unbridged' }),
 		).resolves.toMatchObject({
 			status: 'found',
 			partial: false,
-			links: { wikidataQid: Q1, matchedBy: 'name' },
+			links: { qid: Q1, matchedBy: 'name' },
 		});
 	});
 
@@ -389,10 +385,10 @@ describe('what the name match answers and stores', () => {
 		});
 		const requests = world.sent.length;
 
-		for (const options of [{}, { artistName: NAME }, { musicBrainz: 'when-unbridged' } as const]) {
+		for (const options of [{}, { artistName: NAME }, { musicBrainzMode: 'when-unbridged' } as const]) {
 			await expect(world.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
 				status: 'none',
-				links: { wikidataQid: null, matchedBy: null },
+				links: { qid: null, matchedBy: null },
 			});
 		}
 		await expect(world.bridge.getArticleTitles(APPLE_ID)).resolves.toBeNull();
@@ -413,7 +409,7 @@ describe('what the name match answers and stores', () => {
 		expect(result).toMatchObject({
 			status: 'found',
 			partial: true,
-			links: { wikidataQid: Q1, matchedBy: 'name', mbid: null, activeSince: null },
+			links: { qid: Q1, matchedBy: 'name', mbid: null, activeSince: null },
 		});
 		expect(world.writtenKeys('identity:name:')).toEqual([]);
 
@@ -426,17 +422,17 @@ describe('what the name match answers and stores', () => {
 });
 
 describe('the name match and MusicBrainz', () => {
-	const OPTIONS = { ...BY_NAME, musicBrainz: 'when-unbridged' } as const;
+	const OPTIONS = { ...BY_NAME, musicBrainzMode: 'when-unbridged' } as const;
 
 	it.each(['when-unbridged', 'when-unbridged-or-no-mbid'] as const)(
 		'does not ask MusicBrainz while a name match is fresh, and asks it first again once it expired (%s)',
-		async (musicBrainz) => {
+		async (musicBrainzMode) => {
 			vi.useFakeTimers({ toFake: ['Date'] });
 			const world = createWorld(matchable());
 			world.musicbrainz.onLookup = () => {
 				throw musicBrainzDown();
 			};
-			const options = { ...BY_NAME, musicBrainz };
+			const options = { ...BY_NAME, musicBrainzMode };
 
 			await expect(world.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
 				links: { matchedBy: 'name' },
@@ -450,7 +446,9 @@ describe('the name match and MusicBrainz', () => {
 			expect(world.musicbrainz.lookups).toHaveLength(1);
 
 			// A call without the name match is not affected by the stored guess.
-			await expect(world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainz })).resolves.toMatchObject({
+			await expect(
+				world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainzMode }),
+			).resolves.toMatchObject({
 				status: 'failed',
 			});
 			expect(world.musicbrainz.lookups).toHaveLength(2);
@@ -470,7 +468,7 @@ describe('the name match and MusicBrainz', () => {
 			throw musicBrainzDown();
 		};
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID, OPTIONS)).resolves.toMatchObject({
-			links: { wikidataQid: Q1, matchedBy: 'name' },
+			links: { qid: Q1, matchedBy: 'name' },
 		});
 
 		world.musicbrainz.onLookup = () => [MBID_B];
@@ -480,7 +478,7 @@ describe('the name match and MusicBrainz', () => {
 		vi.setSystemTime(Date.now() + 25 * HOUR_MS);
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID, OPTIONS)).resolves.toMatchObject({
 			status: 'found',
-			links: { wikidataQid: Q2, matchedBy: 'musicbrainz', mbid: MBID_B },
+			links: { qid: Q2, matchedBy: 'musicbrainz', mbid: MBID_B },
 		});
 	});
 

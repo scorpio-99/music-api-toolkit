@@ -4,18 +4,12 @@ import { isWikidataQid, wikidataStringOf, type WikidataReadOptions } from '../wi
 import {
 	APPLE_ARTIST_ID_PROPERTY,
 	MUSICBRAINZ_ARTIST_ID_PROPERTY,
-	PartialLinksSignal,
-	answeredResult,
-	failedResult,
-	hostOfError,
-	isProgrammingError,
-	messageOfError,
-	partialResult,
-	partialSignal,
 	searchReadOf,
 	type IdentityContext,
 } from './context';
 import { readEntityDetails } from './entity-details';
+import { isProgrammingError, warnFailure } from './log';
+import { answeredResult, failedResult, partialOf, partialResult, partialSignal } from './results';
 import { nameMatchKey } from './keys';
 import type { IdentityArtistLinks, IdentityArtistLinksResult } from './types';
 
@@ -137,12 +131,10 @@ export async function resolveByName(
 		);
 		return links === null ? null : answeredResult(links);
 	} catch (error) {
-		if (error instanceof PartialLinksSignal) return partialResult(error);
+		const partial = partialOf(error);
+		if (partial !== null) return partialResult(partial.links, partial.reason);
 		if (isProgrammingError(error)) throw error;
-		context.logger.warn(
-			`identity: the name match for ${appleArtistId} got no answer from ${hostOfError(error)}: ${messageOfError(error)}`,
-			{ appleArtistId, host: hostOfError(error), error },
-		);
+		warnFailure(context, 'the name match', appleArtistId, error);
 		return failedResult(error);
 	}
 }
@@ -158,11 +150,7 @@ export async function hasFreshNameMatch(
 		const stored = await context.cache.peek<IdentityArtistLinks | null>(
 			nameMatchKey(context.configTag, appleArtistId, foldName(name)),
 		);
-		return (
-			stored !== null &&
-			stored.ageMs < context.nameMatchTtlMs &&
-			isWikidataQid(stored.value?.wikidataQid)
-		);
+		return stored !== null && stored.ageMs < context.nameMatchTtlMs && isWikidataQid(stored.value?.qid);
 	} catch {
 		return false;
 	}

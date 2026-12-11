@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hostOfError } from '../../src/identity/context';
+import { hostOfError } from '../../src/identity/log';
 import { createIdentityBridge } from '../../src/identity/index';
 import type { WikidataClient } from '../../src/wikidata/index';
 import { createWorld } from './fixtures';

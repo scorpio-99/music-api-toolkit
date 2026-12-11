@@ -37,7 +37,7 @@ describe('the sitelinks read is essential', () => {
 			expect(result).toMatchObject({
 				status: 'failed',
 				partial: false,
-				links: { wikidataQid: null, titles: {} },
+				links: { qid: null, titles: {} },
 			});
 			expect(result.error).toBeInstanceOf(Error);
 			expect(world.count('sitelinks:')).toBe(2);
@@ -53,7 +53,7 @@ describe('the sitelinks read is essential', () => {
 		await expect(world.bridge.resolveEntityLinks(Q1)).resolves.toMatchObject({
 			status: 'none',
 			partial: false,
-			links: { wikidataQid: null },
+			links: { qid: null },
 		});
 		expect(world.writtenKeys('wikidata:sitelinks:')).toHaveLength(1);
 		expect(world.writtenKeys('identity:links-qid:')).toHaveLength(1);
@@ -74,7 +74,7 @@ describe('the sitelinks read is essential', () => {
 		await expect(world.bridge.resolveEntityLinks(Q1)).resolves.toMatchObject({
 			status: 'found',
 			partial: false,
-			links: { wikidataQid: Q1, titles: { en: 'Example Artist' } },
+			links: { qid: Q1, titles: { en: 'Example Artist' } },
 		});
 		expect(world.count('sitelinks:')).toBe(2);
 		expect(world.writtenKeys('identity:links-qid:')).toHaveLength(1);
@@ -105,7 +105,7 @@ describe('optional reads', () => {
 		expect(first).toMatchObject({
 			status: 'found',
 			partial: true,
-			links: { wikidataQid: Q1, titles: { en: 'Example Artist' }, mbid: null, activeSince: null },
+			links: { qid: Q1, titles: { en: 'Example Artist' }, mbid: null, activeSince: null },
 		});
 		expect(first.error).toBeInstanceOf(Error);
 		expect(world.writtenKeys('identity:')).toEqual([]);
@@ -120,7 +120,7 @@ describe('optional reads', () => {
 		expect(second).toMatchObject({
 			status: 'found',
 			partial: false,
-			links: { wikidataQid: Q1, mbid: MBID_A, activeSince: 1998 },
+			links: { qid: Q1, mbid: MBID_A, activeSince: 1998 },
 		});
 		expect(second.error).toBeUndefined();
 		expect(world.sent.slice(before).sort()).toEqual([`claims:${Q1}:P434`, `claims:${Q1}:P571`]);
@@ -152,18 +152,18 @@ describe('optional reads', () => {
 			throw musicBrainzDown();
 		};
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, {
-			musicBrainz: 'when-unbridged-or-no-mbid',
+			musicBrainzMode: 'when-unbridged-or-no-mbid',
 		});
 		expect(result).toMatchObject({
 			status: 'found',
 			partial: true,
-			links: { wikidataQid: Q1, titles: { en: 'Example Artist' }, mbid: null },
+			links: { qid: Q1, titles: { en: 'Example Artist' }, mbid: null },
 		});
 		expect(world.writtenKeys('identity:')).toEqual([]);
 
 		world.musicbrainz.onLookup = () => [MBID_A];
 		await expect(
-			world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainz: 'when-unbridged-or-no-mbid' }),
+			world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainzMode: 'when-unbridged-or-no-mbid' }),
 		).resolves.toMatchObject({ partial: false, links: { mbid: MBID_A } });
 	});
 });
@@ -203,7 +203,7 @@ describe('a stored complete copy past its lifetime', () => {
 			staleAgeMs: 8 * DAY_MS,
 			// The article moved: the fresh title, never the stored one.
 			links: {
-				wikidataQid: Q1,
+				qid: Q1,
 				mbid: MBID_A,
 				activeSince: 1998,
 				titles: { en: 'Example Artist (band)' },
@@ -226,7 +226,7 @@ describe('a stored complete copy past its lifetime', () => {
 			status: 'found',
 			partial: false,
 			stale: true,
-			links: { wikidataQid: Q1, titles: { en: 'Example Artist' } },
+			links: { qid: Q1, titles: { en: 'Example Artist' } },
 		});
 		expect(later.error).toBeDefined();
 	});

@@ -1,4 +1,4 @@
-import { RateLimitError, StalledError, TimeoutError, sleep } from '../core/internal';
+import { ParseError, isRateLimitError, isStalledError, isTimeoutError, sleep } from '../core/internal';
 import { isMusicBrainzId } from '../musicbrainz/index';
 import {
 	bestWikidataClaim,
@@ -7,8 +7,8 @@ import {
 	type WikidataEntitySitelinks,
 	type WikidataReadOptions,
 } from '../wikidata/index';
-import { MUSICBRAINZ_ARTIST_ID_PROPERTY, isProgrammingError, type IdentityContext } from './context';
-import { IdentityResponseError } from './errors';
+import { IDENTITY_PROVIDER, MUSICBRAINZ_ARTIST_ID_PROPERTY, type IdentityContext } from './context';
+import { isProgrammingError } from './log';
 import type { IdentityArtistLinks } from './types';
 
 /** Pause before the one retry of a sitelinks read that failed for a reason a second request
@@ -20,9 +20,12 @@ const WORK_PERIOD_START_PROPERTY = 'P2031';
 const COUNTRY_OF_ORIGIN_PROPERTY = 'P495';
 const CITIZENSHIP_PROPERTY = 'P27';
 
-/** Everything of `IdentityArtistLinks` an item itself answers. `wikidataQid` is the item that
+/** The endpoint the sitelinks are read from, named on the error of an answer without the item. */
+const WIKIDATA_API_URL = 'https://www.wikidata.org/w/api.php';
+
+/** Everything of `IdentityArtistLinks` an item itself answers. `qid` is the item that
  *  answered: the target, when the asked id redirects. */
-type EntityDetails = Omit<IdentityArtistLinks, 'matchedBy'> & { wikidataQid: string };
+type EntityDetails = Omit<IdentityArtistLinks, 'matchedBy'> & { readonly qid: string };
 
 export interface EntityDetailsRead {
 	/** `null`: the item does not exist (a definitive answer). */
@@ -40,7 +43,8 @@ function mbidOf(value: unknown): string | null {
 }
 
 /** The sitelinks of one item in every edition the bridge may answer with. `null`: no such
- *  item. Rejects with `IdentityResponseError` when the answer does not mention the item. */
+ *  item. Rejects with `ParseError` when the answer does not mention the item (the Wikidata
+ *  client already does; this holds for any client the bridge is handed). */
 export async function readSitelinks(
 	context: IdentityContext,
 	qid: string,
@@ -53,8 +57,9 @@ export async function readSitelinks(
 	const answer = answers[qid];
 	// `null` is the statement "no such item". No entry at all is no statement.
 	if (answer === undefined) {
-		throw new IdentityResponseError(`identity: the sitelinks read gave no answer for ${qid}`, {
-			host: 'www.wikidata.org',
+		throw new ParseError(`identity: the sitelinks read gave no answer for ${qid}`, {
+			provider: IDENTITY_PROVIDER,
+			url: WIKIDATA_API_URL,
 		});
 	}
 	return answer;
@@ -67,9 +72,9 @@ export async function readSitelinks(
  *  that bound again), and a mistake in the code. */
 function isFinalFailure(error: unknown): boolean {
 	return (
-		error instanceof RateLimitError ||
-		error instanceof StalledError ||
-		(error instanceof TimeoutError && error.queued) ||
+		isRateLimitError(error) ||
+		isStalledError(error) ||
+		(isTimeoutError(error) && error.queued) ||
 		isProgrammingError(error)
 	);
 }
@@ -231,7 +236,7 @@ export async function readEntityDetails(
 	}
 
 	const details: EntityDetails = {
-		wikidataQid: item,
+		qid: item,
 		mbid,
 		activeSince,
 		origin,

@@ -1,9 +1,15 @@
+import type { WikidataReadOptions } from '../wikidata/index';
 import { isWikidataQid } from '../wikidata/index';
 import { assertAppleArtistId } from './apple-urls';
-import { APPLE_ARTIST_ID_PROPERTY, readOptionsOf, type IdentityContext } from './context';
+import { APPLE_ARTIST_ID_PROPERTY, partsReadOf, type IdentityContext } from './context';
 import { readOriginQid, readSitelinks, selectTitles } from './entity-details';
 import { musicBrainzLinksKey } from './keys';
-import type { IdentityArticleTitles, IdentityArtistLinks, IdentityReadOptions } from './types';
+import type {
+	IdentityArticleTitles,
+	IdentityArticleTitlesOptions,
+	IdentityArtistLinks,
+	IdentityReadOptions,
+} from './types';
 
 /** The item a MusicBrainz-enabled resolve stored for this id, within the entry's lifetime or
  *  no older than `ttl.maxStaleMs` (the bound a failed resolve is answered within): an artist
@@ -16,51 +22,20 @@ async function storedBridgedQid(context: IdentityContext, appleArtistId: string)
 		if (stored === null) return null;
 		// An age that is no number cannot be shown to be inside either bound.
 		const inBound = stored.ageMs < context.linksTtlMs || stored.ageMs <= context.maxStaleMs;
-		const qid = stored.value?.wikidataQid;
+		const qid = stored.value?.qid;
 		return inBound && isWikidataQid(qid) ? qid : null;
 	} catch {
 		return null;
 	}
 }
 
-/**
- * The titles-only path for lists and grids: the search, the sitelinks and — only when the
- * item has an article outside `languages`, the one case a home edition can add a title — the
- * origin claim. Never MusicBrainz, never the name match.
- *
- * Caches read: the Wikidata client's own entries for the Apple id search, the sitelinks and
- * the P495 / P27 claims (the same entries the full resolve fills, each within its lifetime;
- * a failed read rejects, an expired entry never answers), and — only when that search
- * answered "no item" — the bridge's MusicBrainz-enabled links entry for this artist, read
- * for its item id alone, within its lifetime or `ttl.maxStaleMs`. Nothing here has a key of its own and nothing is
- * written to the bridge's cache. `refresh` renews the Wikidata reads; the stored item id of
- * the MusicBrainz-enabled entry is used as it is, because this path never asks MusicBrainz.
- */
-export async function getArticleTitles(
+/** The titles of one item: the sitelinks and — only when the item has an article outside
+ *  `languages`, the one case a home edition can add a title — the origin claim. */
+async function titlesOfItem(
 	context: IdentityContext,
-	appleArtistId: string | number | null,
-	options: IdentityReadOptions & { knownQid?: string | null } = {},
+	qid: string,
+	read: WikidataReadOptions,
 ): Promise<IdentityArticleTitles | null> {
-	let qid = isWikidataQid(options.knownQid) ? options.knownQid : null;
-	if (appleArtistId === null && qid === null) {
-		throw new TypeError(
-			'identity: without an Apple artist id, `knownQid` must be a Wikidata item id such as "Q42".',
-		);
-	}
-	// An id that is given is checked even when the item is held: a wrong one is a mistake of
-	// the caller either way.
-	const id = appleArtistId === null ? null : assertAppleArtistId(appleArtistId);
-	const read = readOptionsOf(options);
-
-	if (qid === null && id !== null) {
-		const hit = await context.wikidata.findEntityByExternalId(APPLE_ARTIST_ID_PROPERTY, id, read);
-		// An item without any sitelink has no article: answered without a second request.
-		// An unknown count (`null`: the `wb-sitelinks` page prop was missing) reads the sitelinks.
-		if (hit !== null && hit.sitelinkCount === 0) return null;
-		qid = hit === null ? await storedBridgedQid(context, id) : hit.qid;
-	}
-	if (qid === null) return null;
-
 	// An answer that does not mention the item rejects, as in the full resolve: it is no
 	// statement that the item has no article.
 	const sitelinks = await readSitelinks(context, qid, read);
@@ -77,4 +52,47 @@ export async function getArticleTitles(
 			? selected.homeLanguage
 			: null;
 	return { qid: sitelinks.qid, titles: selected.titles, homeLanguage };
+}
+
+/**
+ * The titles-only path for lists and grids: the search, then the titles of the item. Never
+ * MusicBrainz, never the name match.
+ *
+ * Caches read: the Wikidata client's own entries for the Apple id search, the sitelinks and
+ * the P495 / P27 claims (the same entries the full resolve fills, each within its lifetime;
+ * every part is read with `staleOnError: 'never'`, so a failed read rejects and an expired
+ * entry never answers), and — only when that search answered "no item" — the bridge's
+ * MusicBrainz-enabled links entries for this artist, read for their item id alone, within
+ * their lifetime or `ttl.maxStaleMs`. Nothing here has a key of its own and nothing is
+ * written to the bridge's cache. `refresh` renews the Wikidata reads; the stored item id of a
+ * MusicBrainz-enabled entry is used as it is, because this path never asks MusicBrainz.
+ */
+export async function getArticleTitles(
+	context: IdentityContext,
+	appleArtistId: string | number,
+	options: IdentityArticleTitlesOptions = {},
+): Promise<IdentityArticleTitles | null> {
+	// The id is checked even when the item is held: a wrong one is a mistake of the caller
+	// either way.
+	const id = assertAppleArtistId(appleArtistId);
+	const read = partsReadOf(options);
+	let qid = isWikidataQid(options.knownQid) ? options.knownQid : null;
+	if (qid === null) {
+		const hit = await context.wikidata.findEntityByExternalId(APPLE_ARTIST_ID_PROPERTY, id, read);
+		// An item without any sitelink has no article: answered without a second request.
+		// An unknown count (`null`: the `wb-sitelinks` page prop was missing) reads the sitelinks.
+		if (hit !== null && hit.sitelinkCount === 0) return null;
+		qid = hit === null ? await storedBridgedQid(context, id) : hit.qid;
+	}
+	return qid === null ? null : titlesOfItem(context, qid, read);
+}
+
+/** The titles of an item id already held: no search. */
+export async function getEntityArticleTitles(
+	context: IdentityContext,
+	qid: string,
+	options: IdentityReadOptions | undefined,
+): Promise<IdentityArticleTitles | null> {
+	if (!isWikidataQid(qid)) throw new TypeError('identity: expected a Wikidata item id such as "Q42".');
+	return titlesOfItem(context, qid, partsReadOf(options));
 }

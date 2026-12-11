@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, HttpError, createMemoryCache } from '../../src/core/index';
 import { createIdentityBridge, type IdentityArtistLinks } from '../../src/identity/index';
 import { configTag, linksKey, nameMatchKey } from '../../src/identity/keys';
-import { DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY } from '../../src/identity/home-wiki';
+import { IDENTITY_DEFAULT_HOME_WIKI_BY_COUNTRY } from '../../src/identity/home-wiki';
 import {
 	createWikidataClient,
 	type WikidataClient,
@@ -37,7 +37,7 @@ const SEARCH = `search:P2850=${APPLE_ID}`;
 const NAME = 'Example Artist';
 const DB_ERROR = 'internal_api_error_DBQueryError';
 const DOWN = { status: 500, body: {} };
-const CONFIG = configTag(['en'], DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY);
+const CONFIG = configTag(['en'], IDENTITY_DEFAULT_HOME_WIKI_BY_COUNTRY);
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -87,7 +87,7 @@ describe('an outage past the lifetime of every entry', () => {
 			status: 'found',
 			partial: false,
 			stale: true,
-			links: { wikidataQid: Q1, mbid: MBID_A, titles: { en: 'Old Title' } },
+			links: { qid: Q1, mbid: MBID_A, titles: { en: 'Old Title' } },
 		});
 		expect(later.error).toBeInstanceOf(HttpError);
 		expect(world.warnings).toHaveLength(1);
@@ -121,7 +121,7 @@ describe('an outage past the lifetime of every entry', () => {
 		});
 		vi.setSystemTime(Date.now() + 1000);
 		const beyond = await world.bridge.resolveArtistLinks(APPLE_ID);
-		expect(beyond).toMatchObject({ status: 'failed', links: { wikidataQid: null, titles: {} } });
+		expect(beyond).toMatchObject({ status: 'failed', links: { qid: null, titles: {} } });
 		expect(beyond.stale).toBeUndefined();
 		expect(beyond).not.toHaveProperty('staleAgeMs');
 		expect(beyond.error).toBeInstanceOf(HttpError);
@@ -214,7 +214,7 @@ describe('the name guard reads live evidence', () => {
 		routes[SEARCH] = searchNone();
 		routes[`claims:${Q1}:P2850`] = errorBody(DB_ERROR);
 		const later = await world.bridge.resolveArtistLinks(APPLE_ID, BY_NAME);
-		expect(later).toMatchObject({ status: 'failed', links: { wikidataQid: null } });
+		expect(later).toMatchObject({ status: 'failed', links: { qid: null } });
 		expect(later.error).toMatchObject({ code: DB_ERROR });
 	});
 
@@ -250,7 +250,7 @@ describe('the name verdict belongs to the name', () => {
 		).resolves.toMatchObject({ status: 'none' });
 		await expect(
 			world.bridge.resolveArtistLinks(APPLE_ID, { allowNameMatch: true, artistName: NAME }),
-		).resolves.toMatchObject({ status: 'found', links: { wikidataQid: Q1, matchedBy: 'name' } });
+		).resolves.toMatchObject({ status: 'found', links: { qid: Q1, matchedBy: 'name' } });
 		expect(world.count('names:')).toBe(2);
 	});
 
@@ -259,7 +259,7 @@ describe('the name verdict belongs to the name', () => {
 		await world.bridge.resolveArtistLinks(APPLE_ID, { allowNameMatch: true, artistName: NAME });
 		await expect(
 			world.bridge.resolveArtistLinks(APPLE_ID, { allowNameMatch: true, artistName: 'Somebody Else' }),
-		).resolves.toMatchObject({ status: 'none', links: { wikidataQid: null } });
+		).resolves.toMatchObject({ status: 'none', links: { qid: null } });
 		expect(world.count('names:')).toBe(2);
 	});
 
@@ -293,7 +293,7 @@ describe('the name verdict belongs to the name', () => {
 		world.musicbrainz.onLookup = () => {
 			throw musicBrainzDown();
 		};
-		const options = { allowNameMatch: true, musicBrainz: 'when-unbridged' } as const;
+		const options = { allowNameMatch: true, musicBrainzMode: 'when-unbridged' } as const;
 		await world.bridge.resolveArtistLinks(APPLE_ID, { ...options, artistName: NAME });
 		expect(world.musicbrainz.lookups).toHaveLength(1);
 		await world.bridge.resolveArtistLinks(APPLE_ID, { ...options, artistName: NAME });
@@ -311,7 +311,7 @@ describe('the MusicBrainz artist entry', () => {
 			{ cache, bridge: { appleStorefronts: ['us'] } },
 		);
 		await expect(
-			first.bridge.resolveArtistLinks(APPLE_ID, { musicBrainz: 'when-unbridged' }),
+			first.bridge.resolveArtistLinks(APPLE_ID, { musicBrainzMode: 'when-unbridged' }),
 		).resolves.toMatchObject({ status: 'none', links: { mbid: null } });
 		expect(first.musicbrainz.lookups).toHaveLength(1);
 
@@ -323,7 +323,7 @@ describe('the MusicBrainz artist entry', () => {
 		);
 		second.musicbrainz.onLookup = () => [MBID_A];
 		await expect(
-			second.bridge.resolveArtistLinks(APPLE_ID, { musicBrainz: 'when-unbridged' }),
+			second.bridge.resolveArtistLinks(APPLE_ID, { musicBrainzMode: 'when-unbridged' }),
 		).resolves.toMatchObject({ status: 'none', links: { mbid: MBID_A } });
 		expect(second.musicbrainz.lookups).toHaveLength(1);
 
@@ -367,7 +367,7 @@ describe('refresh', () => {
 		takeDown(routes);
 
 		const refreshed = await world.bridge.resolveArtistLinks(APPLE_ID, { refresh: true });
-		expect(refreshed).toMatchObject({ status: 'failed', partial: false, links: { wikidataQid: null } });
+		expect(refreshed).toMatchObject({ status: 'failed', partial: false, links: { qid: null } });
 		expect(refreshed.stale).toBeUndefined();
 		expect(refreshed.error).toBeInstanceOf(HttpError);
 		// Without it the stored result still answers.
@@ -397,7 +397,11 @@ describe('refresh', () => {
 		world.musicbrainz.onLookup = () => {
 			throw musicBrainzDown();
 		};
-		const options = { musicBrainz: 'when-unbridged', allowNameMatch: true, artistName: NAME } as const;
+		const options = {
+			musicBrainzMode: 'when-unbridged',
+			allowNameMatch: true,
+			artistName: NAME,
+		} as const;
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
 			links: { matchedBy: 'name' },
 		});
@@ -409,14 +413,14 @@ describe('refresh', () => {
 			world.bridge.resolveArtistLinks(APPLE_ID, { ...options, refresh: true }),
 		).resolves.toMatchObject({
 			status: 'found',
-			links: { wikidataQid: Q2, matchedBy: 'musicbrainz' },
+			links: { qid: Q2, matchedBy: 'musicbrainz' },
 		});
 		expect(world.musicbrainz.lookups).toHaveLength(2);
 	});
 
 	it('asks MusicBrainz again for a stored "no artist"', async () => {
 		const world = createWorld({ [SEARCH]: searchNone() });
-		const options = { musicBrainz: 'when-unbridged' } as const;
+		const options = { musicBrainzMode: 'when-unbridged' } as const;
 		await world.bridge.resolveArtistLinks(APPLE_ID, options);
 		await world.bridge.resolveArtistLinks(APPLE_ID, options);
 		expect(world.musicbrainz.lookups).toHaveLength(1);
@@ -501,9 +505,9 @@ describe('the request priority', () => {
 			const { wikidata, seen } = recordingWikidata();
 			const musicbrainz = fakeMusicBrainz();
 			musicbrainz.onLookup = () => [MBID_A];
-			const bridge = createIdentityBridge({ wikidata, musicbrainz, cache: false });
+			const bridge = createIdentityBridge({ wikidata, musicBrainz: musicbrainz, cache: false });
 
-			await bridge.resolveArtistLinks(APPLE_ID, { musicBrainz: 'when-unbridged', priority });
+			await bridge.resolveArtistLinks(APPLE_ID, { musicBrainzMode: 'when-unbridged', priority });
 			await bridge.resolveArtistLinks(APPLE_ID, { allowNameMatch: true, artistName: NAME, priority });
 			await bridge.resolveEntityLinks(Q1, { priority });
 			await bridge.getArticleTitles(APPLE_ID, { knownQid: Q1, priority });
@@ -564,7 +568,7 @@ describe('the request priority', () => {
 			bridge.resolveArtistLinks('1000000002'),
 			bridge.resolveArtistLinks('1000000003', { priority: 'high' }),
 		]);
-		expect(results.map((result) => result.links.wikidataQid)).toEqual([Q1, Q2, 'Q9000003']);
+		expect(results.map((result) => result.links.qid)).toEqual([Q1, Q2, 'Q9000003']);
 
 		const high = (kind: string) => kind.endsWith('Q9000003');
 		const at = (kind: string) => sent.indexOf(kind);
@@ -592,6 +596,6 @@ describe('what the stored copies look like', () => {
 		await world.bridge.resolveArtistLinks(APPLE_ID);
 		const stored = await cache.peek<IdentityArtistLinks>(linksKey(CONFIG, APPLE_ID));
 		expect(stored?.value).not.toHaveProperty('stale');
-		expect(stored?.value).toMatchObject({ wikidataQid: Q1 });
+		expect(stored?.value).toMatchObject({ qid: Q1 });
 	});
 });

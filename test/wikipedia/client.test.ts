@@ -37,7 +37,9 @@ describe('createWikipediaClient', () => {
 		['a zero extract length', { biography: { maxChars: 0 } }],
 		['a negative minimum length', { biography: { minLength: -1 } }],
 		['an empty sentence terminator', { biography: { sentenceTerminators: ['.', ''] } }],
-		['a zero TTL', { ttl: { biographyMs: 0 } }],
+		['a negative TTL', { ttl: { biographyMs: -1 } }],
+		['a TTL of null', { ttl: { pageviewsMonthlyMs: null as unknown as number } }],
+		['an infinite TTL', { ttl: { biographyMs: Number.POSITIVE_INFINITY } }],
 		['a negative miss TTL', { ttl: { biographyMissMs: -1 } }],
 		['a pageview TTL that is no number', { ttl: { pageviewsDailyMs: Number.NaN } }],
 		['an unknown agent', { pageviews: { agent: 'robot' as 'spider' } }],
@@ -56,7 +58,7 @@ describe('createWikipediaClient', () => {
 		['a zero extract length', { biography: { maxChars: 0 } }],
 		['a negative minimum length', { biography: { minLength: -1 } }],
 		['an empty sentence terminator', { biography: { sentenceTerminators: [''] } }],
-		['a zero TTL', { ttl: { biographyMs: 0 } }],
+		['a negative TTL', { ttl: { biographyMs: -1 } }],
 		['a negative publishing lag', { pageviews: { monthPublishLagDays: -1 } }],
 		['an unknown access', { pageviews: { access: 'tablet' } }],
 		['a clock that is no function', { now: 5 }],
@@ -90,10 +92,10 @@ describe('createWikipediaClient', () => {
 		const cache = recordingCache();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
 
-		await wikipedia.getBiography({ lang: 'en', title: 'T' });
-		await wikipedia.getBiography({ lang: 'en', title: 'Missing' });
-		await wikipedia.getPageviews({ lang: 'en', title: 'T' });
-		await wikipedia.getPageviews({ lang: 'en', title: 'T' }, { window: { kind: 'days', count: 7 } });
+		await wikipedia.getBiography({ language: 'en', title: 'T' });
+		await wikipedia.getBiography({ language: 'en', title: 'Missing' });
+		await wikipedia.getPageviews({ language: 'en', title: 'T' });
+		await wikipedia.getPageviews({ language: 'en', title: 'T' }, { window: { kind: 'days', count: 7 } });
 
 		expect(cache.writes.map((write) => write.ttlMs)).toEqual([7 * DAY, 7 * DAY, 7 * DAY, DAY]);
 		expect(cache.keys().every((key) => key.startsWith('wikipedia:'))).toBe(true);
@@ -108,8 +110,8 @@ describe('createWikipediaClient', () => {
 			now: () => NOW,
 			ttl: { pageviewsMonthlyMs: 111, pageviewsDailyMs: 222 },
 		});
-		await wikipedia.getPageviews({ lang: 'en', title: 'T' });
-		await wikipedia.getPageviews({ lang: 'en', title: 'T' }, { window: { kind: 'days', count: 7 } });
+		await wikipedia.getPageviews({ language: 'en', title: 'T' });
+		await wikipedia.getPageviews({ language: 'en', title: 'T' }, { window: { kind: 'days', count: 7 } });
 		expect(cache.writes.map((write) => write.ttlMs)).toEqual([111, 222]);
 	});
 
@@ -119,8 +121,8 @@ describe('createWikipediaClient', () => {
 		const first = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 		const second = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 
-		const one = first.getPageviews({ lang: 'en', title: 'T' });
-		const two = second.getPageviews({ lang: 'en', title: 'T' });
+		const one = first.getPageviews({ language: 'en', title: 'T' });
+		const two = second.getPageviews({ language: 'en', title: 'T' });
 		await flush();
 		expect(wikimedia.json).toHaveLength(2);
 
@@ -129,8 +131,8 @@ describe('createWikipediaClient', () => {
 		expect((await one).total).toBe(1);
 		expect((await two).total).toBe(2);
 		// Each answers from its own store afterwards.
-		expect((await first.getPageviews({ lang: 'en', title: 'T' })).total).toBe(1);
-		expect((await second.getPageviews({ lang: 'en', title: 'T' })).total).toBe(2);
+		expect((await first.getPageviews({ language: 'en', title: 'T' })).total).toBe(1);
+		expect((await second.getPageviews({ language: 'en', title: 'T' })).total).toBe(2);
 		expect(wikimedia.json).toHaveLength(2);
 	});
 
@@ -144,8 +146,8 @@ describe('createWikipediaClient', () => {
 		});
 
 		const silent = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-		await silent.getBiography({ lang: 'en', title: 'T' });
-		await silent.getPageviews({ lang: 'en', title: 'T' });
+		await silent.getBiography({ language: 'en', title: 'T' });
+		await silent.getPageviews({ language: 'en', title: 'T' });
 		expect(debug).not.toHaveBeenCalled();
 		expect(warn).not.toHaveBeenCalled();
 		expect(log).not.toHaveBeenCalled();
@@ -156,8 +158,8 @@ describe('createWikipediaClient', () => {
 			now: () => NOW,
 			logger: { debug: (message) => messages.push(message), warn: () => {} },
 		});
-		await logged.getBiography({ lang: 'en', title: 'T' });
-		await logged.getPageviews({ lang: 'en', title: 'T' });
+		await logged.getBiography({ language: 'en', title: 'T' });
+		await logged.getPageviews({ language: 'en', title: 'T' });
 		expect(messages).toHaveLength(2);
 	});
 
@@ -167,7 +169,9 @@ describe('createWikipediaClient', () => {
 		try {
 			const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
 			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
-			expect((await wikipedia.getPageviews({ lang: 'en', title: 'T' })).window.end).toBe('20260930');
+			expect((await wikipedia.getPageviews({ language: 'en', title: 'T' })).window.end).toBe(
+				'20260930',
+			);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -178,17 +182,16 @@ describe('the module surface', () => {
 	it('exports the documented values', () => {
 		expect(Object.keys(wikipediaModule).sort()).toEqual([
 			'WIKIMEDIA_PAGEVIEWS_LICENSE',
+			'WIKIPEDIA_DE_BIOGRAPHY_CLEANUP',
+			'WIKIPEDIA_EN_BIOGRAPHY_CLEANUP',
 			'WIKIPEDIA_PAGEVIEWS_FIRST_DAY',
 			'WIKIPEDIA_TEXT_LICENSE',
-			'WikipediaResponseError',
 			'cleanWikipediaBiographyExtract',
 			'createWikipediaClient',
 			'measureWikipediaPageviewSpike',
 			'mergeWikipediaCleanupRules',
 			'resolveWikipediaPageviewWindow',
 			'wikipediaArticleUrl',
-			'wikipediaDeBiographyCleanup',
-			'wikipediaEnBiographyCleanup',
 		]);
 	});
 });

@@ -1,4 +1,4 @@
-import { mapWithConcurrency } from '../core/internal';
+import { assertKnownFields, mapWithConcurrency, shownValue } from '../core/internal';
 import type { WikidataExternalIdMatch } from '../wikidata/index';
 import type { IdentitySameNameCandidate, IdentitySameNameOptions } from './types';
 
@@ -11,11 +11,17 @@ interface Looked {
 	match: WikidataExternalIdMatch | null;
 }
 
+const SAME_NAME_FIELDS: readonly string[] = ['dropUnresolved'];
+
+function invalidOption(message: string): never {
+	throw new TypeError(`identity: ${message}`);
+}
+
 /** The caller's verdict on an unidentified entry. A callback that throws keeps the entry: a
  *  caller's bug must neither fail the cleanup nor hide an artist. */
-function mayDrop<T>(options: IdentitySameNameOptions<T> | undefined, artist: T): boolean {
+function mayDrop<T>(dropUnresolved: ((item: T) => boolean) | undefined, artist: T): boolean {
 	try {
-		return options?.dropUnresolved?.(artist) === true;
+		return dropUnresolved?.(artist) === true;
 	} catch {
 		return false;
 	}
@@ -37,13 +43,32 @@ function mayDrop<T>(options: IdentitySameNameOptions<T> | undefined, artist: T):
  *   - the group keeps its positions in the list.
  * A lookup that rejects or throws counts as unidentified, and a `dropUnresolved` that throws
  * drops nothing. A list without a repeated name is returned as a copy, without a single
- * lookup.
+ * lookup. Throws `TypeError` for options that are no object or carry a field other than
+ * `dropUnresolved`.
  */
 export async function disambiguateIdentitySameNameWith<T extends IdentitySameNameCandidate>(
 	artists: readonly T[],
 	lookup: (appleArtistId: string) => Promise<WikidataExternalIdMatch | null>,
 	options?: IdentitySameNameOptions<T>,
-): Promise<T[]> {
+): Promise<readonly T[]> {
+	if (options !== undefined) {
+		if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+			invalidOption(
+				`\`options\` must be an object, got ${Array.isArray(options) ? 'an array' : shownValue(options)}.`,
+			);
+		}
+		assertKnownFields(invalidOption, '', options, SAME_NAME_FIELDS);
+	}
+	return disambiguateWith(artists, lookup, options?.dropUnresolved);
+}
+
+/** The clean-up itself, for options already read (the bridge's method takes its read options
+ *  in the same object). */
+export async function disambiguateWith<T extends IdentitySameNameCandidate>(
+	artists: readonly T[],
+	lookup: (appleArtistId: string) => Promise<WikidataExternalIdMatch | null>,
+	dropUnresolved: ((item: T) => boolean) | undefined,
+): Promise<readonly T[]> {
 	const groups = new Map<string, number[]>();
 	artists.forEach((artist, index) => {
 		const name: unknown = artist?.name;
@@ -91,7 +116,7 @@ export async function disambiguateIdentitySameNameWith<T extends IdentitySameNam
 				}
 				seenItems.add(entry.match.qid);
 				identified.push(entry);
-			} else if (anyIdentified && mayDrop(options, artists[entry.index] as T)) {
+			} else if (anyIdentified && mayDrop(dropUnresolved, artists[entry.index] as T)) {
 				dropped.add(entry.index);
 			} else {
 				unidentified.push(entry);
