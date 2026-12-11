@@ -40,8 +40,10 @@ describe('the sitelinks read is essential', () => {
 			});
 			expect(result.error).toBeInstanceOf(Error);
 			expect(world.count('sitelinks:')).toBe(2);
-			expect(world.count('claims:')).toBe(0);
-			expect(world.cache.written).toEqual([]);
+			// The claims are asked WHILE the sitelinks are read, not after them: their answers
+			// are stored as the reads they are and reach no result.
+			expect(world.count('claims:')).toBeGreaterThan(0);
+			expect(world.cache.written.filter((key) => !key.startsWith('wikidata:claims:'))).toEqual([]);
 		},
 	);
 
