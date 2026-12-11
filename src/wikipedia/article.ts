@@ -77,7 +77,7 @@ export function wikipediaArticleUrl(language: string, title: string): string {
 }
 
 /** The title as ONE path segment of the pageview endpoint. Unlike in `wikipediaArticleUrl` the slash is
- *  escaped: a raw one would split the path ("AC/DC" must travel as "AC%2FDC"). Expects a
+ *  escaped: a raw one would split the path ("EX/IT" must travel as "EX%2FIT"). Expects a
  *  normalised title. */
 export function pageviewTitleSegment(title: string): string {
 	return encodeURIComponent(title.replace(/ /g, '_'));

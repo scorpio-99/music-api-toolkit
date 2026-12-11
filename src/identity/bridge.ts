@@ -3,6 +3,7 @@ import {
 	HOUR_MS,
 	assertKnownFields,
 	configFailure,
+	loggerOption,
 	nonNegativeNumber,
 	optionalObject,
 	orDefault,
@@ -22,7 +23,7 @@ import {
 	partsReadOf,
 	type IdentityContext,
 } from './context';
-import { disambiguateWith } from './disambiguation';
+import { BRIDGE_SAME_NAME_FIELDS, assertSameNameOptions, disambiguateWith } from './disambiguation';
 import { IDENTITY_DEFAULT_HOME_WIKI_BY_COUNTRY } from './home-wiki';
 import { configTag, storefrontTag } from './keys';
 import { resolveArtistLinks, resolveEntityLinks } from './resolve';
@@ -134,7 +135,7 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		musicBrainz,
 		// The default cache keeps a copy as long as a stale answer may use it, and no longer.
 		cache: resolveCache(config.cache, IDENTITY_PROVIDER, { maxStaleMs }),
-		logger: safeLogger(config.logger),
+		logger: safeLogger(loggerOption(fail, config.logger)),
 		languages,
 		labelLanguages: [...new Set(languages.map(wikipediaEditionLanguage))],
 		homeWikiByCountry,
@@ -165,6 +166,7 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		// Wikidata only: one cached search per entry, with the call's priority, refresh, queue
 		// bound and one ticket for the whole list.
 		disambiguateSameName: async (artists, options) => {
+			assertSameNameOptions(options, BRIDGE_SAME_NAME_FIELDS);
 			const read = callReadOf(options);
 			return disambiguateWith(
 				artists,

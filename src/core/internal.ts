@@ -8,7 +8,7 @@ export { resolveFetch } from './fetch';
 export { retryAfterMsOf } from './request';
 export { resolveCache } from './memory-cache';
 export { resolveStaleOnError, staleCopyMayAnswer, staleOnErrorCovers, type StaleCopyRule } from './stale';
-export { safeLogger, silentLogger } from './logger';
+export { loggerOption, safeLogger, silentLogger } from './logger';
 export { isQueueTicket } from './queue';
 export { createClock, elapsedMs, remainingMs, type Clock, type Countdown, type Instant } from './clock';
 export { MAX_TIMER_MS } from './timeout';

@@ -1,4 +1,5 @@
 import { callSafely } from './callback';
+import type { Fail } from './config';
 
 /** Where the library reports what it does not throw: an unexpected status it recovered
  *  from, a throttle it backed off from, a fallback it took. `console` satisfies it. Messages
@@ -31,4 +32,16 @@ export function safeLogger(logger?: Logger): Logger {
 			callSafely(() => target.warn(message, context));
 		},
 	};
+}
+
+/** The `logger` option of a factory, checked: absent → `silentLogger`; `null` and anything
+ *  that is no object are refused through `fail` (a `null` taken for "silent" would hide a
+ *  typo, and a string would throw on every log line, unseen). */
+export function loggerOption(fail: Fail, value: unknown): Logger {
+	if (value === undefined) return silentLogger;
+	if (value === null) fail('`logger` must not be null; leave it out for the default.');
+	if (typeof value !== 'object') {
+		fail('`logger` must be an object with `debug` and `warn`; leave it out for silence.');
+	}
+	return value as Logger;
 }

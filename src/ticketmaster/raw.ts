@@ -131,7 +131,9 @@ export interface TicketmasterRawCollection<K extends string, T> {
 	page?: TicketmasterRawPage;
 }
 
-/** The gateway's error body. Observed: on a 429 `errorcode` names the budget that ran out. */
+/** An error body: the gateway's `fault` (observed: on a 429 `errorcode` names the budget that
+ *  ran out) or the Discovery API's own `errors` list (assumed shape). */
 export interface TicketmasterRawFault {
 	fault?: { faultstring?: string; detail?: { errorcode?: string } };
+	errors?: { code?: string }[];
 }

@@ -4,6 +4,7 @@ import {
 	assertKnownFields,
 	configFailure,
 	errorMessage,
+	loggerOption,
 	nonNegativeNumber,
 	optionalObject,
 	orDefault,
@@ -35,7 +36,12 @@ import {
 	getPageviewTotal,
 	getPageviews,
 } from './pageviews';
-import type { WikipediaBiographyCleanupRules, WikipediaClient, WikipediaClientConfig } from './types';
+import type {
+	WikipediaBiographyCleanupRules,
+	WikipediaClient,
+	WikipediaClientConfig,
+	WikipediaPageviewWindow,
+} from './types';
 
 const DEFAULT_LANGUAGES: readonly string[] = ['en'];
 /** The largest `exchars` the extract API takes, per MediaWiki documentation. */
@@ -183,7 +189,12 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		'biography.maxChars',
 		orDefault(fail, 'biography.maxChars', biography.maxChars, DEFAULT_MAX_CHARS),
 	);
-	const givenTerminators: unknown = biography.sentenceTerminators ?? DEFAULT_SENTENCE_TERMINATORS;
+	const givenTerminators: unknown = orDefault(
+		fail,
+		'biography.sentenceTerminators',
+		biography.sentenceTerminators,
+		DEFAULT_SENTENCE_TERMINATORS,
+	);
 	if (
 		!Array.isArray(givenTerminators) ||
 		givenTerminators.some((terminator) => typeof terminator !== 'string' || terminator === '')
@@ -194,7 +205,12 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	if (biography.introOnly !== undefined && typeof biography.introOnly !== 'boolean') {
 		fail('`biography.introOnly` must be true or false.');
 	}
-	const givenMarks: unknown = biography.closingMarks ?? DEFAULT_CLOSING_MARKS;
+	const givenMarks: unknown = orDefault(
+		fail,
+		'biography.closingMarks',
+		biography.closingMarks,
+		DEFAULT_CLOSING_MARKS,
+	);
 	if (!Array.isArray(givenMarks) || givenMarks.some((mark) => typeof mark !== 'string' || mark === '')) {
 		fail('`biography.closingMarks` must be an array of non-empty strings.');
 	}
@@ -204,7 +220,9 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	}
 
 	const pageviews = optionalObject(fail, 'pageviews', config.pageviews, PAGEVIEW_FIELDS) ?? {};
-	const window = pageviews.window ?? { kind: 'all-time' };
+	const window = orDefault<WikipediaPageviewWindow>(fail, 'pageviews.window', pageviews.window, {
+		kind: 'all-time',
+	});
 	const monthPublishLagDays = nonNegativeOption(
 		'pageviews.monthPublishLagDays',
 		pageviews.monthPublishLagDays,
@@ -215,7 +233,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		pageviews.dayPublishLagDays,
 		DEFAULT_DAY_PUBLISH_LAG_DAYS,
 	);
-	const now = config.now ?? Date.now;
+	const now = orDefault(fail, 'now', config.now, Date.now);
 	if (typeof now !== 'function') fail('`now` must be a function returning epoch milliseconds.');
 	// A malformed default window would otherwise fail on every later call.
 	if (window.kind !== 'all-time') {
@@ -228,7 +246,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		wikimedia,
 		// The default cache keeps a copy as long as a stale answer may use it, and no longer.
 		cache: resolveCache(config.cache, WIKIPEDIA_PROVIDER, { maxStaleMs }),
-		logger: safeLogger(config.logger),
+		logger: safeLogger(loggerOption(fail, config.logger)),
 		languages,
 		biography: {
 			maxChars,
@@ -246,12 +264,16 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		},
 		pageviews: {
 			window,
-			access: configured('pageviews.access', () => assertAccess(pageviews.access ?? 'all-access')),
-			agent: configured('pageviews.agent', () => assertAgent(pageviews.agent ?? 'user')),
+			access: configured('pageviews.access', () =>
+				assertAccess(orDefault(fail, 'pageviews.access', pageviews.access, 'all-access')),
+			),
+			agent: configured('pageviews.agent', () =>
+				assertAgent(orDefault(fail, 'pageviews.agent', pageviews.agent, 'user')),
+			),
 			monthPublishLagDays,
 			dayPublishLagDays,
 			totalStore: configured('pageviews.totalStore', () =>
-				assertTotalStore(pageviews.totalStore ?? 'series'),
+				assertTotalStore(orDefault(fail, 'pageviews.totalStore', pageviews.totalStore, 'series')),
 			),
 		},
 		ttl: {

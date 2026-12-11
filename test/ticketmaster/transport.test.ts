@@ -450,6 +450,38 @@ describe('status mapping', () => {
 		}
 	});
 
+	it("reads HttpError.code from the gateway's fault or from the API's errors list, first non-empty", async () => {
+		const bodies: [unknown, string | undefined][] = [
+			[{ errors: [{ code: 'DIS1004', detail: 'Resource not found' }] }, 'DIS1004'],
+			[faultBody('oauth.v2.InvalidApiKey'), 'oauth.v2.InvalidApiKey'],
+			[
+				{ fault: { detail: { errorcode: 'gateway.Code' } }, errors: [{ code: 'DIS1004' }] },
+				'gateway.Code',
+			],
+			[{ fault: { detail: { errorcode: '' } }, errors: [{ code: 'DIS1004' }] }, 'DIS1004'],
+			[{ errors: [{ code: '' }, { code: 'DIS2000' }] }, undefined],
+			[{ errors: [{ code: 42 }] }, undefined],
+			[{ errors: 'DIS1004' }, undefined],
+			[{ errors: [null] }, undefined],
+		];
+		for (const [body, code] of bodies) {
+			const { client } = testClient(() => respond(400, body), { retry: { attempts: 1 } });
+			const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as HttpError;
+			expect(error.status).toBe(400);
+			expect(error.code, JSON.stringify(body)).toBe(code);
+		}
+	});
+
+	it("cuts and redacts a code from the API's errors list like the gateway's", async () => {
+		const { client } = testClient(
+			() => respond(400, { errors: [{ code: `${API_KEY}${'x'.repeat(300)}` }] }),
+			{ retry: { attempts: 1 } },
+		);
+		const error = (await failure(client.searchEvents({ countryCode: 'DE' }))) as HttpError;
+		expect(error.code).not.toContain(API_KEY);
+		expect(error.code?.length).toBeLessThanOrEqual(200);
+	});
+
 	it('throws HttpError for a 400 and for a 404 on a collection, without a re-send', async () => {
 		for (const status of [400, 404]) {
 			const { client, calls } = testClient(() => respond(status, {}));

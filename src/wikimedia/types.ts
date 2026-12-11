@@ -47,11 +47,11 @@ export interface WikimediaLimitsConfig {
 	 *  same figure. A positive integer, or `false` for no per-minute budget. */
 	requestsPerMinute?: number | false | undefined;
 	/** Requests at once across ALL lanes. Default `false`: none beyond the lane ceilings,
-	 *  which add up to 5 with the defaults. A positive integer puts one ceiling over the three
-	 *  lanes (each lane keeps its own); a freed place goes to the oldest waiter of the highest
-	 *  priority, whatever its lane. The provider names concurrency limits per API, not in
-	 *  total: this ceiling is for a caller with a budget of its own (a metered connection, a
-	 *  device that should hold few sockets open). */
+	 *  which add up to 4 with the defaults (action 1, REST 2, metrics 1). A positive integer
+	 *  puts one ceiling over the three lanes (each lane keeps its own); a freed place goes to
+	 *  the oldest waiter of the highest priority, whatever its lane. The provider names
+	 *  concurrency limits per API, not in total: this ceiling is for a caller with a budget of
+	 *  its own (a metered connection, a device that should hold few sockets open). */
 	maxConcurrent?: number | false | undefined;
 }
 

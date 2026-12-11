@@ -52,7 +52,7 @@ export function bestWikidataClaim<T>(
 	return fallback;
 }
 
-/** `{ id: 'Q42' }` → `'Q42'`; `null` for anything else. */
+/** `{ id: 'Q1000001' }` → `'Q1000001'`; `null` for anything else. */
 export function wikidataItemIdOf(value: unknown): string | null {
 	const id = (value as { id?: unknown } | null | undefined)?.id;
 	return isWikidataQid(id) ? id : null;

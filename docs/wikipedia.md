@@ -235,7 +235,7 @@ The neutral pipeline always runs, in this order:
    surrogates are dropped.
 3. The API's truncation marker ("…" or "...") at the end is removed.
 4. `/…/` and `[…]` groups that hold phonetic characters are removed. A pair of slashes around
-   ordinary words ("AC/DC … and/or") stays.
+   ordinary words ("EX/IT … and/or") stays.
 5. Parentheticals those removals emptied are removed, including a label left with nothing behind
    its colon ("(German:)"). No language rule is needed for that. Spaces are closed up only where
    something was removed; the rest of the text keeps its typography.
@@ -604,7 +604,8 @@ The defaults are a starting point, not a calibrated threshold.
   array of valid edition codes, with an invalid `biography` option (`maxChars`, `introOnly`, a
   length option, `sentenceTerminators`, `closingMarks`, a `cleanup` key or rule), pageview default
   (`window`, `access`, `agent`, a publish lag, `totalStore`), `ttl` field, `staleOnError`, `onStale`
-  or `now`, with `null` for an option, or with an unknown option (at the top level or inside
+  or `now`, with a `logger` that is not an object, with `null` for an option or a field of
+  `biography`, `pageviews` or `ttl`, or with an unknown option (at the top level or inside
   `biography`, `pageviews` or `ttl`). `provider` is `'wikipedia'`.
 - `TypeError`: A call with an invalid language code, title, access, agent or `totalStore`, a request
   that is no object, `languages` that is not an array, `articles` that is neither a list nor

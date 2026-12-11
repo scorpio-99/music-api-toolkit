@@ -1155,11 +1155,8 @@ The provider documents behind it are summarised under [Terms](#terms).
 
 ## Unverified against the live API
 
-Nothing in this module calls a provider. One statement on this page depends on one:
-
-- The Wikimedia client's error message for HTTP 403 names bursts as a possible cause besides the
-  User-Agent. The User-Agent policy as read names only a missing or generic User-Agent; that a
-  Wikimedia host also answers bursts with 403 is this library's assumption.
+Nothing in this module calls a provider, and no statement on this page depends on one. The
+provider statements behind the helpers are on the page of each module.
 
 ## Terms
 

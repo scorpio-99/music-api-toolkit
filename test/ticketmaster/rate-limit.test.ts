@@ -91,6 +91,17 @@ describe('classifyThrottle', () => {
 		});
 	});
 
+	it("classifies a code from the API's errors list as well", () => {
+		expect(classifyThrottle({ errors: [{ code: 'policies.ratelimit.QuotaViolation' }] })).toEqual({
+			kind: 'quota',
+			errorCode: 'policies.ratelimit.QuotaViolation',
+		});
+		expect(classifyThrottle({ errors: [{ code: 'DIS1035' }] })).toEqual({
+			kind: 'unknown',
+			errorCode: 'DIS1035',
+		});
+	});
+
 	it('leaves a body that is not the fault shape unknown', () => {
 		expect(classifyThrottle(undefined)).toEqual({ kind: 'unknown', errorCode: null });
 		expect(classifyThrottle('Too Many Requests')).toEqual({ kind: 'unknown', errorCode: null });

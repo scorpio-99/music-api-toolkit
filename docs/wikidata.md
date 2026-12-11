@@ -76,7 +76,8 @@ if (match !== null) {
 The factory throws `ConfigError` (`provider: 'wikidata'`, message prefixed `wikidata:`) for a
 missing `wikimedia` client, an option name it does not know (at the top level or inside `ttl`;
 the message lists the known ones), a `cache` that is not a `Cache` or `false`, `null` for any
-option or `ttl` field (leave it out for the default), a negative or non-number `ttl` value, an
+option or `ttl` field (leave it out for the default), a `logger` that is not an object, a negative
+or non-number `ttl` value, an
 unknown `staleOnError`, and an `onStale` that is not a function.
 
 Every method takes the `WikidataReadOptions`; where a method needs more (`languages`, `language`,
@@ -158,7 +159,7 @@ Helpers for claim values and ids:
 | Helper                            | Does                                                                                       |
 | --------------------------------- | ------------------------------------------------------------------------------------------ |
 | `bestWikidataClaim(claims, read)` | The value of the best-ranked statement that `read` accepts, or `null` when none is usable. |
-| `wikidataItemIdOf(value)`         | `{ id: 'Q42' }` → `'Q42'`, else `null`.                                                    |
+| `wikidataItemIdOf(value)`         | `{ id: 'Q1000001' }` → `'Q1000001'`, else `null`.                                          |
 | `wikidataYearOf(value)`           | `{ time: '+1998-04-04T00:00:00Z' }` → `1998`, negative before the common era, else `null`. |
 | `wikidataStringOf(value)`         | A non-empty string value (external ids), else `null`.                                      |
 | `isWikidataQid(value)`            | Whether the value is an item id: `Q` and a positive number without leading zeros.          |
@@ -335,4 +336,4 @@ Everything `music-api-toolkit/wikidata` exports (the root entry re-exports the s
 - `wikidataItemIdOf`: reads an item id out of a claim value.
 - `wikidataYearOf`: reads the year out of a point-in-time claim value.
 - `wikidataStringOf`: reads a non-empty string claim value.
-- `isWikidataQid`: type guard for an item id (`Q42`).
+- `isWikidataQid`: type guard for an item id (`Q1000001`).

@@ -36,7 +36,7 @@ export const DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM = 122;
  * Marks the place of every removal until the text is healed. A noncharacter: Unicode reserves
  * U+FDD0 for internal use, so it is never article text (one in the input is dropped first).
  * Healing runs at these marks only: run over the whole text it would rewrite real typography
- * (".38 Special", "…And Justice for All", French "Paris : la ville").
+ * (".45 Lanterns", "…And Then the Tide", French "Paris : la ville").
  */
 const CUT = '\ufdd0';
 
@@ -308,7 +308,7 @@ function skipSeparator(text: string, from: number): number {
 
 /**
  * Removes `/…/` groups that hold phonetic notation. A pair of slashes alone is no evidence:
- * "AC/DC … and/or" has two of them around ordinary words. A group is removed only when it
+ * "EX/IT … and/or" has two of them around ordinary words. A group is removed only when it
  * contains an IPA character, opens at the start of a word and does not close into one.
  */
 function removeSlashNotation(text: string): string {

@@ -8,6 +8,7 @@ import {
 	createStallBreaker,
 	createThrottle,
 	isQueueTicket,
+	loggerOption,
 	optionalObject,
 	orDefault,
 	positiveNumber,
@@ -88,7 +89,7 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 	const userAgent = resolveUserAgent(config.userAgent, PROVIDER);
 	const fetch = resolveFetch(config.fetch, PROVIDER);
 	// Below, `null` is not "left out": only a missing value takes the default.
-	const logger = safeLogger(config.logger);
+	const logger = safeLogger(loggerOption(fail, config.logger));
 	const minIntervalMs = orDefault(fail, 'minIntervalMs', config.minIntervalMs, DEFAULT_MIN_INTERVAL_MS);
 	if (
 		typeof minIntervalMs !== 'number' ||

@@ -43,13 +43,24 @@ export interface TicketmasterThrottle {
 	errorCode: string | null;
 }
 
-/** Which budget a 429 reports, from the gateway's `fault.detail.errorcode`: the per-second
- *  one (`…SpikeArrestViolation`) or the day one (`…QuotaViolation`). Matched by suffix: the
- *  prefix is gateway detail. A body without a code, or with another one, is `unknown`. This is
+/** The error code of an error body: the first non-empty string of the gateway's
+ *  `fault.detail.errorcode` and the Discovery API's `errors[0].code`, else `null`. */
+export function errorCodeOf(body: unknown): string | null {
+	const raw = body as TicketmasterRawFault | null | undefined;
+	const errors: unknown = raw?.errors;
+	const first = Array.isArray(errors) ? (errors[0] as { code?: unknown } | null | undefined) : undefined;
+	for (const code of [raw?.fault?.detail?.errorcode, first?.code] as unknown[]) {
+		if (typeof code === 'string' && code !== '') return code;
+	}
+	return null;
+}
+
+/** Which budget a 429 reports, from its error code (`errorCodeOf`): the per-second one
+ *  (`…SpikeArrestViolation`) or the day one (`…QuotaViolation`). Matched by suffix: the prefix
+ *  is gateway detail. A body without a code, or with another one, is `unknown`. This is
  *  observed gateway behaviour, not a documented contract. */
 export function classifyThrottle(body: unknown): TicketmasterThrottle {
-	const raw: unknown = (body as TicketmasterRawFault | null | undefined)?.fault?.detail?.errorcode;
-	const errorCode = typeof raw === 'string' ? raw : null;
+	const errorCode = errorCodeOf(body);
 	if (errorCode?.endsWith('QuotaViolation') === true) return { kind: 'quota', errorCode };
 	if (errorCode?.endsWith('SpikeArrestViolation') === true) return { kind: 'spike', errorCode };
 	return { kind: 'unknown', errorCode };

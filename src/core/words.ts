@@ -60,8 +60,8 @@ function isWordEdge(text: string, before: number): boolean {
 
 /**
  * Where `needle` stands in `haystack` as whole words: the index of its first occurrence with
- * a word edge on both sides, or -1. "low" is found in "low tide", not in "lowell" or
- * "slowdive"; "кино" not in "кинотеатр". In scripts written without spaces (Han, kana, Thai,
+ * a word edge on both sides, or -1. "tide" is found in "tide pool", not in "tidewell" or
+ * "riptides"; "пример" not in "примерка". In scripts written without spaces (Han, kana, Thai,
  * …) any position next to a letter of that script is an edge: there the plain substring is
  * the only workable rule. Both strings are expected folded (`foldName`); an empty needle is
  * never found.

@@ -4,6 +4,8 @@ import {
 	TimeoutError,
 	assertKnownFields,
 	configFailure,
+	loggerOption,
+	orDefault,
 	type Fail,
 	createClock,
 	createQueueDeadline,
@@ -12,7 +14,6 @@ import {
 	isTimeoutError,
 	nonNegativeNumber,
 	optionalObject,
-	orDefault,
 	positiveNumber,
 	priorityRank,
 	queryString,
@@ -76,7 +77,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 	assertKnownFields(fail, '', config, CONFIG_FIELDS);
 	const userAgent = resolveUserAgent(config.userAgent, WIKIMEDIA_PROVIDER);
 	const fetch = resolveFetch(config.fetch, WIKIMEDIA_PROVIDER);
-	const logger = safeLogger(config.logger);
+	const logger = safeLogger(loggerOption(fail, config.logger));
 	const defaultTimeoutMs = positiveNumber(
 		fail,
 		'timeoutMs',

@@ -120,6 +120,15 @@ describe('configuration and ids a JavaScript caller can get wrong', () => {
 			expect(await rejectionOf(world.bridge.resolveArtistLinks(id))).toBeInstanceOf(TypeError);
 			expect(await rejectionOf(world.bridge.findEntityByAppleId(id))).toBeInstanceOf(TypeError);
 		}
+		// Only an integer past 2^53 is told to come as a string; a fraction or a sign is no id.
+		for (const id of [2 ** 53, 1e21]) {
+			await expect(world.bridge.resolveArtistLinks(id)).rejects.toThrow('must be passed as a string');
+		}
+		for (const id of [1.5, -1, -(2 ** 60), Number.NaN, Number.POSITIVE_INFINITY]) {
+			await expect(world.bridge.resolveArtistLinks(id)).rejects.toThrow(
+				'identity: an Apple Music artist id consists of digits only.',
+			);
+		}
 		await expect(world.bridge.resolveArtistLinks('9007199254740993')).resolves.toMatchObject({
 			status: 'none',
 		});

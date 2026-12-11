@@ -1,5 +1,5 @@
 /** The name-matching fold: NFD, combining marks U+0300–U+036F removed, lower case, outer
- *  whitespace trimmed — "Beyoncé" and "beyonce " compare equal. Inner whitespace and
+ *  whitespace trimmed — "Noélie" and "noelie " compare equal. Inner whitespace and
  *  punctuation stay; callers layer their own rules on top. Not locale-aware on purpose: the
  *  result is the same on every device. */
 export function foldName(value: string): string {

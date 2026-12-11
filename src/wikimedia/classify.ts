@@ -70,8 +70,9 @@ function errorCodeOf(data: unknown): string | undefined {
 
 /**
  * What an answered request means. Only 404 is a miss. Every other non-ok status is a failure,
- * 403 and 4xx included: Wikimedia also answers non-compliant or bursting clients with 403, and
- * a 400 is a malformed request — read as "no data", either would be cached as a miss.
+ * 403 and 4xx included: Wikimedia answers 403 to clients it cannot identify (a missing or
+ * generic User-Agent), and a 400 is a malformed request — read as "no data", either would be
+ * cached as a miss.
  */
 export function classifyWikimediaResponse(target: WikimediaTarget, response: JsonResponse): WikimediaVerdict {
 	const request = { provider: WIKIMEDIA_PROVIDER, url: target.url };
@@ -100,7 +101,7 @@ export function classifyWikimediaResponse(target: WikimediaTarget, response: Jso
 			return {
 				kind: 'failed',
 				error: new HttpError(
-					`${error.message}. Wikimedia answers 403 to clients it cannot identify and to bursts: check the User-Agent`,
+					`${error.message}. Wikimedia answers 403 to clients it cannot identify: check the User-Agent`,
 					{
 						provider: WIKIMEDIA_PROVIDER,
 						status,

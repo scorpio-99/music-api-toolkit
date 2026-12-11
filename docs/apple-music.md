@@ -285,11 +285,11 @@ neither of `token` and `getToken`, an empty `token`, a `getToken`, `onUnauthoriz
 that is not a function, a malformed storefront or language tag, a number out of its range, a
 `retryStatuses` entry that is not an integer from 100 to 599, a `staleOnError`, `tokenFreshness` or
 `retry.onLongRetryAfter` that is not one of its values (or `tokenFreshness` beside a static
-`token`), a `baseUrl` that breaks the rule above, `null` for any option (leave it out, or pass
-`undefined`, for its default), and an unknown option at the top level or inside `ttl` or `retry` (a
-misspelt name would otherwise leave its default in force silently). An invalid argument of a
-method call is a `TypeError` or `RangeError` instead. Two clients share nothing: no queue, no
-pause, no cache. Create one per token.
+`token`), a `baseUrl` that breaks the rule above, a `logger` that is not an object, `null` for any
+option (leave it out, or pass `undefined`, for its default), and an unknown option at the top level
+or inside `ttl` or `retry` (a misspelt name would otherwise leave its default in force silently). An
+invalid argument of a method call is a `TypeError` or `RangeError` instead. Two clients share
+nothing: no queue, no pause, no cache. Create one per token.
 
 Options every method accepts (`AppleMusicReadOptions`; the two storefront routes take them without
 `storefront`):
