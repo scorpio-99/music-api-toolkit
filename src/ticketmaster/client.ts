@@ -112,7 +112,8 @@ export interface TicketmasterClient {
 		keyword: string,
 		options?: TicketmasterVenueSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterVenue>>;
-	/** ONE page of venues around a point. Kept in instance memory only, never in the cache. */
+	/** ONE page of venues around a point. Stored in the cache (`ttl.venuesMs`, kind
+	 *  `'venues:near'`); an empty page never answers a failed request. */
 	searchVenuesNear(
 		center: TicketmasterGeoCircle,
 		options?: TicketmasterVenueSearchOptions,

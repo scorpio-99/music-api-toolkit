@@ -295,7 +295,7 @@ export interface TicketmasterImage {
 	readonly ratio?: string;
 	/** True for the API's generic placeholder artwork. */
 	readonly fallback?: boolean;
-	/** Credit line when the API supplies one. Show it with the image. */
+	/** Credit line when the API supplies one, as sent. */
 	readonly attribution?: string;
 }
 

@@ -27,7 +27,7 @@ describe('searchVenues', () => {
 		expect(calls[0]?.params.get('sort')).toBe('name,asc');
 		expect(page.items[0]).toMatchObject({
 			id: 'V1',
-			name: 'Northgate Arena',
+			name: 'Quillmere Arena',
 			city: 'Harborview',
 			countryCode: 'DE',
 		});
@@ -69,6 +69,28 @@ describe('searchVenues', () => {
 		);
 		const page = await settle(client.searchVenues('arena'));
 		expect(page.items.map((venue) => [venue.id, venue.name])).toEqual([['V2', undefined]]);
+	});
+});
+
+describe('where a venue page is kept', () => {
+	it('stores a page around a point in the injected cache, and a keyword page in instance memory only', async () => {
+		const recorded = recordingCache();
+		const { client, calls } = testClient(() => respond(200, venuesBody([rawVenue()])), {
+			cache: recorded.cache,
+		});
+		await settle(client.searchVenues('arena'));
+		expect(recorded.keys).toEqual([]);
+		await settle(client.searchVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 10 }));
+		expect(recorded.keys).toHaveLength(1);
+		expect(recorded.keys[0]).toContain('venues:near');
+
+		// A second client on the same cache answers the point from it and sends the keyword again.
+		const second = testClient(() => respond(200, venuesBody([rawVenue()])), { cache: recorded.cache });
+		await settle(second.client.searchVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 10 }));
+		await settle(second.client.searchVenues('arena'));
+		expect(second.calls.map((call) => call.path)).toEqual(['/venues.json']);
+		expect(second.calls[0]?.params.get('keyword')).toBe('arena');
+		expect(calls).toHaveLength(2);
 	});
 });
 
@@ -159,19 +181,19 @@ describe('a single resource whose ok answer is not a JSON object', () => {
 describe('dedupeTicketmasterVenues', () => {
 	it('merges same name and city and keeps the record with the larger total', () => {
 		const venues = [
-			toTicketmasterVenue(rawVenue({ id: 'V1', name: 'Gloria', upcomingEvents: { _total: 2 } })),
-			toTicketmasterVenue(rawVenue({ id: 'V2', name: ' gloria ', upcomingEvents: { _total: 9 } })),
-			toTicketmasterVenue(rawVenue({ id: 'V3', name: 'Gloria', upcomingEvents: undefined })),
+			toTicketmasterVenue(rawVenue({ id: 'V1', name: 'Corvia', upcomingEvents: { _total: 2 } })),
+			toTicketmasterVenue(rawVenue({ id: 'V2', name: ' corvia ', upcomingEvents: { _total: 9 } })),
+			toTicketmasterVenue(rawVenue({ id: 'V3', name: 'Corvia', upcomingEvents: undefined })),
 			toTicketmasterVenue(
 				rawVenue({
 					id: 'V4',
-					name: 'Gloria',
+					name: 'Corvia',
 					city: { name: 'Eastmoor' },
 					upcomingEvents: { _total: 1 },
 				}),
 			),
 			toTicketmasterVenue(
-				rawVenue({ id: 'V5', name: 'Gloria Theater', upcomingEvents: { _total: 4 } }),
+				rawVenue({ id: 'V5', name: 'Corvia Theater', upcomingEvents: { _total: 4 } }),
 			),
 		];
 		expect(dedupeTicketmasterVenues(venues).map((venue) => venue.id)).toEqual(['V2', 'V4', 'V5']);
@@ -225,7 +247,13 @@ describe('dedupeTicketmasterVenues: what is one hall', () => {
 describe('a venue page', () => {
 	it('is sent as `page` and kept under a key of its own', async () => {
 		const { client, calls } = testClient(({ params }) =>
-			respond(200, venuesBody([rawVenue({ id: `V-page-${params.get('page') ?? '0'}` })])),
+			respond(
+				200,
+				venuesBody([rawVenue({ id: `V-page-${params.get('page') ?? '0'}` })], {
+					totalElements: 81,
+					number: Number(params.get('page') ?? '0'),
+				}),
+			),
 		);
 		const near = { latitude: 52.5, longitude: 13.4, radius: 10 };
 		const first = await settle(client.searchVenuesNear(near));

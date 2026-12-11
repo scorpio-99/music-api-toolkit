@@ -30,7 +30,18 @@ import {
 	type StaleAnswerEvent,
 } from '../../src/core/index';
 import { fakeResponse, flush } from '../core/helpers';
-import { ARTWORK, NO_RELATED, album, chart, errorBody, fakeFetch, page, song, testClient } from './fixtures';
+import {
+	ARTWORK,
+	NO_RELATED,
+	album,
+	apiResponse,
+	chart,
+	errorBody,
+	fakeFetch,
+	page,
+	song,
+	testClient,
+} from './fixtures';
 
 const HOUR = 60 * 60_000;
 const BRAND = Symbol.for('music-api-toolkit.error-kinds');
@@ -174,7 +185,7 @@ describe('apple-music onStale names the provider and the kind of read', () => {
 		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
 		let down = false;
 		const fetch: FetchLike = async (url) => {
-			if (down) return fakeResponse({ status: 500 });
+			if (down) return apiResponse({ status: 500 });
 			if (url.includes('/charts')) {
 				return fakeResponse({ body: { results: { albums: [chart([album()], 'Top Albums')] } } });
 			}

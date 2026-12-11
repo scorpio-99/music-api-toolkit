@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryCache } from '../../src/core/index';
 import type { Cache } from '../../src/core/index';
 import { album, artist, fakeFetch, musicVideo, playlist, song, testClient, withoutType } from './fixtures';
+
+afterEach(() => {
+	vi.useRealTimers();
+});
 
 describe('apple-music search', () => {
 	it('asks for all five types by default and passes limit and offset', async () => {
@@ -76,11 +80,17 @@ describe('apple-music search', () => {
 	});
 
 	it('keeps a search for 60 seconds', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
 		const fake = fakeFetch([{ body: { results: {} }, repeat: true }]);
 		const client = testClient(fake.fetch);
 		await client.search('test');
+		vi.setSystemTime(Date.now() + 59_999);
 		await client.search('test');
 		expect(fake.calls).toHaveLength(1);
+		vi.setSystemTime(Date.now() + 2);
+		await client.search('test');
+		expect(fake.calls).toHaveLength(2);
 	});
 });
 

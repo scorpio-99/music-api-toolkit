@@ -1,3 +1,4 @@
+import { vi, type Mock } from 'vitest';
 import { createAppleMusicClient } from '../../src/apple-music/index';
 import type {
 	AppleMusicAlbumResource,
@@ -10,10 +11,13 @@ import type {
 	AppleMusicSongResource,
 	AppleMusicTokenRequest,
 } from '../../src/apple-music/index';
-import type { FetchInitLike, FetchLike } from '../../src/core/index';
-import { fakeResponse } from '../core/helpers';
+import type { FetchInitLike, FetchLike, FetchResponseLike, Logger } from '../../src/core/index';
+import { fakeResponse, type FakeResponseInit } from '../core/helpers';
 
-// Everything here is invented: ids, names, hosts. Nothing is a recorded answer.
+// Everything here is invented: ids, names, hosts. Nothing is a recorded answer. The shapes are
+// the ones Apple's reference documents (a resource carries `id`, `type`, `href` and
+// `attributes`; an error answer `{ errors: [{ id, title, detail, status, code }] }` with the
+// status as a string): a test that needs a shape Apple does not send asks for it explicitly.
 
 export const BASE = 'https://api.music.apple.com/v1/catalog';
 export const ARTWORK = { url: 'https://img.example.test/a/{w}x{h}bb.jpg', width: 3000, height: 3000 };
@@ -22,6 +26,8 @@ export interface FakeStep {
 	/** A substring of the URL, a pattern, or a predicate. Without it the step fits any call. */
 	match?: string | RegExp | ((url: string) => boolean);
 	status?: number;
+	/** Without `body` and `text`, a status from 400 up answers as Apple does: 401 with an empty
+	 *  body, every other one with Apple's error document (`apiError`). */
 	body?: unknown;
 	text?: string;
 	headers?: Record<string, string>;
@@ -52,6 +58,36 @@ function fits(step: FakeStep, url: string): boolean {
 	return match(url);
 }
 
+/** Titles of the generic error answers; Apple's own wording is unverified except for 404. */
+const ERROR_TITLES: Readonly<Record<number, string>> = {
+	400: 'Bad Request',
+	403: 'Forbidden',
+	404: 'Resource Not Found',
+	429: 'Too Many Requests',
+	500: 'Internal Server Error',
+	502: 'Bad Gateway',
+	503: 'Service Unavailable',
+	504: 'Gateway Timeout',
+};
+
+/** Apple's error document for `status` with the generic code of that status (`40400` for a
+ *  404). Codes other than 40400 and the route-specific ones the tests name are unverified. */
+export function apiError(status: number): unknown {
+	return errorBody(`${String(status)}00`, ERROR_TITLES[status] ?? 'Error', undefined, String(status));
+}
+
+function withProviderBody<T extends FakeResponseInit>(init: T): T {
+	const status = init.status ?? 200;
+	if (status < 400 || init.body !== undefined || init.text !== undefined) return init;
+	return status === 401 ? { ...init, text: '' } : { ...init, body: apiError(status) };
+}
+
+/** `fakeResponse` with the body Apple sends for an error status when none is given (see
+ *  `FakeStep.body`). */
+export function apiResponse(init: FakeResponseInit = {}): FetchResponseLike {
+	return fakeResponse(withProviderBody(init));
+}
+
 /** A fetch answering from a script: each call takes the first unused step that fits its URL. */
 export function fakeFetch(script: FakeStep[]): FakeFetch {
 	const steps = script.map((step) => ({ step, used: false }));
@@ -64,9 +100,19 @@ export function fakeFetch(script: FakeStep[]): FakeFetch {
 		if (!entry) throw new Error(`fakeFetch: no step left for ${url}`);
 		entry.used = true;
 		if (entry.step.error !== undefined) throw entry.step.error;
-		return fakeResponse(entry.step);
+		return fakeResponse(withProviderBody(entry.step));
 	};
 	return { fetch, calls, paths: () => calls.map((call) => call.url.replace(BASE, '')) };
+}
+
+/** The `Authorization` header a call was sent with. */
+export function bearer(call: FakeCall | undefined): string | undefined {
+	return call?.headers.Authorization;
+}
+
+/** A logger whose two levels record their calls. */
+export function recordingLogger(): { debug: Mock<Logger['debug']>; warn: Mock<Logger['warn']> } {
+	return { debug: vi.fn<Logger['debug']>(), warn: vi.fn<Logger['warn']>() };
 }
 
 /** Any field of either token branch, so that a test can also pass a combination the type refuses. */
@@ -96,6 +142,7 @@ export function song(
 	return {
 		id,
 		type,
+		href: `/v1/catalog/us/${type}/${id}`,
 		attributes: {
 			name: 'Test Song A',
 			artistName: 'Test Artist',
@@ -117,6 +164,7 @@ export function album(
 	return {
 		id,
 		type: 'albums',
+		href: `/v1/catalog/us/albums/${id}`,
 		attributes: {
 			name: 'Test Album',
 			artistName: 'Test Artist',
@@ -137,6 +185,7 @@ export function artist(
 	return {
 		id,
 		type: 'artists',
+		href: `/v1/catalog/us/artists/${id}`,
 		attributes: { name: 'Test Artist', genreNames: ['Pop', 'Music'], artwork: ARTWORK, ...attributes },
 	};
 }
@@ -148,6 +197,7 @@ export function playlist(
 	return {
 		id,
 		type: 'playlists',
+		href: `/v1/catalog/us/playlists/${id}`,
 		attributes: {
 			name: 'Test Playlist',
 			curatorName: 'Test Curator',
@@ -164,6 +214,7 @@ export function musicVideo(
 	return {
 		id,
 		type: 'music-videos',
+		href: `/v1/catalog/us/music-videos/${id}`,
 		attributes: {
 			name: 'Test Video',
 			artistName: 'Test Artist',

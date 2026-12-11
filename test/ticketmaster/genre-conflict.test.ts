@@ -73,6 +73,20 @@ describe('ticketmasterGenresConflict', () => {
 		// As a stop word it is no overlap either: a real conflict next to it still counts.
 		expect(ticketmasterGenresConflict(['Music', 'Jazz'], ['Music', 'Rock'])).toBe(true);
 	});
+
+	it('never counts a single letter as a shared token', () => {
+		// "K-Pop" and "K-Rock" share only the `k`: no overlap, and `k-pop` is a marker.
+		expect(ticketmasterGenresConflict(['K-Pop'], ['K-Rock'])).toBe(true);
+		expect(ticketmasterGenresOverlap(['J-Pop'], ['J-Rock'])).toBe(false);
+	});
+
+	it.each(['and', 'the', 'de', 'la'])(
+		'never counts the default stop word `%s` as a shared token',
+		(word) => {
+			expect(ticketmasterGenresOverlap([`Jazz ${word} Blues`], [`Rock ${word} Roll`])).toBe(false);
+			expect(ticketmasterGenresConflict([`Jazz ${word} Blues`], [`Rock ${word} Roll`])).toBe(true);
+		},
+	);
 });
 
 describe('ticketmasterGenresOverlap', () => {

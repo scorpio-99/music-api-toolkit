@@ -444,7 +444,8 @@ export interface AppleMusicPreview {
 	readonly url: string;
 	/** Music videos only. */
 	readonly hlsUrl?: string;
-	/** The item's page on Apple Music. A preview needs a link to it (App Review guideline 5.2.5). */
+	/** The item's page on Apple Music: the link Apple's App Review Guidelines (5.2.5 / 4.5.2, as
+	 *  read on 2026-12-09; they govern App Store submissions) ask to show beside a preview. */
 	readonly appleMusicUrl?: string;
 	readonly name: string;
 	readonly artistName: string;

@@ -11,6 +11,7 @@ import {
 	NOW,
 	event,
 	eventsBody,
+	pagelessEventsBody,
 	rawAttraction,
 	rawEvent,
 	rawVenue,
@@ -59,11 +60,12 @@ describe('getEventsByAttraction', () => {
 	it('drains pages until a short one and dedupes ids across pages', async () => {
 		const { client, calls } = testClient(({ params }) => {
 			const number = Number(params.get('page') ?? '0');
-			if (number === 0) return respond(200, eventsBody(page('P0-', 200)));
+			const place = { totalElements: 440, size: 200, number };
+			if (number === 0) return respond(200, eventsBody(page('P0-', 200), place));
 			// The snapshot shifted: the first event of this page was the last of the previous.
 			if (number === 1)
-				return respond(200, eventsBody([rawEvent({ id: 'P0-199' }), ...page('P1-', 199)]));
-			return respond(200, eventsBody(page('P2-', 40)));
+				return respond(200, eventsBody([rawEvent({ id: 'P0-199' }), ...page('P1-', 199)], place));
+			return respond(200, eventsBody(page('P2-', 40), place));
 		});
 		const list = await settle(client.getEventsByAttraction(['K1', 'K2']));
 		expect(calls.map((call) => call.params.get('page'))).toEqual([null, '1', '2']);
@@ -205,7 +207,9 @@ describe('lists', () => {
 	});
 
 	it('read events near a point by relevance in one request', async () => {
-		const { client, calls } = testClient(() => respond(200, eventsBody(page('N', 100))));
+		const { client, calls } = testClient(() =>
+			respond(200, eventsBody(page('N', 100), { totalElements: 340, size: 100 })),
+		);
 		const list = await settle(client.getEventsNear({ latitude: 50.94, longitude: 6.96, radius: 50 }));
 		expect(calls).toHaveLength(1);
 		const params = calls[0]?.params;
@@ -213,8 +217,15 @@ describe('lists', () => {
 		expect(params?.get('sort')).toBe('relevance,desc');
 		expect(params?.get('size')).toBe('100');
 		expect(params?.has('startDateTime')).toBe(false);
-		// The page was full and the read stopped there.
+		// The total says more exist and the read stopped there.
 		expect(list.truncated).toBe(true);
+
+		// Off contract, no `page`: a full page alone says there may be more.
+		const pageless = testClient(() => respond(200, pagelessEventsBody(page('N', 100))));
+		const guessed = await settle(
+			pageless.client.getEventsNear({ latitude: 50.94, longitude: 6.96, radius: 50 }),
+		);
+		expect(guessed.truncated).toBe(true);
 	});
 
 	it('read the events of a venue by date through the server-side filter', async () => {
@@ -440,18 +451,14 @@ describe('countEventsByVenue', () => {
 		expect(calls).toHaveLength(1);
 		expect(calls[0]?.params.get('venueId')).toBe('V1,V2,V3');
 
-		// The number equals what the venue's own list returns.
-		const venue = testClient(() =>
-			respond(
-				200,
-				eventsBody([
-					rawEvent({ id: 'E1' }),
-					rawEvent({ id: 'E2', name: 'Nova Lark | VIP Packages' }),
-					rawEvent({ id: 'E3', dates: { start: { localDate: '2027-03-09' } } }),
-				]),
-			),
-		);
-		expect((await settle(venue.client.getEventsByVenue('V1'))).events).toHaveLength(2);
+		// The number equals what the venue's own list returns, on the same answer: the venue
+		// read of one venue gets that venue's events only.
+		for (const venueId of ['V1', 'V2', 'V3']) {
+			const own = await settle(client.getEventsByVenue(venueId, { upcomingOnly: true }));
+			const listed = own.events.filter((entry) => entry.venue?.id === venueId);
+			const counted = (await settle(client.countEventsByVenue([venueId]))).counts[venueId];
+			expect(counted, venueId).toBe(listed.length);
+		}
 	});
 
 	it('asks for 15 venue ids per request and caches the tally', async () => {
@@ -524,9 +531,16 @@ describe('duplicates', () => {
 	it('are dropped across the pages of ONE drained query', async () => {
 		const { client, calls } = testClient(({ params }) =>
 			Number(params.get('page') ?? '0') === 0
-				? respond(200, eventsBody(page('P0-', 200)))
+				? respond(200, eventsBody(page('P0-', 200), { totalElements: 221, size: 200 }))
 				: // The snapshot shifted between the two requests.
-					respond(200, eventsBody([rawEvent({ id: 'P0-199' }), ...page('P1-', 20)])),
+					respond(
+						200,
+						eventsBody([rawEvent({ id: 'P0-199' }), ...page('P1-', 20)], {
+							totalElements: 221,
+							size: 200,
+							number: 1,
+						}),
+					),
 		);
 		const list = await settle(client.getEventsByVenue('V1', { collapseUpsells: false }));
 		expect(calls).toHaveLength(2);
@@ -706,8 +720,8 @@ describe('a page with a record that is not an object', () => {
 		const full = [...page('P0-', 199), null] as unknown as TicketmasterRawEvent[];
 		const { client, calls } = testClient(({ params }) =>
 			params.get('page') === null
-				? respond(200, eventsBody(full))
-				: respond(200, eventsBody(page('P1-', 3))),
+				? respond(200, eventsBody(full, { totalElements: 203, size: 200 }))
+				: respond(200, eventsBody(page('P1-', 3), { totalElements: 203, size: 200, number: 1 })),
 		);
 		const list = await settle(client.listEvents({ venueId: 'V1' }));
 		expect(calls).toHaveLength(2);

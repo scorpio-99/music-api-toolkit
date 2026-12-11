@@ -33,6 +33,22 @@ describe('ticketmasterEventStartMs', () => {
 		expect(compareTicketmasterEventsByStart(eveningBefore, dateOnly('2027-03-05'))).toBeLessThan(0);
 	});
 
+	it('reads a date-only event as runtime-local midnight east of UTC too', () => {
+		vi.stubEnv('TZ', 'Pacific/Kiritimati');
+		// Proof that the zone took effect: UTC+14, local midnight is the previous UTC morning.
+		expect(new Date(2027, 2, 5).getTimezoneOffset()).toBe(-14 * 60);
+
+		const start = ticketmasterEventStartMs(dateOnly('2027-03-05'));
+		expect(start).toBe(new Date(2027, 2, 5).getTime());
+		expect(start).toBe(Date.parse('2027-03-04T10:00:00Z'));
+
+		// The venue day decides the order, not the zone of the process: a show on the venue's 5th
+		// sorts between the date-only 4th and 6th, although local midnight here is 14 h early.
+		const lateShow = instant('2027-03-05T02:00:00Z', '2027-03-05');
+		expect(compareTicketmasterEventsByStart(dateOnly('2027-03-04'), lateShow)).toBeLessThan(0);
+		expect(compareTicketmasterEventsByStart(lateShow, dateOnly('2027-03-06'))).toBeLessThan(0);
+	});
+
 	it('reads an instant as its instant', () => {
 		expect(ticketmasterEventStartMs(instant('2027-03-05T19:00:00Z'))).toBe(
 			Date.parse('2027-03-05T19:00:00Z'),

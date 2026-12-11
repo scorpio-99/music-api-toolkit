@@ -20,6 +20,7 @@ import {
 	fakeFetch,
 	musicVideo,
 	page,
+	recordingLogger,
 	song,
 	testClient,
 	withoutType,
@@ -151,7 +152,7 @@ describe('apple-music artists', () => {
 
 	it('reads a 404 with any other code on a relationship route as an empty page, remembered for ttl.notFoundMs', async () => {
 		vi.useFakeTimers();
-		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const logger = recordingLogger();
 		const fake = fakeFetch([
 			{ status: 404, body: errorBody('40400', 'Resource Not Found') },
 			{ status: 404, text: 'Not Found' },

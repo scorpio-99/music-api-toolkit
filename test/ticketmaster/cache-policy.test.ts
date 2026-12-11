@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, createMemoryCache } from '../../src/core/index';
+import type { FetchResponseLike } from '../../src/core/index';
 import {
 	TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS,
 	TICKETMASTER_MAX_COORDINATE_DECIMALS,
@@ -88,8 +89,11 @@ describe('what is stored', () => {
 	});
 
 	it('shares one request between concurrent identical calls', async () => {
-		const gate = deferred<ReturnType<typeof respond>>();
-		const { client, calls } = testClient(() => gate.promise);
+		const list = deferred<ReturnType<typeof respond>>();
+		const single = deferred<ReturnType<typeof respond>>();
+		const { client, calls } = testClient(({ path }) =>
+			path === '/events.json' ? list.promise : single.promise,
+		);
 		const both = Promise.all([
 			client.getEventsByVenue('V1'),
 			client.getEventsByVenue('V1'),
@@ -98,9 +102,14 @@ describe('what is stored', () => {
 		]);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(calls.map((call) => call.path)).toEqual(['/events.json', '/events/E9.json']);
-		gate.resolve(respond(200, eventsBody([rawEvent()])));
-		await settle(both);
+		list.resolve(respond(200, eventsBody([rawEvent()])));
+		single.resolve(respond(200, rawEvent({ id: 'E9' })));
+		const [first, second, event, again] = await settle(both);
 		expect(calls).toHaveLength(2);
+		expect(first.events.map((entry) => entry.id)).toEqual(['E1']);
+		expect(second).toEqual(first);
+		expect(event?.id).toBe('E9');
+		expect(again).toEqual(event);
 	});
 
 	it('still shares concurrent requests with the cache switched off, but stores nothing', async () => {
@@ -368,6 +377,11 @@ describe('a stored copy answering a failure', () => {
 		await settle(short.client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 3.5 * HOUR);
 		expect((await settle(short.client.getEventsByVenue('V1'))).events).toHaveLength(1);
+		// The bound is inclusive: a copy exactly maxStaleMs old still answers.
+		vi.setSystemTime(NOW + 4 * HOUR);
+		expect((await settle(short.client.getEventsByVenue('V1'))).events).toHaveLength(1);
+		vi.setSystemTime(NOW + 4 * HOUR + 1);
+		await expect(settle(short.client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
 		vi.setSystemTime(NOW + 4.5 * HOUR);
 		await expect(settle(short.client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
 	});
@@ -393,6 +407,25 @@ describe('a stored copy answering a failure', () => {
 		expect((await settle(stale.client.getEventsByVenue('V1'))).events).toHaveLength(1);
 	});
 
+	it('never answers a failed event read from the session index with maxStaleMs: 0, at age 0 too', async () => {
+		// `eventMs: 0`: the index never answers on its own, so the single read is sent at once
+		// and fails while the indexed copy is 0 ms old.
+		const route: Router = ({ path }) =>
+			path === '/events.json' ? respond(200, eventsBody([rawEvent()])) : respond(500, {});
+		const { client, calls } = testClient(route, {
+			retry: { attempts: 1 },
+			ttl: { maxStaleMs: 0, eventMs: 0 },
+		});
+		await settle(client.getEventsByVenue('V1'));
+		await expect(settle(client.getEvent('E1'))).rejects.toMatchObject({ status: 500 });
+		expect(calls.map((call) => call.path)).toEqual(['/events.json', '/events/E1.json']);
+
+		// With the default bound the indexed copy answers that failure.
+		const control = testClient(route, { retry: { attempts: 1 }, ttl: { eventMs: 0 } });
+		await settle(control.client.getEventsByVenue('V1'));
+		expect((await settle(control.client.getEvent('E1')))?.id).toBe('E1');
+	});
+
 	it('never answers a failed resolve with a stored empty candidate list, inside maxStaleMs too', async () => {
 		const { client } = testClient(
 			firstThen(respond(200, attractionsBody([])), () => respond(500, {})),
@@ -416,18 +449,51 @@ describe('a stored copy answering a failure', () => {
 		);
 	});
 
-	it('never answers from a stored copy with maxStaleMs: 0', async () => {
-		const { client } = testClient(
+	it('never answers from a stored copy with maxStaleMs: 0, not even a copy of the same instant', async () => {
+		for (const staleOnError of ['reads', 'reads-and-refresh'] as const) {
+			const { client } = testClient(
+				firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
+				{
+					retry: { attempts: 1 },
+					ttl: { maxStaleMs: 0 },
+					staleOnError,
+				},
+			);
+			await settle(client.getEventsByVenue('V1'));
+			// No time passes: the copy is 0 ms old, and 0 still means never.
+			await expect(
+				settle(client.getEventsByVenue('V1', { refresh: true })),
+				staleOnError,
+			).rejects.toMatchObject({ status: 500 });
+		}
+		// The same read under 'reads-and-refresh' with the default bound is answered.
+		const control = testClient(
 			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
-			{
-				retry: { attempts: 1 },
-				ttl: { maxStaleMs: 0 },
-			},
+			{ retry: { attempts: 1 }, staleOnError: 'reads-and-refresh' },
 		);
+		await settle(control.client.getEventsByVenue('V1'));
+		expect((await settle(control.client.getEventsByVenue('V1', { refresh: true }))).events).toHaveLength(
+			1,
+		);
+	});
+});
+
+describe('an injected cache', () => {
+	it('is told that every key spends the day quota', async () => {
+		const recorded = recordingCache();
+		const { client } = testClient(anything, { cache: recorded.cache });
+		const near = { latitude: 52.5, longitude: 13.4, radius: 30 };
 		await settle(client.getEventsByVenue('V1'));
-		await expect(settle(client.getEventsByVenue('V1', { refresh: true }))).rejects.toMatchObject({
-			status: 500,
-		});
+		await settle(client.getEvent('E1', { refresh: true }));
+		await settle(client.getVenue('V1'));
+		await settle(client.searchVenuesNear(near));
+		await settle(client.getAttraction('A1'));
+		await settle(client.countEventsByVenue(['V1']));
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect(recorded.keys.length).toBeGreaterThanOrEqual(7);
+		for (const [index, options] of recorded.options.entries()) {
+			expect(options?.quotaBound, recorded.keys[index]).toBe(true);
+		}
 	});
 });
 
@@ -765,27 +831,69 @@ describe('TTL configuration', () => {
 	});
 
 	it('reads every TTL from its `…Ms` field', async () => {
-		const { client, calls } = testClient(anything, {
-			ttl: { eventMs: 1000, venuesMs: 2000, attractionsMs: 3000, searchMs: 4000 },
-		});
-		const reads: [number, () => Promise<unknown>][] = [
+		const quartet = rawAttraction({ id: 'Q1', name: 'Quay Quartet' });
+		// "Nobody" has no attraction and no keyword hit; "Quay Quartet" has no attraction and a
+		// keyword hit with the act in its lineup.
+		const { client, calls } = testClient(
+			(request, index) => {
+				const keyword = request.params.get('keyword');
+				if (keyword === 'Nobody') {
+					return request.path === '/attractions.json'
+						? respond(200, attractionsBody([]))
+						: respond(200, eventsBody([]));
+				}
+				if (keyword === 'Quay Quartet') {
+					return request.path === '/attractions.json'
+						? respond(200, attractionsBody([]))
+						: respond(200, eventsBody([rawEvent({ id: 'Q-E1', attractions: [quartet] })]));
+				}
+				return anything(request, index);
+			},
+			{
+				ttl: {
+					eventMs: 1000,
+					venuesMs: 2000,
+					attractionsMs: 3000,
+					searchMs: 4000,
+					eventsMs: 5000,
+					attractionMissMs: 6000,
+					emptyArtistEventsMs: 7000,
+				},
+			},
+		);
+		const near = { latitude: 52.5, longitude: 13.4, radius: 30 };
+		// [ttl, read, the path whose requests count]
+		const reads: [number, () => Promise<unknown>, string?][] = [
 			[1000, () => client.getEvent('E1')],
 			[2000, () => client.getVenue('V1')],
+			[2000, () => client.searchVenuesNear(near)],
 			[3000, () => client.resolveAttraction({ name: 'Nova Lark', mbid: MBID })],
 			[4000, () => client.searchVenues('arena')],
 			[3000, () => client.getAttraction('A1')],
 			[4000, () => client.searchAttractions('nova')],
+			[4000, () => client.searchEvents({ keyword: 'Nova Lark' })],
+			[5000, () => client.searchEvents({ countryCode: 'DE' })],
+			[5000, () => client.getEventsByVenue('V1')],
+			[5000, () => client.getEventsByAttraction('A1')],
+			[5000, () => client.getEventsNear(near)],
+			[5000, () => client.countEventsByVenue(['V1'])],
+			[6000, () => client.resolveAttraction({ name: 'Nobody' })],
+			[7000, () => client.getEventsForArtist({ name: 'Nobody' }), '/events.json'],
+			[5000, () => client.getEventsForArtist({ name: 'Quay Quartet' }), '/events.json'],
 		];
-		for (const [ttl, read] of reads) {
+		for (const [ttl, read, path] of reads) {
+			const counted = (): number =>
+				calls.filter((call) => path === undefined || call.path === path).length;
 			vi.setSystemTime(NOW);
-			const before = calls.length;
+			client.reset();
+			const before = counted();
 			await settle(read());
 			vi.setSystemTime(NOW + ttl - 1);
 			await settle(read());
-			expect(calls.length - before, String(ttl)).toBe(1);
+			expect(counted() - before, `${String(ttl)} ${read.toString()}`).toBe(1);
 			vi.setSystemTime(NOW + ttl + 1);
 			await settle(read());
-			expect(calls.length - before, String(ttl)).toBe(2);
+			expect(counted() - before, `${String(ttl)} ${read.toString()}`).toBe(2);
 		}
 	});
 });
@@ -914,6 +1022,16 @@ describe('the exported ceilings', () => {
 				ttl: { eventsMs: TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS + 1 },
 			}),
 		).toThrow(ConfigError);
+		// The message names the ceiling as the library's own, never as a figure from the terms.
+		expect(() =>
+			createTicketmasterClient({
+				apiKey: API_KEY,
+				fetch: vi.fn(),
+				ttl: { maxStaleMs: TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS + 1 },
+			}),
+		).toThrow(
+			"`ttl.maxStaleMs` exceeds this library's 24-hour ceiling for Event Content (the provider's terms name no figure).",
+		);
 		expect(() =>
 			createTicketmasterClient({
 				apiKey: API_KEY,
@@ -1020,6 +1138,34 @@ describe('reset()', () => {
 		await settle(client.getEventsByVenue('V1'));
 		await settle(client.getVenue('V1'));
 		expect(calls).toHaveLength(4);
+	});
+
+	it('lets no read made after it join a request still in flight', async () => {
+		let answers: { promise: Promise<FetchResponseLike> }[] = [];
+		const { client, calls } = testClient(async (_request, index) => {
+			const answer = answers[index];
+			if (answer === undefined) throw new Error('an unexpected request');
+			return answer.promise;
+		});
+		const reads: (() => Promise<string[]>)[] = [
+			async () => (await client.getEventsByVenue('V1')).events.map((entry) => entry.id),
+			async () => (await client.searchEvents({ keyword: 'Nova Lark' })).items.map((entry) => entry.id),
+		];
+		for (const read of reads) {
+			calls.length = 0;
+			const pair = [deferred<FetchResponseLike>(), deferred<FetchResponseLike>()] as const;
+			answers = [...pair];
+			const before = read();
+			await vi.advanceTimersByTimeAsync(0);
+			client.reset();
+			const after = read();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(calls).toHaveLength(2);
+			pair[0].resolve(respond(200, eventsBody([rawEvent({ id: 'OLD' })])));
+			pair[1].resolve(respond(200, eventsBody([rawEvent({ id: 'NEW' })])));
+			expect(await settle(before)).toEqual(['OLD']);
+			expect(await settle(after)).toEqual(['NEW']);
+		}
 	});
 
 	it('keeps the quota block', async () => {

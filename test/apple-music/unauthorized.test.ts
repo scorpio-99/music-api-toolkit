@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppleMusicError } from '../../src/apple-music/index';
 import { ConfigError, TimeoutError } from '../../src/core/index';
-import { deferred, fakeResponse, flush, heldFetch } from '../core/helpers';
+import { deferred, fakeResponse, heldFetch, platformTurns } from '../core/helpers';
 import type { AppleMusicTokenRequest } from '../../src/apple-music/index';
-import { album, fakeFetch, page, testClient, unsignedToken } from './fixtures';
+import { album, apiResponse, bearer, fakeFetch, page, testClient, unsignedToken } from './fixtures';
 
 const OK = { body: page([album()]), repeat: true };
-const bearer = (call: { headers: Record<string, string> } | undefined): string | undefined =>
-	call?.headers.Authorization;
+
+/** Lets the client run until it waits on something outside it (a fetch, the supplier, a
+ *  timer): turns of the platform's macrotask queue, so no count of awaits inside the client is
+ *  assumed. */
+const idle = (): Promise<void> => platformTurns();
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -179,12 +182,29 @@ describe('apple-music 401 lane', () => {
 	});
 
 	it('uses a token whose payload does not decode until Apple rejects it', async () => {
-		const fake = fakeFetch([OK]);
-		const getToken = vi.fn(() => 'opaque-token');
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const fake = fakeFetch([{ match: '/albums/3', status: 401 }, OK]);
+		const getToken = vi.fn((request: AppleMusicTokenRequest) =>
+			request.reason === 'unauthorized' ? 'opaque-token-renewed' : 'opaque-token',
+		);
 		const client = testClient(fake.fetch, { getToken });
 		await client.getAlbum('1');
+		// No exp to read: a day later it is still the token, without asking.
+		vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
 		await client.getAlbum('2');
 		expect(getToken).toHaveBeenCalledTimes(1);
+		await client.getAlbum('3');
+		expect(getToken.mock.calls).toEqual([
+			[{ reason: 'initial' }],
+			[{ reason: 'unauthorized', rejectedToken: 'opaque-token' }],
+		]);
+		expect(fake.calls.map(bearer)).toEqual([
+			'Bearer opaque-token',
+			'Bearer opaque-token',
+			'Bearer opaque-token',
+			'Bearer opaque-token-renewed',
+		]);
 	});
 
 	it('reports a rejected token once, with whether it was renewed', async () => {
@@ -309,7 +329,7 @@ describe('apple-music token: pacing of the expiring ask', () => {
 		const client = testClient(fake.fetch, { getToken });
 		await client.getAlbum('1');
 		const three = Promise.all(['2', '3', '4'].map((id) => client.getAlbum(id)));
-		await flush();
+		await idle();
 		expect(fake.calls).toHaveLength(1);
 		gate.resolve(fresh);
 		await three;
@@ -412,14 +432,14 @@ describe('apple-music token: a supplier that does not settle', () => {
 		const slow = testClient(held.fetch, { getToken: () => gate.promise, concurrency: 1 });
 		const first = slow.getAlbum('1');
 		const second = slow.getAlbum('2');
-		await flush();
+		await idle();
 		expect(held.calls).toHaveLength(0);
 		gate.resolve('token-a');
-		await flush();
+		await idle();
 		// Both waited for the token; only then did the first take the single slot.
 		expect(held.calls).toHaveLength(1);
 		held.calls[0]?.respond(fakeResponse({ body: page([album()]) }));
-		await flush();
+		await idle();
 		held.calls[1]?.respond(fakeResponse({ body: page([album()]) }));
 		await Promise.all([first, second]);
 		expect(held.calls.map((call) => call.init?.headers?.Authorization)).toEqual([
@@ -492,18 +512,16 @@ describe('apple-music token: the rejected token and the two renewal races', () =
 		const client = testClient(held.fetch, { getToken, concurrency: 2 });
 		const first = client.getAlbum('1');
 		const second = client.getAlbum('2');
-		await flush();
+		await idle();
 		expect(held.calls).toHaveLength(2);
 		// The first 401 is renewed and its repeat answered before the second 401 arrives.
-		held.calls[0]?.respond(fakeResponse({ status: 401 }));
-		await flush();
-		await flush();
+		held.calls[0]?.respond(apiResponse({ status: 401 }));
+		await idle();
 		expect(held.calls).toHaveLength(3);
 		held.calls[2]?.respond(fakeResponse({ body: page([album()]) }));
 		await first;
-		held.calls[1]?.respond(fakeResponse({ status: 401 }));
-		await flush();
-		await flush();
+		held.calls[1]?.respond(apiResponse({ status: 401 }));
+		await idle();
 		expect(held.calls).toHaveLength(4);
 		held.calls[3]?.respond(fakeResponse({ body: page([album()]) }));
 		await second;
@@ -523,22 +541,21 @@ describe('apple-music token: the rejected token and the two renewal races', () =
 		);
 		const client = testClient(held.fetch, { getToken, concurrency: 1 });
 		const all = Promise.all(['1', '2', '3'].map((id) => client.getAlbum(id)));
-		await flush();
+		await idle();
 		expect(held.calls).toHaveLength(1);
 		// The first is rejected; its slot goes to the second before the renewal has an answer.
-		held.calls[0]?.respond(fakeResponse({ status: 401 }));
-		await flush();
-		await flush();
+		held.calls[0]?.respond(apiResponse({ status: 401 }));
+		await idle();
 		expect(held.calls).toHaveLength(2);
 		// The third queued with the old token as well. By the time its slot comes the renewal
 		// is done, and it must not spend a request on a token known to be rejected.
 		held.calls[1]?.respond(fakeResponse({ body: page([album()]) }));
-		await flush();
+		await idle();
 		expect(held.calls).toHaveLength(3);
 		expect(held.calls[2]?.url).toContain('/albums/3');
 		expect(held.calls[2]?.init?.headers?.Authorization).toBe('Bearer token-new');
 		held.calls[2]?.respond(fakeResponse({ body: page([album()]) }));
-		await flush();
+		await idle();
 		held.calls[3]?.respond(fakeResponse({ body: page([album()]) }));
 		await all;
 		expect(held.calls).toHaveLength(4);
@@ -553,23 +570,20 @@ describe('apple-music token: the rejected token and the two renewal races', () =
 		);
 		const client = testClient(held.fetch, { getToken, concurrency: 1 });
 		const all = Promise.all(['1', '2', '3'].map((id) => client.getAlbum(id)));
-		await flush();
-		held.calls[0]?.respond(fakeResponse({ status: 401 }));
-		await flush();
-		await flush();
+		await idle();
+		held.calls[0]?.respond(apiResponse({ status: 401 }));
+		await idle();
 		// The second had its slot before the renewal began; it is rejected as well.
 		expect(held.calls).toHaveLength(2);
-		held.calls[1]?.respond(fakeResponse({ status: 401 }));
-		await flush();
-		await flush();
+		held.calls[1]?.respond(apiResponse({ status: 401 }));
+		await idle();
 		// The third reaches its slot while the supplier is still asked: nothing goes out.
 		expect(held.calls).toHaveLength(2);
 		// The slot is free meanwhile: a client-independent request would not be needed to
 		// show it, the three repeats below each get it in turn.
 		gate.resolve('token-new');
 		for (let index = 2; index < 5; index++) {
-			await flush();
-			await flush();
+			await idle();
 			expect(held.calls).toHaveLength(index + 1);
 			held.calls[index]?.respond(fakeResponse({ body: page([album()]) }));
 		}
@@ -592,18 +606,16 @@ describe('apple-music token: the rejected token and the two renewal races', () =
 		);
 		const client = testClient(held.fetch, { getToken, concurrency: 2 });
 		const first = client.getAlbum('1');
-		await flush();
-		held.calls[0]?.respond(fakeResponse({ status: 401 }));
-		await flush();
-		await flush();
+		await idle();
+		held.calls[0]?.respond(apiResponse({ status: 401 }));
+		await idle();
 		// The renewal is under way and no token is held.
 		const second = client.getAlbum('2');
-		await flush();
+		await idle();
 		expect(held.calls).toHaveLength(1);
 		expect(getToken.mock.calls.map(([request]) => request.reason)).toEqual(['initial', 'unauthorized']);
 		gate.resolve('token-new');
-		await flush();
-		await flush();
+		await idle();
 		expect(held.calls).toHaveLength(3);
 		for (const call of held.calls.slice(1)) call.respond(fakeResponse({ body: page([album()]) }));
 		await Promise.all([first, second]);

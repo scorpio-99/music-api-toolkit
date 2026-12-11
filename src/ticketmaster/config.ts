@@ -123,9 +123,9 @@ export interface TicketmasterTtlConfig {
 }
 
 /** The longest an answer holding Event Content is kept or served, 24 hours. The rule it
- *  encodes: the provider's terms allow caching Event Content "for reasonable periods" only and
- *  name no figure; 24 hours is this library's ceiling for that phrase, not a number from the
- *  terms. The Event Content TTLs and `ttl.maxStaleMs` are refused above it (`ConfigError`), and
+ *  encodes: the provider's terms say not to "Cache or store any Event Content other than for
+ *  reasonable periods in order to provide the service you are providing" and name no figure;
+ *  24 hours is this library's ceiling for that phrase, not a number from the terms. The Event Content TTLs and `ttl.maxStaleMs` are refused above it (`ConfigError`), and
  *  nothing the client holds in memory answers a read past it. */
 export const TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS = DAY_MS;
 
@@ -360,7 +360,9 @@ function durationMs(name: string, value: number | null | undefined, fallback: nu
 function eventContentMs(name: string, value: number | null | undefined, fallback: number): number {
 	const resolved = durationMs(name, value, fallback);
 	if (resolved > TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS) {
-		fail(`\`${name}\` must not exceed 24 hours: Event Content may be kept for reasonable periods only.`);
+		fail(
+			`\`${name}\` exceeds this library's 24-hour ceiling for Event Content (the provider's terms name no figure).`,
+		);
 	}
 	return resolved;
 }
@@ -570,6 +572,7 @@ function requests(
 > {
 	optionalBoolean('allowLoopbackHttp', config.allowLoopbackHttp);
 	if (config.stallBreaker === null) fail('`stallBreaker` must be an object or false.');
+	if (config.baseUrl === null) fail('`baseUrl` must be a string; leave it out for the default.');
 	return {
 		baseUrl: assertBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, {
 			provider: TICKETMASTER_PROVIDER,
@@ -593,8 +596,12 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 	const apiKey = typeof config?.apiKey === 'string' ? config.apiKey.trim() : '';
 	if (apiKey === '') fail('`apiKey` is required: pass your own Discovery API key.');
 	assertKnownFields(fail, '', config, CONFIG_FIELDS);
-	const now = config.now ?? Date.now;
+	const now = config.now === undefined ? Date.now : config.now;
 	if (typeof now !== 'function') fail('`now` must be a function returning epoch milliseconds.');
+	const logger: unknown = config.logger;
+	if (logger !== undefined && (typeof logger !== 'object' || logger === null)) {
+		fail('`logger` must be an object with `debug` and `warn`; leave it out for silence.');
+	}
 	return {
 		apiKey,
 		logger: safeLogger(config.logger),

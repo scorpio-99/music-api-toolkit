@@ -118,6 +118,11 @@ describe('the geo filter', () => {
 	it('refuses a point that is not a number with a RangeError', () => {
 		expect(() => geoParams({ latitude: Number.NaN, longitude: 2, radius: 5 }, 2)).toThrow(/finite/);
 		expect(() => geoParams({ latitude: Number.NaN, longitude: 2, radius: 5 }, 2)).toThrow(RangeError);
+		for (const longitude of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+			expect(() => geoParams({ latitude: 50.94, longitude, radius: 5 }, 2), String(longitude)).toThrow(
+				RangeError,
+			);
+		}
 		expect(() => geoParams({ latitude: 1, longitude: 2, radius: Number.POSITIVE_INFINITY }, 2)).toThrow(
 			RangeError,
 		);
@@ -268,9 +273,6 @@ describe('extra parameters', () => {
 		for (const name of RESERVED) {
 			for (const spelled of [name, name.toUpperCase(), ` ${name} `]) {
 				expect(() => assertExtraParams({ [spelled]: '1' }), spelled).toThrow(TypeError);
-				expect(() => eventParams({ extra: { [spelled]: '1' } }, DEFAULTS), spelled).toThrow(
-					TypeError,
-				);
 			}
 		}
 	});

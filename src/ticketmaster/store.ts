@@ -99,8 +99,9 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 		return promise;
 	}
 
-	// A copy may answer a failure only inside the bound (Event Content may be kept for
-	// reasonable periods only) and never after an auth failure. A spent day quota IS a failure
+	// A copy may answer a failure only inside the bound (the terms: no Event Content cached
+	// "other than for reasonable periods in order to provide the service you are providing")
+	// and never after an auth failure. A spent day quota IS a failure
 	// a stored copy answers: that is the main purpose.
 	function mayAnswerFailure(error: unknown, ageMs: number, refresh: boolean): boolean {
 		return staleCopyMayAnswer(error, ageMs, { staleOnError, refresh, maxStaleMs, credentialed: true });

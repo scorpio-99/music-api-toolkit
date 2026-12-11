@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import { createMemoryCache } from '../../src/core/index';
-import type { Cache, FetchLike, FetchResponseLike } from '../../src/core/index';
+import type { Cache, CacheWrapOptions, FetchLike, FetchResponseLike, Logger } from '../../src/core/index';
 import { createTicketmasterClient } from '../../src/ticketmaster/index';
 import type {
 	TicketmasterClient,
@@ -28,8 +28,8 @@ export const NOW = Date.parse('2027-01-10T12:00:00Z');
 export function rawVenue(overrides: Partial<TicketmasterRawVenue> = {}): TicketmasterRawVenue {
 	return {
 		id: 'V1',
-		name: 'Northgate Arena',
-		url: 'https://tickets.example/venue/northgate-arena-tickets/V1',
+		name: 'Quillmere Arena',
+		url: 'https://tickets.example/venue/quillmere-arena-tickets/V1',
 		timezone: 'Europe/Berlin',
 		postalCode: '10115',
 		city: { name: 'Harborview' },
@@ -89,21 +89,67 @@ export function event(overrides: Partial<TicketmasterRawEvent> & RawEventShortcu
 	return toTicketmasterEvent(rawEvent(overrides));
 }
 
-export function eventsBody(events: TicketmasterRawEvent[], totalElements?: number): unknown {
-	const body: Record<string, unknown> = {};
-	if (events.length > 0) body._embedded = { events };
-	if (totalElements !== undefined) {
-		body.page = { size: events.length, totalElements, totalPages: 1, number: 0 };
-	}
-	return body;
+/** Where a list body stands in the whole result, as its `page` object says it. */
+export interface PagePlace {
+	/** Default: the items of this body, i.e. a result that fits into one page. */
+	totalElements?: number;
+	/** The page size the API echoes. Default 20, the API's default size. */
+	size?: number;
+	/** Zero-based. Default 0. */
+	number?: number;
 }
 
-export function attractionsBody(attractions: TicketmasterRawAttraction[]): unknown {
-	return attractions.length > 0 ? { _embedded: { attractions } } : {};
+/** A Discovery list body as the API sends it: `_embedded` (left out when there is no item),
+ *  `_links` and `page` (`size`, `totalElements`, `totalPages`, `number`). The href shape is
+ *  unverified; the client reads neither it nor `_links`. `place` as a number is
+ *  `totalElements`. */
+function listBody(collection: string, items: readonly unknown[], place: PagePlace | number = {}): unknown {
+	const {
+		totalElements = items.length,
+		size = 20,
+		number = 0,
+	} = typeof place === 'number' ? { totalElements: place } : place;
+	return {
+		...(items.length > 0 ? { _embedded: { [collection]: items } } : {}),
+		_links: {
+			self: { href: `/discovery/v2/${collection}.json?page=${String(number)}&size=${String(size)}` },
+		},
+		page: { size, totalElements, totalPages: Math.ceil(totalElements / size), number },
+	};
 }
 
-export function venuesBody(venues: TicketmasterRawVenue[]): unknown {
-	return venues.length > 0 ? { _embedded: { venues } } : {};
+export function eventsBody(events: TicketmasterRawEvent[], place?: PagePlace | number): unknown {
+	return listBody('events', events, place);
+}
+
+/** Off contract: an events body without `page` and `_links`, for the client's fallbacks. */
+export function pagelessEventsBody(events: TicketmasterRawEvent[]): unknown {
+	return events.length > 0 ? { _embedded: { events } } : {};
+}
+
+export function attractionsBody(
+	attractions: TicketmasterRawAttraction[],
+	place?: PagePlace | number,
+): unknown {
+	return listBody('attractions', attractions, place);
+}
+
+export function venuesBody(venues: TicketmasterRawVenue[], place?: PagePlace | number): unknown {
+	return listBody('venues', venues, place);
+}
+
+/** The gateway's error body for a refused key (Apigee `fault`), e.g. 401
+ *  `oauth.v2.InvalidApiKey`. Observed shape; the exact strings are unverified. */
+export function faultBody(errorcode: string, faultstring = 'Invalid ApiKey'): unknown {
+	return { fault: { faultstring, detail: { errorcode } } };
+}
+
+/** The API's own error body (`errors[]` with `code`, `detail`, `status`), e.g. 404 `DIS1004`.
+ *  Unverified: written from the API documentation's examples, not from a live answer. */
+export function errorsBody(code: string, detail: string, status: number): unknown {
+	return {
+		errors: [{ code, detail, status: String(status), _links: { self: { href: '/discovery/v2/' } } }],
+	};
 }
 
 export function respond(status: number, body?: unknown, headers?: Record<string, string>): FetchResponseLike {
@@ -115,11 +161,7 @@ export function throttled(
 	code: 'SpikeArrestViolation' | 'QuotaViolation',
 	headers?: Record<string, string>,
 ): FetchResponseLike {
-	return respond(
-		429,
-		{ fault: { faultstring: 'limit', detail: { errorcode: `policies.ratelimit.${code}` } } },
-		headers,
-	);
+	return respond(429, faultBody(`policies.ratelimit.${code}`, 'Rate limit quota violation'), headers);
 }
 
 export interface SeenRequest {
@@ -185,23 +227,36 @@ export async function settle<T>(promise: Promise<T>): Promise<T> {
 	return promise;
 }
 
+/** A logger that keeps every line, its context as JSON. */
+export function recordingLogger(): { logger: Logger; lines: string[] } {
+	const lines: string[] = [];
+	function record(message: string, context?: Record<string, unknown>): void {
+		lines.push(`${message} ${JSON.stringify(context ?? {})}`);
+	}
+	return { logger: { debug: record, warn: record }, lines };
+}
+
 export interface RecordingCache {
 	cache: Cache;
 	/** Every key `wrap` was called with. */
 	keys: string[];
+	/** The options of every `wrap` call, in the order of `keys`. */
+	options: (CacheWrapOptions<unknown> | undefined)[];
 }
 
-/** A memory cache that notes the keys it is asked for. */
+/** A memory cache that notes the keys and options it is asked for. */
 export function recordingCache(): RecordingCache {
 	const inner = createMemoryCache();
 	const keys: string[] = [];
+	const options: (CacheWrapOptions<unknown> | undefined)[] = [];
 	const cache: Cache = {
-		wrap: (key, ttlMs, fetcher, options) => {
+		wrap: (key, ttlMs, fetcher, wrapOptions) => {
 			keys.push(key);
-			return inner.wrap(key, ttlMs, fetcher, options);
+			options.push(wrapOptions as CacheWrapOptions<unknown> | undefined);
+			return inner.wrap(key, ttlMs, fetcher, wrapOptions);
 		},
 		peek: (key) => inner.peek(key),
 		clear: (prefixes) => inner.clear(prefixes),
 	};
-	return { cache, keys };
+	return { cache, keys, options };
 }

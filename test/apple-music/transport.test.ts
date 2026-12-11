@@ -11,7 +11,18 @@ import {
 } from '../../src/core/index';
 import type { Cache } from '../../src/core/index';
 import { fakeResponse, flush, heldFetch } from '../core/helpers';
-import { BASE, album, artist, chart, errorBody, fakeFetch, page, song, testClient } from './fixtures';
+import {
+	BASE,
+	album,
+	artist,
+	chart,
+	errorBody,
+	fakeFetch,
+	page,
+	recordingLogger,
+	song,
+	testClient,
+} from './fixtures';
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -391,7 +402,7 @@ describe('apple-music transport: failures', () => {
 	});
 
 	it('keeps a search term out of error messages and log lines', async () => {
-		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const logger = recordingLogger();
 		vi.useFakeTimers();
 		const fake = fakeFetch([
 			{ status: 400, body: errorBody('40005', 'Invalid Parameter Value', 'no', '400') },
@@ -413,7 +424,9 @@ describe('apple-music transport: failures', () => {
 		expect(rateLimit).toBeInstanceOf(RateLimitError);
 		expect(rateLimit.path).toBe('/search/suggestions');
 		expect(JSON.stringify({ ...rateLimit })).not.toContain('private');
-		expect(rateLimit.message).toBe('apple-music: HTTP 429 on /search/suggestions');
+		expect(rateLimit.message).toBe(
+			'apple-music: HTTP 429 (42900) Too Many Requests on /search/suggestions',
+		);
 		expect(rateLimit.url).not.toContain('private');
 		const lines = JSON.stringify([...logger.warn.mock.calls, ...logger.debug.mock.calls]);
 		// The 400, the two pauses the 503 and the 429 started, the final 429.
@@ -470,7 +483,7 @@ describe('apple-music transport: failures', () => {
 	});
 
 	it('logs a final failure at warn and an empty relationship at debug', async () => {
-		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const logger = recordingLogger();
 		const fake = fakeFetch([
 			{ status: 403, body: errorBody('40300', 'Forbidden', 'no', '403') },
 			{ status: 404, body: errorBody('40403', 'No related resources') },
@@ -530,6 +543,11 @@ describe('apple-music transport: request()', () => {
 			'https://evil.example.test/v1/catalog/us/albums/1',
 			'https://api.music.apple.com.evil.example.test/v1/catalog/us/albums/1',
 			'//evil.example.test/v1/catalog/us/albums/1',
+			'https://user:pw@api.music.apple.com/v1/catalog/us/albums/1',
+			'https://api.music.apple.com@evil.example.test/v1/catalog/us/albums/1',
+			'https://api.music.apple.com:8443/v1/catalog/us/albums/1',
+			'http://api.music.apple.com/v1/catalog/us/albums/1',
+			'https:\\\\evil.example.test/v1/catalog/us/albums/1',
 			'/albums/../../../../v2/x',
 			'/albums/%2e%2E/x',
 			'/v1/../admin',

@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, RateLimitError } from '../../src/core/index';
 import type { StaleAnswerEvent } from '../../src/core/index';
-import { pickTicketmasterImage } from '../../src/ticketmaster/index';
-import type { TicketmasterImage } from '../../src/ticketmaster/index';
+import { createTicketmasterClient, pickTicketmasterImage } from '../../src/ticketmaster/index';
+import type {
+	TicketmasterClient,
+	TicketmasterImage,
+	TicketmasterReadOptions,
+} from '../../src/ticketmaster/index';
 import {
+	API_KEY,
 	NOW,
 	attractionsBody,
 	eventsBody,
+	pagelessEventsBody,
 	rawEvent,
 	respond,
 	settle,
@@ -16,6 +22,14 @@ import {
 import type { Router } from './fixtures';
 
 const HOUR = 60 * 60 * 1000;
+
+/** Resolves when `promise` settles, whichever way: a read whose outcome a test does not need. */
+function settleQuietly(promise: Promise<unknown> | undefined): Promise<void> {
+	return Promise.resolve(promise).then(
+		() => undefined,
+		() => undefined,
+	);
+}
 
 /** Answers with `first` once and with `later` from then on. */
 function firstThen(first: ReturnType<typeof respond>, later: () => ReturnType<typeof respond>): Router {
@@ -136,11 +150,11 @@ describe('ticketmaster keywordFallbackPageSize', () => {
 		expect(configured.calls.at(-1)?.params.get('size')).toBe('30');
 	});
 
-	it('reports a full page of the configured size as truncated', async () => {
+	it('reports a full page of the configured size as truncated when the answer names no total', async () => {
 		const full: Router = ({ path }) =>
 			path === '/attractions.json'
 				? respond(200, attractionsBody([]))
-				: respond(200, eventsBody([rawEvent({ id: 'E1' }), rawEvent({ id: 'E2' })]));
+				: respond(200, pagelessEventsBody([rawEvent({ id: 'E1' }), rawEvent({ id: 'E2' })]));
 		const two = testClient(full, { keywordFallbackPageSize: 2 });
 		expect((await settle(two.client.getEventsForArtist({ name: 'Nova Lark' }))).truncated).toBe(true);
 		const three = testClient(full, { keywordFallbackPageSize: 3 });
@@ -203,6 +217,33 @@ describe('a per-call retry bound', () => {
 		expect(calls).toHaveLength(2);
 	});
 
+	it("is capped by the client's maxDelayMs: a call cannot wait longer than the client allows", async () => {
+		// A 5xx whose Retry-After is above the client's bound is not re-sent, whatever the call asks.
+		const named = testClient(() => respond(500, {}, { 'Retry-After': '5' }), {
+			retry: { maxDelayMs: 1000 },
+		});
+		await expect(
+			settle(named.client.getEventsByVenue('V1', { retry: { maxDelayMs: 1e9 } })),
+		).rejects.toMatchObject({ status: 500 });
+		expect(named.calls).toHaveLength(1);
+
+		// The back-off before a re-send stops at the client's bound, not at the call's.
+		vi.spyOn(Math, 'random').mockReturnValue(0);
+		const sentAt: number[] = [];
+		const started = Date.now();
+		const backoff = testClient(
+			() => {
+				sentAt.push(Date.now() - started);
+				return respond(500, {});
+			},
+			{ retry: { baseDelayMs: 5000, maxDelayMs: 1000 } },
+		);
+		await expect(
+			settle(backoff.client.getEventsByVenue('V1', { retry: { maxDelayMs: 1e9 } })),
+		).rejects.toMatchObject({ status: 500 });
+		expect(sentAt).toEqual([0, 1000]);
+	});
+
 	it('gives up at once with maxDelayMs below the shared pause, never sending early', async () => {
 		const { client, calls } = testClient(
 			firstThen(throttled('SpikeArrestViolation'), () => respond(200, eventsBody([rawEvent()]))),
@@ -240,7 +281,7 @@ describe('a per-call retry bound', () => {
 		expect(calls).toHaveLength(1);
 		await vi.advanceTimersByTimeAsync(20);
 		expect(calls).toHaveLength(2);
-		expect((await pending).events).toHaveLength(1);
+		expect((await settle(pending)).events).toHaveLength(1);
 	});
 
 	it.each([
@@ -256,6 +297,70 @@ describe('a per-call retry bound', () => {
 		);
 		expect(calls).toHaveLength(0);
 	});
+});
+
+describe('every read hands its options to each of its requests', () => {
+	const near = { latitude: 52.5, longitude: 13.4, radius: 10 };
+	/** Each read with `options` added; one entry per public read that takes them. */
+	function reads(
+		client: TicketmasterClient,
+		options: TicketmasterReadOptions,
+	): [string, () => Promise<unknown>][] {
+		return [
+			['searchEvents', () => client.searchEvents({ keyword: 'nova' }, options)],
+			['listEvents', () => client.listEvents({ venueId: 'V9' }, options)],
+			['getEventsByAttraction', () => client.getEventsByAttraction('A9', options)],
+			['getEventsNear', () => client.getEventsNear(near, options)],
+			['getEventsByVenue', () => client.getEventsByVenue('V9', options)],
+			['getEvent', () => client.getEvent('E9', options)],
+			['countEventsByVenue', () => client.countEventsByVenue(['V9'], options)],
+			['searchAttractions', () => client.searchAttractions('nova', options)],
+			['getAttraction', () => client.getAttraction('A9', options)],
+			['searchVenues', () => client.searchVenues('arena', options)],
+			['searchVenuesNear', () => client.searchVenuesNear(near, options)],
+			['getVenue', () => client.getVenue('V9', options)],
+			['resolveAttraction', () => client.resolveAttraction({ name: 'Nova Lark' }, options)],
+			['getEventsForArtist', () => client.getEventsForArtist({ name: 'Nova Lark' }, options)],
+		];
+	}
+
+	it.each(reads({} as TicketmasterClient, {}).map(([name], index) => [name, index] as const))(
+		'%s: `priority` puts its first request before the waiting ones of a lower lane',
+		async (_name, index) => {
+			const order: string[] = [];
+			const client = createTicketmasterClient({
+				apiKey: API_KEY,
+				fetch: async (url) => {
+					const filler = new URL(url).searchParams.get('countryCode');
+					order.push(filler ?? 'read');
+					return respond(200, filler === null ? {} : eventsBody([]));
+				},
+				// Default pacing: the first request takes the slot, the others wait for it.
+				retry: { attempts: 1 },
+			});
+			const fillers = ['F0', 'F1', 'F2'].map((countryCode) =>
+				settleQuietly(client.searchEvents({ countryCode })),
+			);
+			const [, read] = reads(client, { priority: 'high' })[index] ?? [];
+			const done = settleQuietly(read?.());
+			await settle(Promise.all([...fillers, done]));
+			expect(order.slice(0, 2)).toEqual(['F0', 'read']);
+		},
+	);
+
+	it.each(reads({} as TicketmasterClient, {}).map(([name], index) => [name, index] as const))(
+		'%s: `retry` bounds the sends of its requests',
+		async (_name, index) => {
+			const { client, calls } = testClient(() => respond(500, {}));
+			const [, read] = reads(client, { retry: { attempts: 1 } })[index] ?? [];
+			await expect(settle(read?.() ?? Promise.resolve())).rejects.toMatchObject({ status: 500 });
+			expect(calls).toHaveLength(1);
+			// Without it, the client's policy re-sends once.
+			const [, plain] = reads(client, {})[index] ?? [];
+			await expect(settle(plain?.() ?? Promise.resolve())).rejects.toMatchObject({ status: 500 });
+			expect(calls).toHaveLength(3);
+		},
+	);
 });
 
 describe('pickTicketmasterImage: nothing inside the band', () => {
