@@ -1,4 +1,4 @@
-import type { Cache, Logger, StaleAnswerEvent, StaleOnError } from '../core/index';
+import type { Cache, Logger, QueueTicket, StaleAnswerEvent, StaleOnError } from '../core/index';
 import type { WikimediaClient } from '../wikimedia/index';
 
 /** One article in one language edition. */
@@ -33,6 +33,19 @@ export interface WikipediaReadOptions {
 	 *  request fails the call rejects — it is not answered from a stored copy unless the
 	 *  client's `staleOnError` is `'reads-and-refresh'`. Default false. */
 	refresh?: boolean;
+	/** The logical call this one belongs to (core's `createQueueTicket`), handed to every
+	 *  request of the call: within its priority the call keeps its place in the gate's queue
+	 *  for all of them. Default: a ticket of the call's own, so a call that reads several
+	 *  editions one after the other never queues its later editions behind calls that started
+	 *  after it; pass one to group several calls into one. Anything but a ticket rejects with
+	 *  `TypeError`. */
+	ticket?: QueueTicket;
+	/** The longest each request of the call may wait for its turn before it is sent
+	 *  (`WikimediaReadOptions.maxQueueMs`): one that waits longer rejects with `TimeoutError`
+	 *  (`queued: true`) without being sent, and so does the call. Default: the Wikimedia
+	 *  client's `maxQueueMs`. A positive number, or `false` for no bound (`RangeError`
+	 *  otherwise). */
+	maxQueueMs?: number | false;
 }
 
 // --- Biography ---------------------------------------------------------------------------

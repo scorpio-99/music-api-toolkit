@@ -104,7 +104,7 @@ describe('getBiography: one article', () => {
 					titles: 'The Example Band',
 					formatversion: '2',
 				},
-				options: { priority: 'high' },
+				options: { priority: 'high', ticket: { kind: 'queue-ticket' } },
 			},
 		]);
 		expect(wikimedia.json).toEqual([]);

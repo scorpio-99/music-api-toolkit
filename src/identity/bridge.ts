@@ -152,11 +152,13 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 	const languages = resolveLanguages(config.languages);
 	const homeWikiByCountry = resolveHomeWikis(config.homeWikiByCountry);
 	const appleStorefronts = resolveStorefronts(config.appleStorefronts);
+	const maxStaleMs = resolveMaxStale(ttl?.maxStaleMs);
 
 	const context: IdentityContext = {
 		wikidata,
 		musicbrainz,
-		cache: resolveCache(config.cache),
+		// The default cache keeps a copy as long as a stale answer may use it, and no longer.
+		cache: resolveCache(config.cache, 'identity', { maxStaleMs }),
 		logger: safeLogger(config.logger),
 		languages,
 		labelLanguages: [...new Set(languages.map(wikipediaEditionLanguage))],
@@ -165,7 +167,7 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		appleStorefronts,
 		linksTtlMs: resolveTtl('linksMs', ttl?.linksMs, DEFAULT_LINKS_TTL_MS),
 		nameMatchTtlMs: resolveTtl('nameMatchMs', ttl?.nameMatchMs, DEFAULT_NAME_MATCH_TTL_MS),
-		maxStaleMs: resolveMaxStale(ttl?.maxStaleMs),
+		maxStaleMs,
 		staleOnError: resolveStaleOnError(config.staleOnError, 'reads', 'identity'),
 		configTag: configTag(languages, homeWikiByCountry),
 		storefrontTag: storefrontTag(appleStorefronts),
@@ -185,17 +187,20 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 				assertAppleArtistId(appleArtistId),
 				readOptionsOf(options),
 			),
-		// Wikidata only: one cached search per entry, with the call's priority and refresh.
-		disambiguateSameName: (artists, options) =>
-			disambiguateIdentitySameNameWith(
+		// Wikidata only: one cached search per entry, with the call's priority, refresh, queue
+		// bound and one ticket for the whole list.
+		disambiguateSameName: async (artists, options) => {
+			const read = readOptionsOf(options);
+			return disambiguateIdentitySameNameWith(
 				artists,
 				async (appleArtistId) =>
 					wikidata.findEntityByExternalId(
 						APPLE_ARTIST_ID_PROPERTY,
 						assertAppleArtistId(appleArtistId),
-						readOptionsOf(options),
+						read,
 					),
 				options,
-			),
+			);
+		},
 	};
 }

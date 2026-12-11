@@ -124,6 +124,33 @@ describe('disambiguateIdentitySameNameWith', () => {
 		);
 		expect(peak).toBe(3);
 	});
+
+	it('looks up every colliding group in one pass, three at a time, not group after group', async () => {
+		let running = 0;
+		let peak = 0;
+		const order: string[] = [];
+		async function lookup(appleArtistId: string): Promise<WikidataExternalIdMatch | null> {
+			order.push(appleArtistId);
+			running++;
+			peak = Math.max(peak, running);
+			await new Promise((resolve) => setTimeout(resolve, 1));
+			running--;
+			// The second entry of each group is the better linked one.
+			return { qid: `Q${appleArtistId}`, sitelinkCount: Number(appleArtistId) % 2 === 0 ? 9 : 1 };
+		}
+		// Ten names, two entries each: group by group that is ten rounds of two lookups.
+		const artists = Array.from({ length: 20 }, (_, index) =>
+			entry(String(index + 1), `Name ${Math.floor(index / 2)}`),
+		);
+		const result = await disambiguateIdentitySameNameWith(artists, lookup);
+		expect(peak).toBe(3);
+		expect(order).toEqual(artists.map((artist) => artist.appleArtistId));
+		// Every group still reorders within its own slots.
+		const swapped = artists.flatMap((_, index) =>
+			index % 2 === 0 ? [artists[index + 1], artists[index]] : [],
+		);
+		expect(result).toEqual(swapped);
+	});
 });
 
 describe('a `dropUnresolved` that throws', () => {
@@ -153,12 +180,18 @@ describe('disambiguateSameName on the bridge', () => {
 		const artists = [entry('1000000001'), entry('1000000002')];
 		await bridge.disambiguateSameName(artists, { priority: 'low', refresh: true });
 		await bridge.disambiguateSameName(artists);
+		const ticket = { kind: 'queue-ticket' };
 		expect(calls).toEqual([
-			['P2850', '1000000001', { priority: 'low', refresh: true }],
-			['P2850', '1000000002', { priority: 'low', refresh: true }],
-			['P2850', '1000000001', { priority: undefined, refresh: false }],
-			['P2850', '1000000002', { priority: undefined, refresh: false }],
+			['P2850', '1000000001', { priority: 'low', refresh: true, ticket }],
+			['P2850', '1000000002', { priority: 'low', refresh: true, ticket }],
+			['P2850', '1000000001', { priority: undefined, refresh: false, ticket }],
+			['P2850', '1000000002', { priority: undefined, refresh: false, ticket }],
 		]);
+		// One ticket per call, shared by every search of that call.
+		const tickets = calls.map((args) => (args[2] as { ticket: unknown }).ticket);
+		expect(tickets[0]).toBe(tickets[1]);
+		expect(tickets[2]).toBe(tickets[3]);
+		expect(tickets[0]).not.toBe(tickets[2]);
 	});
 
 	it('asks the searches again with `refresh`', async () => {

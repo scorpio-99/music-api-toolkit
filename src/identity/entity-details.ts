@@ -1,4 +1,4 @@
-import { RateLimitError, sleep } from '../core/index';
+import { RateLimitError, StalledError, TimeoutError, sleep } from '../core/index';
 import { isMusicBrainzId } from '../musicbrainz/index';
 import {
 	bestWikidataClaim,
@@ -60,10 +60,23 @@ export async function readSitelinks(
 	return answer;
 }
 
+/** Failures a second sitelinks request cannot meet differently: a rate-limit answer (the
+ *  request gate decides when the host is asked again, and a second request inside its pause
+ *  is refused or waits it out), a lane the stall breaker has closed (it refuses for its whole
+ *  cooldown), a request that spent the caller's `maxQueueMs` waiting (a second one would wait
+ *  that bound again), and a mistake in the code. */
+function isFinalFailure(error: unknown): boolean {
+	return (
+		error instanceof RateLimitError ||
+		error instanceof StalledError ||
+		(error instanceof TimeoutError && error.queued) ||
+		isProgrammingError(error)
+	);
+}
+
 /** The sitelinks of one item, asked a second time after a short pause when the first read
- *  fails: they are the one read a result cannot do without. Not after a rate-limit answer
- *  (the request gate decides when the host is asked again, and a second request inside its
- *  pause is refused or waits it out) and not after a mistake in the code. */
+ *  fails for a reason a second request may not meet again (a network fault, a server error,
+ *  a timeout of the sent request): they are the one read a result cannot do without. */
 async function readSitelinksWithRetry(
 	context: IdentityContext,
 	qid: string,
@@ -72,7 +85,7 @@ async function readSitelinksWithRetry(
 	try {
 		return await readSitelinks(context, qid, read);
 	} catch (error) {
-		if (error instanceof RateLimitError || isProgrammingError(error)) throw error;
+		if (isFinalFailure(error)) throw error;
 		await sleep(SITELINKS_RETRY_DELAY_MS);
 		return readSitelinks(context, qid, read);
 	}
@@ -189,17 +202,15 @@ export async function readEntityDetails(
 			: { mbid, activeSince, originQid, complete: false, error: firstError };
 	}
 
-	// The claims are asked under the id as given WHILE the sitelinks are read: the titles a
-	// caller waits for arrive one round earlier than after a sitelinks-then-claims sequence.
-	const claimsAsAsked = readClaims(qid);
+	// The essential read goes out first and alone. The Action lane runs one request at a time
+	// (the provider's rule for unauthenticated use), so claims queued beside it would be sent
+	// before it, and a stalled host would spend the timeouts and the stall breaker's count on
+	// optional reads while the one read the result needs waits behind them. The claims are read
+	// under the id that answered: a redirected (merged) item answers under its target.
 	const sitelinks = await readSitelinksWithRetry(context, qid, read);
-	if (sitelinks === null) {
-		await claimsAsAsked;
-		return { details: null, complete: true };
-	}
-	// A redirected (merged) item answers under its target: the claims are read there again.
+	if (sitelinks === null) return { details: null, complete: true };
 	const item = sitelinks.qid;
-	const claims = item === qid ? await claimsAsAsked : await claimsAsAsked.then(() => readClaims(item));
+	const claims = await readClaims(item);
 	const { mbid, activeSince, originQid } = claims;
 	let complete = claims.complete;
 	let firstError = claims.error;

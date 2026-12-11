@@ -57,10 +57,12 @@ export async function disambiguateIdentitySameNameWith<T extends IdentitySameNam
 	// A copy: the caller's array is typed read-only and stays theirs.
 	if (colliding.length === 0) return [...artists];
 
-	const result = [...artists];
-	const dropped = new Set<number>();
-	for (const group of colliding) {
-		const looked = await mapWithConcurrency(group, LOOKUP_CONCURRENCY, async (index): Promise<Looked> => {
+	// Every colliding entry in ONE pass, a few at a time: group by group, ten two-entry groups
+	// would be ten rounds of two.
+	const lookups = await mapWithConcurrency(
+		colliding.flat(),
+		LOOKUP_CONCURRENCY,
+		async (index): Promise<Looked> => {
 			const id = (artists[index] as T).appleArtistId;
 			if (id === undefined || id === null || id === '') return { index, match: null };
 			try {
@@ -68,7 +70,15 @@ export async function disambiguateIdentitySameNameWith<T extends IdentitySameNam
 			} catch {
 				return { index, match: null };
 			}
-		});
+		},
+	);
+	const matchOf = new Map<number, WikidataExternalIdMatch | null>();
+	for (const entry of lookups) matchOf.set(entry.index, entry.match);
+
+	const result = [...artists];
+	const dropped = new Set<number>();
+	for (const group of colliding) {
+		const looked = group.map((index): Looked => ({ index, match: matchOf.get(index) ?? null }));
 		const anyIdentified = looked.some((entry) => entry.match !== null);
 		const seenItems = new Set<string>();
 		const identified: Looked[] = [];

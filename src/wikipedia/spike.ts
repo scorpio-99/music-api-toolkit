@@ -1,7 +1,7 @@
 import { formatDay, parseDay } from './pageview-window';
 import type { WikipediaPageviewSeries, WikipediaPageviewSpike, WikipediaPageviewSpikeOptions } from './types';
 
-interface ResolvedSpikeOptions {
+export interface ResolvedSpikeOptions {
 	recentDays: number;
 	baselineDays: number;
 	minRatio: number;
@@ -112,8 +112,15 @@ export function measureWikipediaPageviewSpike(
 	series: readonly WikipediaPageviewSeries[],
 	options?: WikipediaPageviewSpikeOptions,
 ): WikipediaPageviewSpike | null {
-	const { recentDays, baselineDays, minRatio, minRecentDailyAverage, minDaysWithData } =
-		resolveSpikeOptions(options);
+	return measureResolvedSpike(series, resolveSpikeOptions(options));
+}
+
+/** The measure with its options resolved once, by `getPageviewSpike` before its requests. */
+export function measureResolvedSpike(
+	series: readonly WikipediaPageviewSeries[],
+	options: ResolvedSpikeOptions,
+): WikipediaPageviewSpike | null {
+	const { recentDays, baselineDays, minRatio, minRecentDailyAverage, minDaysWithData } = options;
 	const first = series[0];
 	if (first === undefined) return null;
 

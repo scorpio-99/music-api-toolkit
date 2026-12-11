@@ -1,10 +1,10 @@
 import { deepFreeze, wrapWithStaleOnError } from '../core/index';
 import { articleId, normalizeArticle, pageviewTitleSegment } from './article';
-import type { WikipediaContext } from './context';
+import { callReadOf, type WikipediaCallRead, type WikipediaContext } from './context';
 import { WikipediaResponseError } from './errors';
 import { pageviewTotalKey, pageviewsKey } from './keys';
 import { resolveWikipediaPageviewWindow } from './pageview-window';
-import { measureWikipediaPageviewSpike, resolveSpikeLeadInDays, resolveSpikeOptions } from './spike';
+import { measureResolvedSpike, resolveSpikeLeadInDays, resolveSpikeOptions } from './spike';
 import type {
 	WikipediaArticle,
 	WikipediaPageviewAccess,
@@ -15,7 +15,6 @@ import type {
 	WikipediaPageviewSpike,
 	WikipediaPageviewSpikeReadOptions,
 	WikipediaPageviewTotal,
-	WikipediaReadOptions,
 	WikipediaResolvedPageviewWindow,
 } from './types';
 
@@ -95,7 +94,7 @@ async function fetchSeries(
 	context: WikipediaContext,
 	article: WikipediaArticle,
 	read: PageviewRead,
-	options: WikipediaReadOptions | undefined,
+	call: WikipediaCallRead,
 ): Promise<WikipediaPageviewSeries> {
 	const { window, access, agent } = read;
 	const url =
@@ -106,7 +105,7 @@ async function fetchSeries(
 	// range (a non-existent edition answers the same). 403, 429, 5xx, a timeout and invalid
 	// JSON reject inside the client and must not be caught here — 403 is also a throttle
 	// status, and cached as a zero it would blank the figure for the whole TTL.
-	const data = await context.wikimedia.getJson<{ items?: unknown }>(url, { priority: options?.priority });
+	const data = await context.wikimedia.getJson<{ items?: unknown }>(url, call.request);
 
 	const points: WikipediaPageviewPoint[] = [];
 	let total = 0;
@@ -135,7 +134,7 @@ async function readSeries(
 	context: WikipediaContext,
 	article: WikipediaArticle,
 	read: PageviewRead,
-	options: WikipediaReadOptions | undefined,
+	call: WikipediaCallRead,
 ): Promise<WikipediaPageviewSeries> {
 	const { window, access, agent } = read;
 	const series = await wrapWithStaleOnError<WikipediaPageviewSeries>(
@@ -152,11 +151,11 @@ async function readSeries(
 		// A closed monthly window does not change; daily figures are revised for a short
 		// time after they appear.
 		window.granularity === 'monthly' ? context.ttl.pageviewsMonthlyMs : context.ttl.pageviewsDailyMs,
-		async () => deepFreeze(await fetchSeries(context, article, read, options)),
+		async () => deepFreeze(await fetchSeries(context, article, read, call)),
 		// By default a failed read rejects, with or without `refresh`: an old series in place
 		// of the failure would enter a sum as if it were the figure asked for.
 		{
-			refresh: options?.refresh === true,
+			refresh: call.refresh,
 			staleOnError: context.staleOnError,
 			maxStaleMs: context.ttl.maxStaleMs,
 			// "No data for this title" is no evidence once the source cannot be asked.
@@ -175,7 +174,7 @@ function readTotal(
 	context: WikipediaContext,
 	article: WikipediaArticle,
 	read: PageviewRead,
-	options: WikipediaReadOptions | undefined,
+	call: WikipediaCallRead,
 ): Promise<number> {
 	const { window, access, agent } = read;
 	return wrapWithStaleOnError<number>(
@@ -190,9 +189,9 @@ function readTotal(
 			window.end,
 		),
 		window.granularity === 'monthly' ? context.ttl.pageviewsMonthlyMs : context.ttl.pageviewsDailyMs,
-		async () => (await fetchSeries(context, article, read, options)).total,
+		async () => (await fetchSeries(context, article, read, call)).total,
 		{
-			refresh: options?.refresh === true,
+			refresh: call.refresh,
 			staleOnError: context.staleOnError,
 			maxStaleMs: context.ttl.maxStaleMs,
 			isMiss: (stored) => stored === 0,
@@ -221,17 +220,18 @@ function distinct(articles: readonly WikipediaArticle[]): WikipediaArticle[] {
  * One edition after the other, each awaited before the next is sent: this library reads the
  * metrics endpoints serially (the Wikimedia client's metrics lane has one slot by default, and
  * this loop does not queue ahead of it). The first failure ends the loop — after a throttle answer,
- * sending the rest is the wrong move — and the editions already answered stay cached.
+ * sending the rest is the wrong move — and the editions already answered stay cached. Every
+ * edition goes out under the call's one ticket, so the call keeps its place between them.
  */
 async function readEach(
 	context: WikipediaContext,
 	articles: readonly WikipediaArticle[],
 	read: PageviewRead,
-	options: WikipediaReadOptions | undefined,
+	call: WikipediaCallRead,
 ): Promise<WikipediaPageviewSeries[]> {
 	const result: WikipediaPageviewSeries[] = [];
 	for (const article of articles) {
-		result.push(await readSeries(context, article, read, options));
+		result.push(await readSeries(context, article, read, call));
 	}
 	return result;
 }
@@ -244,7 +244,8 @@ export async function getPageviews(
 	const normalized = normalizeArticle(article);
 	// Read by `getPageviewTotal` only, but a wrong value is a mistake here too.
 	if (options?.totalStore !== undefined) assertTotalStore(options.totalStore);
-	return readSeries(context, normalized, resolveRead(context, options), options);
+	const read = resolveRead(context, options);
+	return readSeries(context, normalized, read, callReadOf(options));
 }
 
 export async function getPageviewTotal(
@@ -255,6 +256,7 @@ export async function getPageviewTotal(
 	const list = distinct(articles);
 	const read = resolveRead(context, options);
 	const store = assertTotalStore(options?.totalStore ?? context.pageviews.totalStore);
+	const call = callReadOf(options);
 	// No partial sum: it would understate the figure and look like a real one. One edition
 	// after the other, like every read of the metrics endpoints; the first failure ends it.
 	const editions: WikipediaPageviewTotal['editions'] = [];
@@ -262,11 +264,11 @@ export async function getPageviewTotal(
 		for (const article of list) {
 			editions.push({
 				article: { ...article },
-				total: await readTotal(context, article, read, options),
+				total: await readTotal(context, article, read, call),
 			});
 		}
 	} else {
-		for (const series of await readEach(context, list, read, options)) {
+		for (const series of await readEach(context, list, read, call)) {
 			editions.push({ article: series.article, total: series.total });
 		}
 	}
@@ -280,9 +282,11 @@ export async function getPageviewSpike(
 	articles: readonly WikipediaArticle[],
 	options?: WikipediaPageviewSpikeReadOptions,
 ): Promise<WikipediaPageviewSpike | null> {
-	const { recentDays, baselineDays } = resolveSpikeOptions(options);
+	const spike = resolveSpikeOptions(options);
+	const { recentDays, baselineDays } = spike;
 	const leadInDays = resolveSpikeLeadInDays(options?.leadInDays);
 	const list = distinct(articles);
+	const call = callReadOf(options);
 	if (list.length === 0) return null;
 	// The window is the measure's own: both periods and, in front of them, the days that show
 	// the article existed when the baseline began. Without those, one day without views at the
@@ -294,5 +298,5 @@ export async function getPageviewSpike(
 		agent: options?.agent,
 		now: options?.now,
 	});
-	return measureWikipediaPageviewSpike(await readEach(context, list, read, options), options);
+	return measureResolvedSpike(await readEach(context, list, read, call), spike);
 }

@@ -1,4 +1,4 @@
-import type { Cache, Logger, StaleOnError } from '../core/index';
+import type { Cache, Logger, QueueTicket, StaleOnError } from '../core/index';
 import type { MusicBrainzClient } from '../musicbrainz/index';
 import type { WikidataClient, WikidataExternalIdMatch } from '../wikidata/index';
 import type { WikimediaRequestPriority } from '../wikimedia/index';
@@ -162,6 +162,18 @@ export interface IdentityReadOptions {
 	 * answer within its lifetime is returned without a request.
 	 */
 	refresh?: boolean;
+	/** The logical call this one belongs to (core's `createQueueTicket`), handed to every
+	 *  Wikidata and MusicBrainz request the call makes: within its priority the call keeps its
+	 *  place in each queue for all of its requests. Default: a ticket of the call's own, so a
+	 *  call's follow-up requests never queue behind calls that started after it; pass one to
+	 *  group several calls into one. Anything but a ticket rejects with `TypeError`. */
+	ticket?: QueueTicket;
+	/** The longest each request of the call may wait for its turn before it is sent
+	 *  (`WikimediaReadOptions.maxQueueMs`, `MusicBrainzReadOptions.maxQueueMs`): one that waits
+	 *  longer rejects with `TimeoutError` (`queued: true`) without being sent, and the call
+	 *  answers that failure like any other. Default: each client's own `maxQueueMs`. A
+	 *  positive number, or `false` for no bound (`RangeError` otherwise). */
+	maxQueueMs?: number | false;
 }
 
 export interface IdentityResolveOptions extends IdentityReadOptions {
