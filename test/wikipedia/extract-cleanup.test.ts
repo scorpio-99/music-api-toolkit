@@ -448,7 +448,7 @@ describe('the full chain', () => {
 
 describe('real text is never rewritten', () => {
 	const en =
-		'The band .38 Special covered "...And Justice for All" in 1988 (on tour) and/or live; see example.org/a/b.';
+		'The band .45 Lanterns covered "...And Then the Tide" in 1988 (on tour) and/or live; see example.org/a/b.';
 	const de =
 		'Die Band (eigentlich als Scherz gedachte Single) spielte 1990 in Köln; später (bürgerliche Küche, 2001) folgte ein Album.';
 	const fr = 'Il est né à Paris : la ville lumière ; il chante « Non, rien » depuis 1990 !';
@@ -474,7 +474,7 @@ describe('real text is never rewritten', () => {
 
 	it('keeps the space in front of punctuation that is part of the text', () => {
 		for (const text of [
-			'The band .38 Special released the album ...And Justice for All in 1988.',
+			'The band .45 Lanterns released the album ...And Then the Tide in 1988.',
 			'She wrote it in .NET and used a :) smiley.',
 			'Il est né à Paris : la ville lumière ; il chante.',
 		]) {

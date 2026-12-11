@@ -5,6 +5,7 @@ import {
 	disambiguateIdentitySameNameWith,
 	type IdentityBridgeConfig,
 } from '../../src/identity/index';
+import type { WikidataClient } from '../../src/wikidata/index';
 import { expectNoUnhandledRejection } from '../core/helpers';
 import {
 	APPLE_ID,
@@ -217,6 +218,36 @@ describe('renamed and checked options', () => {
 			}),
 		).not.toThrow();
 		expect(() => createIdentityBridge({ wikidata, ttl: null } as never)).toThrow(ConfigError);
+	});
+
+	it("the bridge's disambiguateSameName refuses an option it does not read, like the helper", async () => {
+		const wikidata = {
+			findEntityByExternalId: async () => {
+				throw new Error('no search expected');
+			},
+		} as unknown as WikidataClient;
+		const bridge = createIdentityBridge({ wikidata });
+		const artists = [
+			{ name: 'A', appleArtistId: '1' },
+			{ name: 'A', appleArtistId: '2' },
+		];
+		await expect(
+			bridge.disambiguateSameName(artists, { dropUnresolve: () => true } as never),
+		).rejects.toThrow(
+			'identity: unknown option `dropUnresolve`; the options are dropUnresolved, priority, refresh, ticket, maxQueueMs.',
+		);
+		for (const options of [null, 5, []]) {
+			await expect(bridge.disambiguateSameName(artists, options as never)).rejects.toThrow(TypeError);
+		}
+		await expect(
+			bridge.disambiguateSameName([{ name: 'A' }], {
+				dropUnresolved: undefined,
+				priority: 'low',
+				refresh: false,
+				ticket: undefined,
+				maxQueueMs: undefined,
+			}),
+		).resolves.toEqual([{ name: 'A' }]);
 	});
 
 	it('disambiguateIdentitySameNameWith refuses an option it does not read, with TypeError', async () => {

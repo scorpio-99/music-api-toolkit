@@ -6,6 +6,7 @@ import {
 	assertBaseUrl,
 	assertKnownFields,
 	configFailure,
+	loggerOption,
 	nonNegativeInteger,
 	nonNegativeNumber,
 	optionalObject,
@@ -598,13 +599,9 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 	assertKnownFields(fail, '', config, CONFIG_FIELDS);
 	const now = config.now === undefined ? Date.now : config.now;
 	if (typeof now !== 'function') fail('`now` must be a function returning epoch milliseconds.');
-	const logger: unknown = config.logger;
-	if (logger !== undefined && (typeof logger !== 'object' || logger === null)) {
-		fail('`logger` must be an object with `debug` and `warn`; leave it out for silence.');
-	}
 	return {
 		apiKey,
-		logger: safeLogger(config.logger),
+		logger: safeLogger(loggerOption(fail, config.logger)),
 		now,
 		keep: config.cache !== false,
 		...requests(config),

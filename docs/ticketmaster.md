@@ -82,8 +82,9 @@ console.log(result.source, result.match?.matchedBy, result.events.length);
 | `none`       | No attraction resolved and `keywordFallback` is `false` (or the name is empty). |
 
 `result.truncated` is `true` when the read behind the answer stopped early: the deep-paging cap or
-`maxItems` on the attraction paths; on the keyword path, a search with more hits than the one page
-that was read, or a list cut to `maxItems`.
+`maxItems` on the attraction paths; on the keyword path, a search that reported more hits than the
+one page that was read (a full page without a reported total counts as more), or a list cut to
+`maxItems`.
 
 Once you have a match, keep `match.attraction.id` and pass it as `artist.attractionId` next time:
 that skips the resolve (`result.match` is then `null`; the id is yours already). Keep matches; ask
@@ -143,8 +144,10 @@ An invalid configuration throws `ConfigError` when the factory runs:
 - an option the client does not read, at the top level or inside `rateLimit`, `retry`, `ttl`,
   `genreRules`, `collapseUpsells` or an image pick (a misspelt name would otherwise leave its
   default in force);
-- `null` for an option where `undefined` means "the default" (`segmentId` and `tributePattern`
-  give `null` a meaning of their own; `logger`, `now` and `baseUrl` treat it as left out);
+- `null` for an option or a field of an option group where `undefined` means "the default"
+  (`logger`, `now` and `baseUrl` included); only `segmentId` and `tributePattern` give `null` a
+  meaning of their own;
+- a `logger` that is not an object;
 - a `fetch` that is not a function, or no `fetch` option on a runtime without a global `fetch`; a
   `cache` that is not a `Cache` or `false`;
 - a `baseUrl` that is not `https:` (or `http:` on a loopback host with `allowLoopbackHttp`), or
@@ -224,10 +227,11 @@ candidates (see [Methods](#methods)).
 | `reset()`                                | `void`                                     | Removes all stored Ticketmaster content this client can reach. See [`reset()`](#cache-false-and-reset).                 |
 
 A method named `search…` answers ONE page and never reads the next; every other read answers
-everything it finds up to its cap. A single-resource read (`getEvent`, `getAttraction`,
-`getVenue`) resolves `null` for 404 and 410 only; an ok answer whose body is not a JSON object is
-a `ParseError`, and every other failure is thrown. Every answer is deep-frozen: it is shared with
-the cache, the client's memory and every other caller.
+everything it finds up to its cap. A single-resource read (`getEvent`, `getAttraction`, `getVenue`)
+resolves `null` for 404 and 410 only; an ok answer whose body is not a JSON object is a
+`ParseError`, and every other failure is thrown. A wrong path in a custom `baseUrl` is answered with
+404 as well, so it too reads as "gone": check a custom root with a list read first. Every answer is
+deep-frozen: it is shared with the cache, the client's memory and every other caller.
 
 A `TicketmasterPage<T>` is `{ items, page }` with `page` a `TicketmasterPageInfo` (`size`,
 `number`, `totalElements`, `totalPages`; the API's `page` object, or one built from what was
@@ -347,8 +351,8 @@ malformed `artist.mbid` is ignored, not an error.
    carries the right id.
 2. **Name tiers.** Otherwise, among the remaining candidates: exact name (case, diacritics, outer
    white space and a leading "the" ignored), then the artist's name as whole words at the start of
-   the candidate's name, then as whole words anywhere in it ("Low" is not found in "Lowell", nor
-   "Air" in "Fairground Attraction"; in scripts written without spaces any position is a word
+   the candidate's name, then as whole words anywhere in it ("Tide" is not found in "Tidewell", nor
+   "Oar" in "Boardwalk Revue"; in scripts written without spaces any position is a word
    edge). The first non-empty tier decides. Inside it, the candidates whose genres conflict with
    the artist's are dropped, and of the rest the one with the most upcoming events wins (the
    touring act, not an inactive namesake).
@@ -492,10 +496,11 @@ you pass `upcomingOnly: false`. It keeps only what is safe:
 
 Only that one page is read. The result is sorted with `compareTicketmasterEventsByStart`, then cut
 to `maxItems` when you passed one, so what stays are the next shows. `result.truncated` is `true`
-when the page came back full, when the API reported more hits than the page holds, or when
-`maxItems` cut the list. `collapseUpsells` and `includeUndated` apply as on every list. When
-`getArtistGenres` fails on this path only (the resolve did not need it), the namesake rule runs
-without genres instead of failing the fallback.
+when the API reported more hits than the page held, or `maxItems` cut the list. The reported total
+decides: a full page whose total says it was every hit is not truncated. Only when the answer names
+no total does a full page count as more. `collapseUpsells` and `includeUndated` apply as on every
+list. When `getArtistGenres` fails on this path only (the resolve did not need it), the namesake
+rule runs without genres instead of failing the fallback.
 
 Switch it off with `keywordFallback: false`.
 
@@ -599,7 +604,7 @@ The rules (`collapseUpsells` in the configuration; the pure function is
   seats, premium, platinum, package, comfort seats, lounge, suite, upgrade, hospitality, meet &
   greet, fast track, shuttle, parking, …) **and** bills it: the marker stands in a billing segment
   of its own ("Nova Lark | VIP Packages", "Box Seats - Nova Lark"), or the name is nothing but
-  marker words (`isTicketmasterUpsellName`). A marker inside a title is not enough: "Bach:
+  marker words (`isTicketmasterUpsellName`). A marker inside a title is not enough: "Velmar:
   Orchestral Suites" is a concert. A listing whose lineup holds a package next to an act, and a
   pure add-on, are upsells too.
 - **Which standard.** Same show means the same venue day (`localDate`, else the UTC day of the
@@ -950,7 +955,7 @@ module. Test with the guards (`isTicketmasterQuotaError(error)`, `isRateLimitErr
 | `RateLimitError`                    | A per-second or unclassified 429 that survived the re-sends, or a request refused unsent during the shared pause (`retryAfterMs`).                                                 |
 | `TicketmasterDeepPagingError`       | A page past the deep-paging cap, refused before sending (extends `MusicApiError`; `size`, `page`).                                                                                 |
 | `TicketmasterIncompleteResultError` | `getEventsByAttraction` with more than 50 ids, when some of its requests failed and at least one succeeded (`partial`, `failed`, `total`; `cause` is the last failure). See below. |
-| `HttpError`                         | Any other non-ok status: 401 for a bad key, 400 for a bad parameter, 5xx after the last send. `code` is the gateway's fault code when the body named one.                          |
+| `HttpError`                         | Any other non-ok status: 401 for a bad key, 400 for a bad parameter, 5xx after the last send. `code`: the gateway's `fault.detail.errorcode`, else the API's `errors[0].code`.     |
 | `StalledError`                      | The stall breaker is open after requests in a row timed out or lost their connection; nothing was sent (`retryAfterMs`).                                                           |
 | `TimeoutError`                      | No answer within `timeoutMs`, or (`queued: true`) no turn within `maxQueueMs`, unsent.                                                                                             |
 | `NetworkError`, `ParseError`        | A failed connection; an ok answer that is not JSON or not a JSON object (never read as "gone" or as an empty list).                                                                |
@@ -1014,9 +1019,9 @@ Observed behaviour and assumptions this module is built on, without a documented
 - a request for a page past the deep-paging cap is answered with a 400 that still counts against
   the day quota (the reason such a page is refused before sending), and every re-send counts as a
   call, assumed;
-- `HttpError.code` is read from the gateway's `fault.detail.errorcode` only; if the API's own
-  4xx errors carry their code elsewhere (for example an `errors[].code` list), `code` stays empty
-  for them, assumed;
+- the Discovery API's own error body as an `errors` list whose first entry's `code` names the
+  error (`HttpError.code` reads it when the gateway's `fault.detail.errorcode` is absent or empty),
+  assumed;
 - any 404 or 410 on a single-resource path is read as "gone" (`null`, stored): a wrong path in a
   custom `baseUrl` would make every such read answer `null`, assumed;
 - a single `locale` loses venue names on events that cross ticketing systems, observed;

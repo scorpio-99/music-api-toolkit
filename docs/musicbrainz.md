@@ -79,12 +79,12 @@ instances send two requests a second.
 The gap kept by `minIntervalMs` is a few milliseconds longer than configured (core's rate limiter
 adds a margin against coarse clocks and early timers), so the floor of 1,000 is safe to configure.
 
-The factory throws `ConfigError` (`provider: 'musicbrainz'`, message prefixed `musicbrainz:`) for
-a configuration that is not an object, an option name it does not know (also inside `throttle`
-and `stallBreaker`), no compliant User-Agent, no `fetch` in the runtime, `null` for any option
-(leave it out for the default), `minIntervalMs` under 1,000, a non-positive `timeoutMs` or
-`throttle.maxPauseMs`, a negative `throttle.maxWaitMs`, a `maxQueueMs` that is neither a positive
-number nor `false`, and invalid `stallBreaker` fields.
+The factory throws `ConfigError` (`provider: 'musicbrainz'`, message prefixed `musicbrainz:`) for a
+configuration that is not an object, an option name it does not know (also inside `throttle` and
+`stallBreaker`), no compliant User-Agent, no `fetch` in the runtime, `null` for any option (leave it
+out for the default), a `logger` that is not an object, `minIntervalMs` under 1,000, a non-positive
+`timeoutMs` or `throttle.maxPauseMs`, a negative `throttle.maxWaitMs`, a `maxQueueMs` that is
+neither a positive number nor `false`, and invalid `stallBreaker` fields.
 
 The client has no cache of its own; every call that does not join one in flight is a request. The
 identity bridge caches what it reads through it.

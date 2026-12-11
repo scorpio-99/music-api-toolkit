@@ -167,7 +167,7 @@ export async function wikidata(): Promise<void> {
 		staleOnError: maybe.staleOnError,
 		onStale: maybe.onStale,
 	});
-	const genres = await client.getGenres('Q42', {
+	const genres = await client.getGenres('Q1000001', {
 		languages: ['en'],
 		limit: maybe.number,
 		priority: maybe.priority,
@@ -427,7 +427,7 @@ export async function identity(): Promise<void> {
 		maxQueueMs: maybe.queueBound,
 	});
 	result.links.qid satisfies string | null;
-	const titles = await bridge.getEntityArticleTitles('Q42', { priority: maybe.priority });
+	const titles = await bridge.getEntityArticleTitles('Q1000001', { priority: maybe.priority });
 	titles satisfies { readonly qid: string } | null;
 	await bridge.getArticleTitles('1000000001', { knownQid: undefined, refresh: maybe.boolean });
 	const sorted = await disambiguateIdentitySameNameWith([{ name: 'A' }], async () => null, {

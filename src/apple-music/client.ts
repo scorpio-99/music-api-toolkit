@@ -8,6 +8,7 @@ import {
 	createSemaphore,
 	createStallBreaker,
 	createThrottle,
+	loggerOption,
 	nonNegativeNumber,
 	optionalObject,
 	orDefault,
@@ -17,7 +18,6 @@ import {
 	resolveCache,
 	resolveFetch,
 	resolveStaleOnError,
-	silentLogger,
 	type Fail,
 	type Logger,
 	type StaleAnswerEvent,
@@ -418,7 +418,7 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 	const { ttl, retry } = settings;
 	const secrets = createSecretScrubber();
 	// The one logger of the client: it cannot fail a request and prints no token.
-	const logger = secrets.logger(orDefault(fail, 'logger', config.logger, silentLogger));
+	const logger = secrets.logger(loggerOption(fail, config.logger));
 
 	const transport = createTransport({
 		fetch: resolveFetch(config.fetch, APPLE_MUSIC_PROVIDER),

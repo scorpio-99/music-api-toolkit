@@ -63,8 +63,8 @@ function hasId(candidate: TicketmasterAttraction): boolean {
 }
 
 /** The artist's name as whole words of the candidate's name: at its start (`name-prefix`) or
- *  anywhere else (`name-contains`). Whole words, so "Low" is not found in "Lowell" and "Air"
- *  not in "Fairground Attraction"; see `wordIndexOf` for scripts written without spaces. */
+ *  anywhere else (`name-contains`). Whole words, so "Tide" is not found in "Tidewell" and "Oar"
+ *  not in "Boardwalk Revue"; see `wordIndexOf` for scripts written without spaces. */
 function tierOf(candidate: TicketmasterAttraction, artistName: string): NameTier | null {
 	if (isSameTicketmasterArtistName(candidate.name, artistName)) return 'exact-name';
 	const name = foldName(candidate.name);

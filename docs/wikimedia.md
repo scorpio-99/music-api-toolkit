@@ -158,8 +158,8 @@ The factory throws `ConfigError` (`provider: 'wikimedia'`, message prefixed `wik
   inside `limits`, `throttle`, `stallBreaker` and `slowRequest`; the message lists the known ones);
 - a missing or non-compliant User-Agent, a browser-like or HTTP-library string (see
   [core.md](core.md)), and no `fetch` in the runtime;
-- `null` for any option or field (leave it out for the default), and a `limits`, `throttle` or
-  `slowRequest` that is not an object (`slowRequest` may be `false`);
+- `null` for any option or field (leave it out for the default), a `logger` that is not an object,
+  and a `limits`, `throttle` or `slowRequest` that is not an object (`slowRequest` may be `false`);
 - an invalid value: the concurrencies are positive integers; the two budgets and `maxConcurrent`
   positive integers or `false`; `minIntervalMs` and the `throttle` and `slowRequest` durations
   non-negative numbers; `timeoutMs` and `throttle.maxPauseMs` positive numbers; `maxQueueMs` a
@@ -311,7 +311,7 @@ for Action API URLs. It is never read as "has none".
 
 **403 starts no pause.** It means the client is refused, usually for its User-Agent, which waiting
 does not fix. The message says to check the User-Agent. Whether Wikimedia also answers bursts
-with 403 is not something the policy as read says (see
+with 403 is not something the policy as read says, and the message does not claim it (see
 [Unverified against the live API](#unverified-against-the-live-api)).
 
 **Timeouts name the host.** A `TimeoutError` from this client names the host that did not answer.

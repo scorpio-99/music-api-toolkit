@@ -105,6 +105,8 @@ describe('classifyWikimediaResponse', () => {
 	it('hints at the User-Agent on a 403', () => {
 		const verdict = classifyWikimediaResponse(REST, response(403));
 		expect(verdict.kind === 'failed' && verdict.error.message).toContain('User-Agent');
+		// The policy names a missing or generic User-Agent; any other cause is unverified.
+		expect(verdict.kind === 'failed' && verdict.error.message).not.toMatch(/burst/i);
 	});
 
 	it('reads 429 and 503 as throttle answers with their Retry-After', () => {

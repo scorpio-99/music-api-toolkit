@@ -388,9 +388,9 @@ describe('an orphan add-on at a venue without a name', () => {
 describe('what counts as an upsell listing', () => {
 	it('keeps a concert whose title holds a marker word: two programmes of one orchestra on one day', () => {
 		const acts = ['Harborview Symphony'];
-		const mahler = listing('E1', 'Mahler 5', { acts });
-		const bach = listing('E2', 'Bach: Orchestral Suites', { acts });
-		const collapsed = collapseTicketmasterUpsells([mahler, bach]);
+		const symphony = listing('E1', 'Arvelin 5', { acts });
+		const suites = listing('E2', 'Velmar: Orchestral Suites', { acts });
+		const collapsed = collapseTicketmasterUpsells([symphony, suites]);
 		expect(collapsed.map((entry) => entry.id)).toEqual(['E1', 'E2']);
 		expect(collapsed[0]?.packages).toBeUndefined();
 		expect(collapsed[1]?.isPackageListing).toBeUndefined();

@@ -27,7 +27,7 @@ const matches = patternMatches;
 const BILLING_BREAK = /\s[-\u2013\u2014](?=\s)|\||[()[\]]/;
 
 /** The parts of a billed name: split at `|`, at a dash between spaces, and around
- *  parentheses and brackets. A colon does not split ("Bach: Orchestral Suites" is a title). */
+ *  parentheses and brackets. A colon does not split ("Velmar: Orchestral Suites" is a title). */
 function billingSegments(name: string): string[] {
 	return name
 		.split(BILLING_BREAK)
@@ -44,7 +44,7 @@ function globalOf(pattern: RegExp): RegExp {
  * Whether an event name bills an upsell: the marker stands in a billing segment of its own
  * ("Nova Lark | VIP Packages", "Box Seats - Nova Lark", "Backstage Tour (Ticket not
  * included)"), or the name is nothing but marker words ("VIP Packages"). A marker inside a
- * title is not enough: "Bach: Orchestral Suites" and "Premium Sake Night with DJ Suite" are
+ * title is not enough: "Velmar: Orchestral Suites" and "Premium Sake Night with DJ Suite" are
  * concerts, and a concert taken for an upsell is folded away or flagged.
  */
 export function isTicketmasterUpsellName(

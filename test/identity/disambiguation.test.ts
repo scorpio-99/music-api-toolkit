@@ -247,7 +247,7 @@ describe('same-name groups', () => {
 			'1': { qid: 'Q9000001', sitelinkCount: 3 },
 			'2': { qid: 'Q9000001', sitelinkCount: 3 },
 		});
-		const artists = [entry('1', 'Beyonce\u0301'), entry('2', 'Beyonc\u00e9')];
+		const artists = [entry('1', 'Noe\u0301lie'), entry('2', 'No\u00e9lie')];
 		// The same artist under two encodings of one name: a fragment, dropped.
 		expect(await disambiguateIdentitySameNameWith(artists, lookup)).toEqual([artists[0]]);
 

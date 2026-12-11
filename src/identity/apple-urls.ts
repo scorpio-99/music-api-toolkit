@@ -34,7 +34,7 @@ const APPLE_ARTIST_ID_PATTERN = /^\d+$/;
  * be a safe integer: above 2^53 it has already lost digits, so pass such ids as strings.
  */
 export function assertAppleArtistId(value: unknown): string {
-	if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+	if (typeof value === 'number' && Number.isInteger(value) && value > Number.MAX_SAFE_INTEGER) {
 		throw new TypeError('identity: an Apple Music artist id above 2^53 must be passed as a string.');
 	}
 	const id = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';

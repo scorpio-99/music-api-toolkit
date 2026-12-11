@@ -10,7 +10,8 @@ export function isWikidataQid(value: unknown): value is string {
 }
 
 export function assertQid(value: unknown): asserts value is string {
-	if (!isWikidataQid(value)) throw new TypeError('wikidata: expected a Wikidata item id such as "Q42".');
+	if (!isWikidataQid(value))
+		throw new TypeError('wikidata: expected a Wikidata item id such as "Q1000001".');
 }
 
 export function assertProperty(value: unknown): asserts value is string {

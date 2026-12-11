@@ -13,6 +13,16 @@ interface Looked {
 
 const SAME_NAME_FIELDS: readonly string[] = ['dropUnresolved'];
 
+/** The fields the bridge's `disambiguateSameName` reads: the clean-up's own and the read
+ *  options of its searches. */
+export const BRIDGE_SAME_NAME_FIELDS: readonly string[] = [
+	...SAME_NAME_FIELDS,
+	'priority',
+	'refresh',
+	'ticket',
+	'maxQueueMs',
+];
+
 function invalidOption(message: string): never {
 	throw new TypeError(`identity: ${message}`);
 }
@@ -51,15 +61,19 @@ export async function disambiguateIdentitySameNameWith<T extends IdentitySameNam
 	lookup: (appleArtistId: string) => Promise<WikidataExternalIdMatch | null>,
 	options?: IdentitySameNameOptions<T>,
 ): Promise<readonly T[]> {
-	if (options !== undefined) {
-		if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-			invalidOption(
-				`\`options\` must be an object, got ${Array.isArray(options) ? 'an array' : shownValue(options)}.`,
-			);
-		}
-		assertKnownFields(invalidOption, '', options, SAME_NAME_FIELDS);
-	}
+	assertSameNameOptions(options, SAME_NAME_FIELDS);
 	return disambiguateWith(artists, lookup, options?.dropUnresolved);
+}
+
+/** `TypeError` for options that are no object or carry a field outside `fields`. */
+export function assertSameNameOptions(options: unknown, fields: readonly string[]): void {
+	if (options === undefined) return;
+	if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+		invalidOption(
+			`\`options\` must be an object, got ${Array.isArray(options) ? 'an array' : shownValue(options)}.`,
+		);
+	}
+	assertKnownFields(invalidOption, '', options, fields);
 }
 
 /** The clean-up itself, for options already read (the bridge's method takes its read options

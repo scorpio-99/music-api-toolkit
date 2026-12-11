@@ -44,14 +44,14 @@ function candidates(...names: string[]): TicketmasterAttraction[] {
 
 describe('wordIndexOf', () => {
 	it('finds a name only as whole words in Latin script, diacritics folded', () => {
-		expect(found('Low Tide Orchestra', 'Low')).toBe(0);
-		expect(found('Lowell', 'Low')).toBe(-1);
-		expect(found('Slowdive', 'Low')).toBe(-1);
-		expect(found('Fairground Attraction', 'Air')).toBe(-1);
-		expect(found('The Air Show', 'Air')).toBe(4);
-		expect(found('Café Tacvba en vivo', 'Cafe Tacvba')).toBe(0);
-		expect(found('Sigrún Live', 'Sigrun')).toBe(0);
-		expect(found('Sigrúnarson', 'Sigrun')).toBe(-1);
+		expect(found('Tide Pool Orchestra', 'Tide')).toBe(0);
+		expect(found('Tidewell', 'Tide')).toBe(-1);
+		expect(found('Riptides', 'Tide')).toBe(-1);
+		expect(found('Boardwalk Revue', 'Oar')).toBe(-1);
+		expect(found('The Oar Show', 'Oar')).toBe(4);
+		expect(found('Café Morvela en vivo', 'Cafe Morvela')).toBe(0);
+		expect(found('Hjalrún Live', 'Hjalrun')).toBe(0);
+		expect(found('Hjalrúnarson', 'Hjalrun')).toBe(-1);
 	});
 
 	it('takes punctuation and other separators as word edges', () => {
@@ -62,9 +62,9 @@ describe('wordIndexOf', () => {
 	});
 
 	it('finds a name only as whole words in Cyrillic and Greek', () => {
-		expect(found('Кино в концерте', 'Кино')).toBe(0);
-		expect(found('Кинотеатр', 'Кино')).toBe(-1);
-		expect(found('Ночь Кино', 'кино')).toBe(5);
+		expect(found('Пример в концерте', 'Пример')).toBe(0);
+		expect(found('Примерка', 'Пример')).toBe(-1);
+		expect(found('Ночь Пример', 'пример')).toBe(5);
 		expect(found('Άλφα Βήτα', 'Βήτα')).toBe(5);
 		expect(found('Αλφαβήτα', 'Βήτα')).toBe(-1);
 	});
@@ -85,40 +85,40 @@ describe('wordIndexOf', () => {
 	});
 
 	it('looks past an occurrence inside a word for a later whole-word one', () => {
-		expect(found('Lowlands Low', 'Low')).toBe(9);
+		expect(found('Tidelands Tide', 'Tide')).toBe(10);
 	});
 });
 
 describe('the name tiers of matchTicketmasterAttraction', () => {
 	it('never takes an artist name found inside another word', () => {
-		expect(matchTicketmasterAttraction(candidates('Slowdive', 'Lowell'), { name: 'Low' }, [])).toBeNull();
 		expect(
-			matchTicketmasterAttraction(candidates('Fairground Attraction'), { name: 'Air' }, []),
+			matchTicketmasterAttraction(candidates('Riptides', 'Tidewell'), { name: 'Tide' }, []),
 		).toBeNull();
-		expect(matchTicketmasterAttraction(candidates('Yesterday Kids'), { name: 'Yes' }, [])).toBeNull();
+		expect(matchTicketmasterAttraction(candidates('Boardwalk Revue'), { name: 'Oar' }, [])).toBeNull();
+		expect(matchTicketmasterAttraction(candidates('Embertown Kids'), { name: 'Ember' }, [])).toBeNull();
 	});
 
 	it('still takes the name as whole words at the start and inside', () => {
 		expect(
-			matchTicketmasterAttraction(candidates('Low and the Tides'), { name: 'Low' }, [])?.matchedBy,
+			matchTicketmasterAttraction(candidates('Tide and the Larks'), { name: 'Tide' }, [])?.matchedBy,
 		).toBe('name-prefix');
 		expect(
-			matchTicketmasterAttraction(candidates('An Evening with Low'), { name: 'Low' }, [])?.matchedBy,
+			matchTicketmasterAttraction(candidates('An Evening with Tide'), { name: 'Tide' }, [])?.matchedBy,
 		).toBe('name-contains');
 	});
 
 	it('works the same for Cyrillic, CJK and accented names', () => {
-		expect(matchTicketmasterAttraction(candidates('Кинотеатр'), { name: 'Кино' }, [])).toBeNull();
+		expect(matchTicketmasterAttraction(candidates('Примерка'), { name: 'Пример' }, [])).toBeNull();
 		expect(
-			matchTicketmasterAttraction(candidates('Кино и друзья'), { name: 'Кино' }, [])?.matchedBy,
+			matchTicketmasterAttraction(candidates('Пример и друзья'), { name: 'Пример' }, [])?.matchedBy,
 		).toBe('name-prefix');
 		expect(matchTicketmasterAttraction(candidates('星野バンド'), { name: '星野' }, [])?.matchedBy).toBe(
 			'name-prefix',
 		);
 		expect(
-			matchTicketmasterAttraction(candidates('Sigrún Ensemble'), { name: 'Sigrun' }, [])?.matchedBy,
+			matchTicketmasterAttraction(candidates('Hjalrún Ensemble'), { name: 'Hjalrun' }, [])?.matchedBy,
 		).toBe('name-prefix');
-		expect(matchTicketmasterAttraction(candidates('Sigrúnarson'), { name: 'Sigrún' }, [])).toBeNull();
+		expect(matchTicketmasterAttraction(candidates('Hjalrúnarson'), { name: 'Hjalrún' }, [])).toBeNull();
 	});
 
 	it('answers null for an empty or blank artist name', () => {
@@ -223,13 +223,13 @@ describe('discriminative genre markers', () => {
 describe('the upsell collapse, whole words', () => {
 	it('does not fold a listing onto a standard whose headliner is only part of a word in it', () => {
 		const standard = toTicketmasterEvent(
-			rawEvent({ id: 'S', name: 'Air', attractions: [rawAttraction({ id: 'AIR', name: 'Air' })] }),
+			rawEvent({ id: 'S', name: 'Oar', attractions: [rawAttraction({ id: 'OAR', name: 'Oar' })] }),
 		);
 		const upsell = toTicketmasterEvent(
 			rawEvent({
 				id: 'U',
-				name: 'Fairground Night | VIP Packages',
-				attractions: [rawAttraction({ id: 'FG', name: 'Fairground Night' })],
+				name: 'Boardwalk Night | VIP Packages',
+				attractions: [rawAttraction({ id: 'FG', name: 'Boardwalk Night' })],
 			}),
 		);
 		const collapsed = collapseTicketmasterUpsells([standard, upsell]);

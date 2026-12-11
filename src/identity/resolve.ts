@@ -199,7 +199,7 @@ export async function resolveEntityLinks(
 	qid: string,
 	read: WikidataReadOptions,
 ): Promise<IdentityArtistLinksResult> {
-	if (!isWikidataQid(qid)) throw new TypeError('identity: expected a Wikidata item id such as "Q42".');
+	if (!isWikidataQid(qid)) throw new TypeError('identity: expected a Wikidata item id such as "Q1000001".');
 	const result = await cachedLinks(
 		context,
 		entityLinksKey(context.configTag, qid),

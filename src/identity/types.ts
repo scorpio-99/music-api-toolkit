@@ -327,7 +327,8 @@ export interface IdentityBridge {
 	 *
 	 * One cached Apple id search per entry of a colliding group, Wikidata only. `priority`
 	 * and `refresh` apply to those searches; with `refresh` a search that fails leaves its
-	 * entry unidentified, like any failed lookup here.
+	 * entry unidentified, like any failed lookup here. Rejects with `TypeError` for options
+	 * that are no object or carry a field other than `dropUnresolved` and the read options.
 	 */
 	disambiguateSameName<T extends IdentitySameNameCandidate>(
 		artists: readonly T[],

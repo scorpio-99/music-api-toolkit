@@ -155,6 +155,54 @@ describe('every factory refuses an option it does not read', () => {
 		},
 	);
 
+	/** Where `null` is a documented value of its own rather than "the default". */
+	const NULL_IS_A_VALUE = new Set(['ticketmaster segmentId', 'ticketmaster tributePattern']);
+
+	/** The fields a factory names in its unknown-option message, at the top or inside `group`. */
+	function optionsOf(create: (extra: Record<string, unknown>) => unknown, group?: string): string[] {
+		const extra = group === undefined ? { cacheTtl: 5 } : { [group]: { cacheTtl: 5 } };
+		const listed = /the options are (.+)\.$/.exec(messageOf(() => create(extra)))?.[1];
+		expect(listed).toBeDefined();
+		return (listed as string).split(', ');
+	}
+
+	it.each(Object.keys(factories))(
+		'%s: null is refused with ConfigError for every option and every field of a group',
+		(name) => {
+			const create = factories[name] as (extra: Record<string, unknown>) => unknown;
+			const groups = GROUPS.filter(([module]) => module === name).map(([, group]) => group as string);
+			const configs = [
+				...optionsOf(create)
+					.filter((option) => !NULL_IS_A_VALUE.has(`${name} ${option}`))
+					.map((option) => [option, { [option]: null }] as const),
+				...groups.flatMap((group) =>
+					optionsOf(create, group).map(
+						(field) => [`${group}.${field}`, { [group]: { [field]: null } }] as const,
+					),
+				),
+			];
+			expect(configs.length).toBeGreaterThan(groups.length);
+			for (const [option, extra] of configs) {
+				let message: string;
+				try {
+					message = messageOf(() => create(extra));
+				} catch {
+					throw new Error(`${name}: \`${option}: null\` was accepted`);
+				}
+				// The User-Agent refusal names the header, as it does for every other wrong value.
+				expect(message, option).toContain(option === 'userAgent' ? 'User-Agent' : `\`${option}\``);
+			}
+		},
+	);
+
+	it.each(Object.keys(factories))('%s: a logger that is no object is refused', (name) => {
+		const create = factories[name] as (extra: Record<string, unknown>) => unknown;
+		for (const logger of [null, 'console', 5, true]) {
+			expect(messageOf(() => create({ logger }))).toMatch(new RegExp(`^${name}: \`logger\` must `));
+		}
+		expect(() => create({ logger: { debug() {}, warn() {} } })).not.toThrow();
+	});
+
 	it('core: createMemoryCache', () => {
 		expect(() => createMemoryCache()).not.toThrow();
 		expect(() => createMemoryCache({ maxEntries: 1, maxStaleMs: 1 })).not.toThrow();
@@ -408,6 +456,7 @@ describe('comments state what the verified provider terms say, or what this libr
 		/Apple's terms (?:ask|want)/,
 		/licence requires/i,
 		/a preview needs/i,
+		/bursting|to bursts/i,
 	];
 
 	it.each(OVERSTATED)('%s is not claimed in src/', (pattern) => {

@@ -132,7 +132,8 @@ Details:
 
 An invalid option throws `ConfigError` (`provider: 'identity'`) when the bridge is created: an
 unknown option (at the top level or inside `ttl`, `musicbrainz` included: the option is
-`musicBrainz`), a missing `wikidata` client, `null` for any option, a `languages` or
+`musicBrainz`), a missing `wikidata` client, `null` for any option or `ttl` field, a `logger` that
+is not an object, a `languages` or
 `appleStorefronts` list that is empty or holds anything but edition codes or two-letter
 storefront codes, a `homeWikiByCountry` entry that is not item id → edition code, a `ttl` field
 that is negative or not a number, a `staleOnError` that is not one of its three values, an

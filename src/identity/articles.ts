@@ -93,6 +93,6 @@ export async function getEntityArticleTitles(
 	qid: string,
 	options: IdentityReadOptions | undefined,
 ): Promise<IdentityArticleTitles | null> {
-	if (!isWikidataQid(qid)) throw new TypeError('identity: expected a Wikidata item id such as "Q42".');
+	if (!isWikidataQid(qid)) throw new TypeError('identity: expected a Wikidata item id such as "Q1000001".');
 	return titlesOfItem(context, qid, partsReadOf(options));
 }
