@@ -17,8 +17,8 @@ import {
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = at('2026-10-26T12:00:00Z');
-const EN: WikipediaArticle = { lang: 'en', title: 'The Example Band' };
-const DE: WikipediaArticle = { lang: 'de', title: 'Beispielband' };
+const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
+const DE: WikipediaArticle = { language: 'de', title: 'Beispielband' };
 const MONTHS = pageviewAnswer([
 	['20260701', 100],
 	['20260801', 1000],
@@ -402,7 +402,7 @@ describe('stale answers of the biography and of the stored total', () => {
 			staleOnError: 'reads',
 			ttl: { maxStaleMs: 9 * DAY },
 		});
-		const missing = { lang: 'en', title: 'Missing Example' };
+		const missing = { language: 'en', title: 'Missing Example' };
 		const text = await wikipedia.getBiography(EN);
 		expect(await wikipedia.getBiography(missing)).toBeNull();
 		await wikipedia.getPageviewTotal([EN], { totalStore: 'total' });

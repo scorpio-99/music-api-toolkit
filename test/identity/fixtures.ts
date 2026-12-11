@@ -248,7 +248,7 @@ export function createWorld(routes: Routes, options: WorldOptions = {}): World {
 	});
 	const bridge = createIdentityBridge({
 		wikidata,
-		musicbrainz: options.musicbrainz === false ? undefined : musicbrainz,
+		musicBrainz: options.musicbrainz === false ? undefined : musicbrainz,
 		cache,
 		logger: { debug: () => {}, warn: (message) => warnings.push(message) },
 		...options.bridge,

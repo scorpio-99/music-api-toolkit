@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
 	cleanWikipediaBiographyExtract,
 	wikipediaArticleUrl,
-	wikipediaDeBiographyCleanup,
-	wikipediaEnBiographyCleanup,
+	WIKIPEDIA_DE_BIOGRAPHY_CLEANUP,
+	WIKIPEDIA_EN_BIOGRAPHY_CLEANUP,
 	type WikipediaCleanExtractOptions,
 } from '../../src/wikipedia/index';
 
@@ -83,8 +83,8 @@ const ADVERSARIAL: Record<string, string> = {
 
 const RULES: Record<string, WikipediaCleanExtractOptions> = {
 	'no rules': {},
-	'the English preset': { rules: wikipediaEnBiographyCleanup },
-	'the German preset': { rules: wikipediaDeBiographyCleanup },
+	'the English preset': { rules: WIKIPEDIA_EN_BIOGRAPHY_CLEANUP },
+	'the German preset': { rules: WIKIPEDIA_DE_BIOGRAPHY_CLEANUP },
 	'words of its own': {
 		rules: {
 			pronunciationWords: ['pronunciation', 'listen'],

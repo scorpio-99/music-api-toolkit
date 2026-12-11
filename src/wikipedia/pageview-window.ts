@@ -1,3 +1,5 @@
+import { DAY_MS } from '../core/internal';
+import { assertCallOptions } from './arguments';
 import type { WikipediaPageviewWindow, WikipediaResolvedPageviewWindow } from './types';
 
 /** First day the per-article pageview data exists. */
@@ -6,11 +8,12 @@ export const WIKIPEDIA_PAGEVIEWS_FIRST_DAY = '20150701';
 export const DEFAULT_MONTH_PUBLISH_LAG_DAYS = 3;
 export const DEFAULT_DAY_PUBLISH_LAG_DAYS = 2;
 
-const DAY_MS = 86_400_000;
 const FIRST_DAY_MS = Date.UTC(2015, 6, 1);
 /** The largest distance from the epoch a `Date` holds, in ms. */
 const MAX_DATE_MS = 8.64e15;
 const DAY_FORMAT = /^\d{8}$/;
+
+const LAG_FIELDS: readonly string[] = ['monthPublishLagDays', 'dayPublishLagDays'];
 
 function pad2(value: number): string {
 	return String(value).padStart(2, '0');
@@ -75,13 +78,16 @@ function ordered(
  * early it yields a short series that would then be cached. Daily windows end
  * `dayPublishLagDays` before today for the same reason.
  *
- * Throws `RangeError` for a count below 1, a malformed date or a start after the end.
+ * `lags`: `monthPublishLagDays` (default 3) and `dayPublishLagDays` (default 2), as on
+ * `WikipediaPageviewDefaults`. Throws `RangeError` for a count below 1, a malformed date or a
+ * start after the end, `TypeError` for an unknown field of `lags`.
  */
 export function resolveWikipediaPageviewWindow(
 	window: WikipediaPageviewWindow,
 	now: number,
-	lags?: { monthPublishLagDays?: number; dayPublishLagDays?: number },
+	lags?: { monthPublishLagDays?: number | undefined; dayPublishLagDays?: number | undefined },
 ): WikipediaResolvedPageviewWindow {
+	assertCallOptions('lags', lags, LAG_FIELDS);
 	if (typeof now !== 'number' || !(Math.abs(now) <= MAX_DATE_MS)) {
 		throw new RangeError('wikipedia: `now` must be a time in epoch milliseconds.');
 	}

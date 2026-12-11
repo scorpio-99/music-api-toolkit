@@ -1,6 +1,8 @@
 import {
+	ParseError,
 	createQueueTicket,
 	isQueueTicket,
+	queueBound,
 	type Cache,
 	type Logger,
 	type StaleAnswerEvent,
@@ -13,8 +15,17 @@ import type {
 	WikipediaPageviewAgent,
 	WikipediaPageviewWindow,
 	WikipediaReadOptions,
-	WikipediaTtlConfig,
 } from './types';
+
+/** The module's short name on its errors and stale events. */
+export const WIKIPEDIA_PROVIDER = 'wikipedia';
+
+/** An ok answer that is not the document the read promises (a body without the page entry, a
+ *  pageview body without its item list): a failure, never a miss, so it is never cached. `url`
+ *  is the request's URL or the endpoint's. */
+export function malformedAnswer(message: string, url: string): ParseError {
+	return new ParseError(`${WIKIPEDIA_PROVIDER}: ${message}`, { provider: WIKIPEDIA_PROVIDER, url });
+}
 
 interface ResolvedBiographyOptions {
 	maxChars: number;
@@ -36,12 +47,25 @@ interface ResolvedPageviewDefaults {
 	totalStore: 'series' | 'total';
 }
 
+/** The cache lifetimes with their defaults applied; `0`: fetched, never stored. */
+interface ResolvedTtl {
+	biographyMs: number;
+	biographyMissMs: number;
+	pageviewsMonthlyMs: number;
+	pageviewsDailyMs: number;
+	maxStaleMs: number;
+}
+
 /** What of a call's options every request of the call carries. */
 export interface WikipediaCallRead {
 	refresh: boolean;
 	/** The options of each Wikimedia request: the call's priority, its ONE ticket and its
 	 *  queue bound. */
 	request: WikimediaReadOptions;
+}
+
+function invalidArgument(message: string): never {
+	throw new RangeError(`${WIKIPEDIA_PROVIDER}: ${message}`);
 }
 
 /**
@@ -56,20 +80,11 @@ export function callReadOf(options: WikipediaReadOptions | undefined): Wikipedia
 		throw new TypeError('wikipedia: `ticket` must be a ticket from `createQueueTicket`.');
 	}
 	const maxQueueMs = options?.maxQueueMs;
-	if (
-		maxQueueMs !== undefined &&
-		maxQueueMs !== false &&
-		!(typeof maxQueueMs === 'number' && maxQueueMs > 0)
-	) {
-		throw new RangeError(
-			`wikipedia: \`maxQueueMs\` must be a positive number or false, got ${String(maxQueueMs)}.`,
-		);
-	}
 	const request: WikimediaReadOptions = {
 		priority: options?.priority,
 		ticket: ticket ?? createQueueTicket(),
 	};
-	if (maxQueueMs !== undefined) request.maxQueueMs = maxQueueMs;
+	if (maxQueueMs !== undefined) request.maxQueueMs = queueBound(invalidArgument, 'maxQueueMs', maxQueueMs);
 	return { refresh: options?.refresh === true, request };
 }
 
@@ -82,7 +97,7 @@ export interface WikipediaContext {
 	languages: readonly string[];
 	biography: ResolvedBiographyOptions;
 	pageviews: ResolvedPageviewDefaults;
-	ttl: WikipediaTtlConfig;
+	ttl: ResolvedTtl;
 	staleOnError: StaleOnError;
 	onStale: ((event: StaleAnswerEvent) => unknown) | undefined;
 	now: () => number;

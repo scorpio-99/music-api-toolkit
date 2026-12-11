@@ -136,7 +136,7 @@ describe('the essential read goes first (Action lane, one request at a time)', (
 		expect(value).toMatchObject({
 			status: 'found',
 			partial: true,
-			links: { wikidataQid: Q1, titles: { en: NAME } },
+			links: { qid: Q1, titles: { en: NAME } },
 		});
 		expect(world.sent.map((request) => request.kind).slice(0, 2)).toEqual(['search', 'sitelinks']);
 	});
@@ -197,7 +197,7 @@ describe('one ticket and one queue bound per call', () => {
 		return world;
 	}
 	const NAME_ROUTE = {
-		musicBrainz: 'when-unbridged-or-no-mbid',
+		musicBrainzMode: 'when-unbridged-or-no-mbid',
 		allowNameMatch: true,
 		artistName: NAME,
 	} as const;
@@ -376,7 +376,7 @@ describe('the default cache', () => {
 		await expect(bridge.resolveArtistLinks(APPLE_ID)).resolves.toMatchObject({
 			status: 'found',
 			stale: true,
-			links: { wikidataQid: Q1 },
+			links: { qid: Q1 },
 		});
 	});
 

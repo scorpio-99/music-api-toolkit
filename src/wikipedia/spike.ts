@@ -1,3 +1,5 @@
+import { DAY_MS } from '../core/internal';
+import { assertCallOptions } from './arguments';
 import { formatDay, parseDay } from './pageview-window';
 import type { WikipediaPageviewSeries, WikipediaPageviewSpike, WikipediaPageviewSpikeOptions } from './types';
 
@@ -8,8 +10,6 @@ export interface ResolvedSpikeOptions {
 	minRecentDailyAverage: number;
 	minDaysWithData: number;
 }
-
-const DAY_MS = 86_400_000;
 
 /**
  * Days `getPageviewSpike` reads IN FRONT of the baseline unless the call names `leadInDays`.
@@ -46,6 +46,14 @@ function threshold(name: string, value: number): number {
 	}
 	return value;
 }
+
+const SPIKE_FIELDS: readonly string[] = [
+	'recentDays',
+	'baselineDays',
+	'minRatio',
+	'minRecentDailyAverage',
+	'minDaysWithData',
+];
 
 /** Days with data asked for unless the call names `minDaysWithData`: half of the periods
  *  (rounded up), at most this. */
@@ -112,6 +120,7 @@ export function measureWikipediaPageviewSpike(
 	series: readonly WikipediaPageviewSeries[],
 	options?: WikipediaPageviewSpikeOptions,
 ): WikipediaPageviewSpike | null {
+	assertCallOptions('options', options, SPIKE_FIELDS);
 	return measureResolvedSpike(series, resolveSpikeOptions(options));
 }
 

@@ -169,7 +169,7 @@ describe('getArticleTitles', () => {
 		world.musicbrainz.onRelations = () => [wikidataRelation(Q2)];
 
 		await expect(world.bridge.getArticleTitles(APPLE_ID)).resolves.toBeNull();
-		await world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainz: 'when-unbridged' });
+		await world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainzMode: 'when-unbridged' });
 		expect(world.musicbrainz.lookups).toHaveLength(1);
 
 		await expect(world.bridge.getArticleTitles(APPLE_ID)).resolves.toEqual({

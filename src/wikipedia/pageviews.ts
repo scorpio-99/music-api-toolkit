@@ -1,7 +1,12 @@
 import { deepFreeze, wrapWithStaleOnError } from '../core/internal';
-import { articleId, normalizeArticle, pageviewTitleSegment } from './article';
-import { callReadOf, type WikipediaCallRead, type WikipediaContext } from './context';
-import { WikipediaResponseError } from './errors';
+import { articleId, editionOf, normalizeArticle, normalizeTitle, pageviewTitleSegment } from './article';
+import {
+	WIKIPEDIA_PROVIDER,
+	callReadOf,
+	malformedAnswer,
+	type WikipediaCallRead,
+	type WikipediaContext,
+} from './context';
 import { pageviewTotalKey, pageviewsKey } from './keys';
 import { resolveWikipediaPageviewWindow } from './pageview-window';
 import { measureResolvedSpike, resolveSpikeLeadInDays, resolveSpikeOptions } from './spike';
@@ -16,6 +21,7 @@ import type {
 	WikipediaPageviewSpikeReadOptions,
 	WikipediaPageviewTotal,
 	WikipediaResolvedPageviewWindow,
+	WikipediaTitles,
 } from './types';
 
 const ACCESS: readonly string[] = ['all-access', 'desktop', 'mobile-web', 'mobile-app'];
@@ -98,7 +104,7 @@ async function fetchSeries(
 ): Promise<WikipediaPageviewSeries> {
 	const { window, access, agent } = read;
 	const url =
-		`https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/${article.lang}.wikipedia` +
+		`https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/${article.language}.wikipedia` +
 		`/${access}/${agent}/${pageviewTitleSegment(article.title)}` +
 		`/${window.granularity}/${window.start}/${window.end}`;
 	// Only a 404 arrives as `null`: the endpoint's answer for a title without data in the
@@ -112,7 +118,7 @@ async function fetchSeries(
 	if (data !== null) {
 		const items: unknown = data?.items;
 		if (!Array.isArray(items)) {
-			throw new WikipediaResponseError('wikipedia: the pageview answer carries no item list');
+			throw malformedAnswer('the pageview answer carries no item list', url);
 		}
 		for (const item of items as PageviewItem[]) {
 			// "YYYYMMDDHH"; an item without a readable day cannot be placed.
@@ -140,7 +146,7 @@ async function readSeries(
 	const series = await wrapWithStaleOnError<WikipediaPageviewSeries>(
 		context.cache,
 		pageviewsKey(
-			article.lang,
+			article.language,
 			article.title,
 			access,
 			agent,
@@ -158,7 +164,7 @@ async function readSeries(
 			refresh: call.refresh,
 			staleOnError: context.staleOnError,
 			maxStaleMs: context.ttl.maxStaleMs,
-			provider: 'wikipedia',
+			provider: WIKIPEDIA_PROVIDER,
 			kind: 'pageviews',
 			// "No data for this title" is no evidence once the source cannot be asked.
 			isMiss: (stored) => stored.points.length === 0,
@@ -182,7 +188,7 @@ function readTotal(
 	return wrapWithStaleOnError<number>(
 		context.cache,
 		pageviewTotalKey(
-			article.lang,
+			article.language,
 			article.title,
 			access,
 			agent,
@@ -196,7 +202,7 @@ function readTotal(
 			refresh: call.refresh,
 			staleOnError: context.staleOnError,
 			maxStaleMs: context.ttl.maxStaleMs,
-			provider: 'wikipedia',
+			provider: WIKIPEDIA_PROVIDER,
 			kind: 'pageview-total',
 			isMiss: (stored) => stored === 0,
 			onStale: context.onStale,
@@ -204,13 +210,42 @@ function readTotal(
 	);
 }
 
-/** The distinct articles in input order, each validated before any request is sent. The same
- *  edition with two different titles is two articles. */
-function distinct(articles: readonly WikipediaArticle[]): WikipediaArticle[] {
-	if (!Array.isArray(articles)) throw new TypeError('wikipedia: `articles` is an array of articles.');
+function has(object: object, key: string): boolean {
+	return Object.prototype.hasOwnProperty.call(object, key);
+}
+
+/** One article per entry of a titles table, in key order. A key is read as the edition it
+ *  names (`nb` as `no`); when the table also holds that edition's own key, that entry wins and
+ *  the alias is skipped, so one edition is never counted twice. A `null` or `undefined` title
+ *  is no article. */
+function articlesOfTitles(table: WikipediaTitles): WikipediaArticle[] {
+	const { titles } = table;
+	if (typeof titles !== 'object' || titles === null || Array.isArray(titles)) {
+		throw new TypeError('wikipedia: `titles` is an object of titles by language code.');
+	}
+	const articles: WikipediaArticle[] = [];
+	for (const key of Object.keys(titles)) {
+		const title: unknown = titles[key];
+		if (title === undefined || title === null) continue;
+		const language = editionOf(key);
+		if (language !== key && has(titles, language)) continue;
+		articles.push({ language, title: normalizeTitle(title as string) });
+	}
+	return articles;
+}
+
+/** The distinct articles in input order, each validated before any request is sent: a list,
+ *  or a titles table. The same edition with two different titles is two articles. */
+function distinct(articles: readonly WikipediaArticle[] | WikipediaTitles): WikipediaArticle[] {
+	if (typeof articles !== 'object' || articles === null) {
+		throw new TypeError('wikipedia: `articles` is an array of articles or an object of `titles`.');
+	}
+	const list = Array.isArray(articles)
+		? (articles as readonly WikipediaArticle[])
+		: articlesOfTitles(articles as WikipediaTitles);
 	const seen = new Set<string>();
 	const result: WikipediaArticle[] = [];
-	for (const article of articles as readonly WikipediaArticle[]) {
+	for (const article of list) {
 		const normalized = normalizeArticle(article);
 		const id = articleId(normalized);
 		if (seen.has(id)) continue;
@@ -254,7 +289,7 @@ export async function getPageviews(
 
 export async function getPageviewTotal(
 	context: WikipediaContext,
-	articles: readonly WikipediaArticle[],
+	articles: readonly WikipediaArticle[] | WikipediaTitles,
 	options?: WikipediaPageviewOptions,
 ): Promise<WikipediaPageviewTotal> {
 	const list = distinct(articles);
@@ -263,7 +298,7 @@ export async function getPageviewTotal(
 	const call = callReadOf(options);
 	// No partial sum: it would understate the figure and look like a real one. One edition
 	// after the other, like every read of the metrics endpoints; the first failure ends it.
-	const editions: WikipediaPageviewTotal['editions'] = [];
+	const editions: { article: WikipediaArticle; total: number }[] = [];
 	if (store === 'total') {
 		for (const article of list) {
 			editions.push({
@@ -283,7 +318,7 @@ export async function getPageviewTotal(
 
 export async function getPageviewSpike(
 	context: WikipediaContext,
-	articles: readonly WikipediaArticle[],
+	articles: readonly WikipediaArticle[] | WikipediaTitles,
 	options?: WikipediaPageviewSpikeReadOptions,
 ): Promise<WikipediaPageviewSpike | null> {
 	const spike = resolveSpikeOptions(options);

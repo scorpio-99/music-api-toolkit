@@ -1,8 +1,22 @@
-import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/internal';
+import {
+	ConfigError,
+	DAY_MS,
+	assertKnownFields,
+	configFailure,
+	errorMessage,
+	nonNegativeNumber,
+	optionalObject,
+	orDefault,
+	positiveInteger,
+	resolveCache,
+	resolveStaleOnError,
+	safeLogger,
+	type Fail,
+} from '../core/internal';
 import { editionOf } from './article';
 import { getBiography } from './biography';
-import type { WikipediaContext } from './context';
-import { WIKIPEDIA_PROVIDER } from './errors';
+import { RULE_FIELDS } from './cleanup-presets';
+import { WIKIPEDIA_PROVIDER, type WikipediaContext } from './context';
 import {
 	DEFAULT_CLOSING_MARKS,
 	DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM,
@@ -23,27 +37,19 @@ import {
 } from './pageviews';
 import type { WikipediaBiographyCleanupRules, WikipediaClient, WikipediaClientConfig } from './types';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_LANGUAGES: readonly string[] = ['en'];
 /** The largest `exchars` the extract API takes, per MediaWiki documentation. */
 const DEFAULT_MAX_CHARS = 1200;
+const DEFAULT_BIOGRAPHY_TTL_MS = 7 * DAY_MS;
+const DEFAULT_PAGEVIEWS_MONTHLY_TTL_MS = 7 * DAY_MS;
+const DEFAULT_PAGEVIEWS_DAILY_TTL_MS = DAY_MS;
+const DEFAULT_MAX_STALE_MS = 30 * DAY_MS;
 
-function fail(message: string): never {
-	throw new ConfigError(`wikipedia: ${message}`, { provider: WIKIPEDIA_PROVIDER });
-}
+const fail: Fail = configFailure(WIKIPEDIA_PROVIDER);
 
-function positive(name: string, value: number): number {
-	if (!Number.isFinite(value) || value <= 0) {
-		fail(`\`${name}\` must be a positive number, got ${String(value)}.`);
-	}
-	return value;
-}
-
-function nonNegative(name: string, value: number): number {
-	if (!Number.isFinite(value) || value < 0) {
-		fail(`\`${name}\` must be a non-negative number, got ${String(value)}.`);
-	}
-	return value;
+/** A non-negative number of `name`, its default when left out; `null` is refused. */
+function nonNegativeOption(name: string, value: number | null | undefined, fallback: number): number {
+	return nonNegativeNumber(fail, name, orDefault(fail, name, value, fallback));
 }
 
 const CONFIG_FIELDS: readonly string[] = [
@@ -84,57 +90,31 @@ const TTL_FIELDS: readonly string[] = [
 	'maxStaleMs',
 ];
 
-/** An option under a name the client does not read is a mistake the caller cannot see: the
- *  default would apply without a word. */
-function assertKnownFields(where: string, value: object, known: readonly string[]): void {
-	for (const field of Object.keys(value)) {
-		if (!known.includes(field)) {
-			fail(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
-		}
-	}
-}
-
-/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
-function optionalObject<T extends object>(
-	name: string,
-	value: T | undefined,
-	known: readonly string[],
-): T | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-		fail(`\`${name}\` must be an object.`);
-	}
-	assertKnownFields(`${name}.`, value, known);
-	return value;
-}
-
 /** Runs a check that throws `TypeError`/`RangeError` for call arguments and reports it as the
  *  configuration error it is at construction. */
 function configured<T>(name: string, check: () => T): T {
 	try {
 		return check();
 	} catch (error) {
-		const reason = error instanceof Error ? error.message : String(error);
-		throw new ConfigError(`wikipedia: \`${name}\`: ${reason.replace(/^wikipedia: /, '')}`, {
+		throw new ConfigError(`wikipedia: \`${name}\`: ${errorMessage(error).replace(/^wikipedia: /, '')}`, {
 			provider: WIKIPEDIA_PROVIDER,
 			cause: error,
 		});
 	}
 }
 
-const RULE_FIELDS: readonly string[] = [
-	'pronunciationWords',
-	'parentheticalWords',
-	'parentheticalPrefixes',
-	'transform',
-];
 const RULE_LISTS = ['pronunciationWords', 'parentheticalWords', 'parentheticalPrefixes'] as const;
 
 /** One entry of `biography.cleanup`, checked: a rule the clean-up cannot read would never
  *  apply, without a word. */
 function checkedRules(key: string, rules: unknown): WikipediaBiographyCleanupRules {
 	const name = `biography.cleanup.${key}`;
-	const checked = optionalObject(name, rules as WikipediaBiographyCleanupRules | undefined, RULE_FIELDS);
+	const checked = optionalObject(
+		fail,
+		name,
+		rules as WikipediaBiographyCleanupRules | undefined,
+		RULE_FIELDS,
+	);
 	if (checked === undefined) fail(`\`${name}\` must be an object of rules.`);
 	for (const field of RULE_LISTS) {
 		const list: unknown = checked[field];
@@ -177,31 +157,32 @@ function cleanupByEdition(
  * Wikidata sitelinks. All state lives in the returned client.
  */
 export function createWikipediaClient(config: WikipediaClientConfig): WikipediaClient {
-	const wikimedia = config?.wikimedia;
+	const wikimedia = (config as Partial<WikipediaClientConfig> | null | undefined)?.wikimedia;
 	if (typeof wikimedia?.action !== 'function' || typeof wikimedia?.getJson !== 'function') {
 		fail('`wikimedia` is required: pass the client from `createWikimediaClient`.');
 	}
-	assertKnownFields('', config, CONFIG_FIELDS);
-	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
+	assertKnownFields(fail, '', config, CONFIG_FIELDS);
+	const ttl = optionalObject(fail, 'ttl', config.ttl, TTL_FIELDS);
 
-	const configuredLanguages = config.languages ?? DEFAULT_LANGUAGES;
+	const configuredLanguages = orDefault(fail, 'languages', config.languages, DEFAULT_LANGUAGES);
 	if (!Array.isArray(configuredLanguages) || configuredLanguages.length === 0) {
 		fail('`languages` must be an array that names at least one language.');
 	}
 	// By subdomain, without repeats: `nb` and `no` are one edition, read once.
 	const languages = [
 		...new Set(
-			(configuredLanguages as readonly string[]).map((lang) =>
-				configured('languages', () => editionOf(lang)),
+			(configuredLanguages as readonly string[]).map((language) =>
+				configured('languages', () => editionOf(language)),
 			),
 		),
 	];
 
-	const biography = optionalObject('biography', config.biography, BIOGRAPHY_FIELDS) ?? {};
-	const maxChars = biography.maxChars ?? DEFAULT_MAX_CHARS;
-	if (!Number.isInteger(maxChars) || maxChars < 1) {
-		fail(`\`biography.maxChars\` must be a whole number of at least 1, got ${String(maxChars)}.`);
-	}
+	const biography = optionalObject(fail, 'biography', config.biography, BIOGRAPHY_FIELDS) ?? {};
+	const maxChars = positiveInteger(
+		fail,
+		'biography.maxChars',
+		orDefault(fail, 'biography.maxChars', biography.maxChars, DEFAULT_MAX_CHARS),
+	);
 	const givenTerminators: unknown = biography.sentenceTerminators ?? DEFAULT_SENTENCE_TERMINATORS;
 	if (
 		!Array.isArray(givenTerminators) ||
@@ -222,15 +203,17 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		fail('`onStale` must be a function.');
 	}
 
-	const pageviews = optionalObject('pageviews', config.pageviews, PAGEVIEW_FIELDS) ?? {};
+	const pageviews = optionalObject(fail, 'pageviews', config.pageviews, PAGEVIEW_FIELDS) ?? {};
 	const window = pageviews.window ?? { kind: 'all-time' };
-	const monthPublishLagDays = nonNegative(
+	const monthPublishLagDays = nonNegativeOption(
 		'pageviews.monthPublishLagDays',
-		pageviews.monthPublishLagDays ?? DEFAULT_MONTH_PUBLISH_LAG_DAYS,
+		pageviews.monthPublishLagDays,
+		DEFAULT_MONTH_PUBLISH_LAG_DAYS,
 	);
-	const dayPublishLagDays = nonNegative(
+	const dayPublishLagDays = nonNegativeOption(
 		'pageviews.dayPublishLagDays',
-		pageviews.dayPublishLagDays ?? DEFAULT_DAY_PUBLISH_LAG_DAYS,
+		pageviews.dayPublishLagDays,
+		DEFAULT_DAY_PUBLISH_LAG_DAYS,
 	);
 	const now = config.now ?? Date.now;
 	if (typeof now !== 'function') fail('`now` must be a function returning epoch milliseconds.');
@@ -239,8 +222,8 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		configured('pageviews.window', () => resolveWikipediaPageviewWindow(window, Date.UTC(2020, 0, 15)));
 	}
 
-	const biographyTtlMs = positive('ttl.biographyMs', ttl?.biographyMs ?? 7 * DAY_MS);
-	const maxStaleMs = nonNegative('ttl.maxStaleMs', ttl?.maxStaleMs ?? 30 * DAY_MS);
+	const biographyTtlMs = nonNegativeOption('ttl.biographyMs', ttl?.biographyMs, DEFAULT_BIOGRAPHY_TTL_MS);
+	const maxStaleMs = nonNegativeOption('ttl.maxStaleMs', ttl?.maxStaleMs, DEFAULT_MAX_STALE_MS);
 	const context: WikipediaContext = {
 		wikimedia,
 		// The default cache keeps a copy as long as a stale answer may use it, and no longer.
@@ -250,11 +233,12 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		biography: {
 			maxChars,
 			introOnly: biography.introOnly === true,
-			minLength: nonNegative('biography.minLength', biography.minLength ?? 40),
-			preferredLength: nonNegative('biography.preferredLength', biography.preferredLength ?? 120),
-			minLengthAfterSentenceTrim: nonNegative(
+			minLength: nonNegativeOption('biography.minLength', biography.minLength, 40),
+			preferredLength: nonNegativeOption('biography.preferredLength', biography.preferredLength, 120),
+			minLengthAfterSentenceTrim: nonNegativeOption(
 				'biography.minLengthAfterSentenceTrim',
-				biography.minLengthAfterSentenceTrim ?? DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM,
+				biography.minLengthAfterSentenceTrim,
+				DEFAULT_MIN_LENGTH_AFTER_SENTENCE_TRIM,
 			),
 			sentenceTerminators,
 			closingMarks,
@@ -272,9 +256,17 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 		},
 		ttl: {
 			biographyMs: biographyTtlMs,
-			biographyMissMs: positive('ttl.biographyMissMs', ttl?.biographyMissMs ?? biographyTtlMs),
-			pageviewsMonthlyMs: positive('ttl.pageviewsMonthlyMs', ttl?.pageviewsMonthlyMs ?? 7 * DAY_MS),
-			pageviewsDailyMs: positive('ttl.pageviewsDailyMs', ttl?.pageviewsDailyMs ?? DAY_MS),
+			biographyMissMs: nonNegativeOption('ttl.biographyMissMs', ttl?.biographyMissMs, biographyTtlMs),
+			pageviewsMonthlyMs: nonNegativeOption(
+				'ttl.pageviewsMonthlyMs',
+				ttl?.pageviewsMonthlyMs,
+				DEFAULT_PAGEVIEWS_MONTHLY_TTL_MS,
+			),
+			pageviewsDailyMs: nonNegativeOption(
+				'ttl.pageviewsDailyMs',
+				ttl?.pageviewsDailyMs,
+				DEFAULT_PAGEVIEWS_DAILY_TTL_MS,
+			),
 			maxStaleMs,
 		},
 		staleOnError: resolveStaleOnError(config.staleOnError, 'never', WIKIPEDIA_PROVIDER),

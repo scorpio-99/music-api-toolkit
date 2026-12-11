@@ -8,9 +8,9 @@ import { at, daysBetween, extractAnswer, fakeWikimedia, pageviewAnswer, paragrap
 const NOW = at('2026-10-26T12:00:00Z');
 const START = Date.parse('2030-01-01T00:00:00Z');
 const DAY_MS = 86_400_000;
-const EN: WikipediaArticle = { lang: 'en', title: 'The Example Band' };
-const DE: WikipediaArticle = { lang: 'de', title: 'Beispielband' };
-const FR: WikipediaArticle = { lang: 'fr', title: 'Groupe exemple' };
+const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
+const DE: WikipediaArticle = { language: 'de', title: 'Beispielband' };
+const FR: WikipediaArticle = { language: 'fr', title: 'Groupe exemple' };
 /** Every day of the last months, 100 views each: enough for any spike window. */
 const DAYS = pageviewAnswer(daysBetween('20260601', '20261025').map((day) => [day, 100] as const));
 const MONTHS = pageviewAnswer([
@@ -102,7 +102,7 @@ describe('calls issued together on the shipped limits', () => {
 		const calls = Array.from({ length: 20 }, (_, index) =>
 			wikipedia
 				.getPageviewTotal(
-					['en', 'de', 'fr'].map((lang) => ({ lang, title: `Example artist ${index}` })),
+					['en', 'de', 'fr'].map((lang) => ({ language: lang, title: `Example artist ${index}` })),
 				)
 				.then(() => finished.push(Date.now() - START)),
 		);

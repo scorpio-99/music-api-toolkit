@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { HttpError, RateLimitError, TimeoutError } from '../../src/core/index';
+import { HttpError, RateLimitError, TimeoutError, isParseError } from '../../src/core/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import {
 	WIKIMEDIA_PAGEVIEWS_LICENSE,
-	WikipediaResponseError,
 	createWikipediaClient,
 	type WikipediaArticle,
 	type WikipediaPageviewAccess,
@@ -14,9 +13,9 @@ import { at, fakeWikimedia, pageviewAnswer, recordingCache, rejectionOf, type Js
 
 const BASE = 'https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article';
 const NOW = at('2026-10-26T12:00:00Z');
-const EN: WikipediaArticle = { lang: 'en', title: 'The Example Band' };
-const DE: WikipediaArticle = { lang: 'de', title: 'Beispielband' };
-const JA: WikipediaArticle = { lang: 'ja', title: 'サンプル' };
+const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
+const DE: WikipediaArticle = { language: 'de', title: 'Beispielband' };
+const JA: WikipediaArticle = { language: 'ja', title: 'サンプル' };
 
 const MONTHS = pageviewAnswer([
 	['20260701', 100],
@@ -44,7 +43,7 @@ describe('getPageviews', () => {
 		const wikimedia = fakeWikimedia({ json: () => MONTHS });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 
-		const series = await wikipedia.getPageviews({ lang: 'en', title: ' The_Example Band ' });
+		const series = await wikipedia.getPageviews({ language: 'en', title: ' The_Example Band ' });
 
 		expect(wikimedia.json.map((call) => call.url)).toEqual([
 			`${BASE}/en.wikipedia/all-access/user/The_Example_Band/monthly/20150701/20260930`,
@@ -107,9 +106,9 @@ describe('getPageviews', () => {
 	it('escapes the title as one path segment', async () => {
 		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-		await wikipedia.getPageviews({ lang: 'en', title: 'AC/DC' });
+		await wikipedia.getPageviews({ language: 'en', title: 'AC/DC' });
 		await wikipedia.getPageviews(JA);
-		await wikipedia.getPageviews({ lang: 'en', title: 'Who? (band)' });
+		await wikipedia.getPageviews({ language: 'en', title: 'Who? (band)' });
 		expect(wikimedia.json.map((call) => call.url.split('/user/')[1]?.split('/monthly/')[0])).toEqual([
 			'AC%2FDC',
 			'%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB',
@@ -186,17 +185,22 @@ describe('getPageviews', () => {
 		const wikimedia = fakeWikimedia({ json: () => ({ detail: 'synthetic' }) });
 		const cache = recordingCache();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
-		expect(await rejectionOf(wikipedia.getPageviews(EN))).toBeInstanceOf(WikipediaResponseError);
+		const error = await rejectionOf(wikipedia.getPageviews(EN));
+		expect(isParseError(error)).toBe(true);
+		expect(error).toMatchObject({
+			provider: 'wikipedia',
+			url: `${BASE}/en.wikipedia/all-access/user/The_Example_Band/monthly/20150701/20260930`,
+		});
 		expect(cache.writes).toEqual([]);
 	});
 
 	it('rejects with TypeError for an invalid article or option, before any request', async () => {
 		const wikimedia = fakeWikimedia();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
-		expect(await rejectionOf(wikipedia.getPageviews({ lang: 'en/', title: 'T' }))).toBeInstanceOf(
+		expect(await rejectionOf(wikipedia.getPageviews({ language: 'en/', title: 'T' }))).toBeInstanceOf(
 			TypeError,
 		);
-		expect(await rejectionOf(wikipedia.getPageviews({ lang: 'en', title: 'a|b' }))).toBeInstanceOf(
+		expect(await rejectionOf(wikipedia.getPageviews({ language: 'en', title: 'a|b' }))).toBeInstanceOf(
 			TypeError,
 		);
 		expect(
@@ -213,11 +217,13 @@ describe('getPageviews', () => {
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 		const first = await wikipedia.getPageviews(EN);
 		expect(Object.isFrozen(first.points[0])).toBe(true);
+		// The type says read-only; the runtime holds it against a caller that writes anyway.
+		const writable = first as unknown as { points: unknown[]; window: { end: string } };
 		expect(() => {
-			first.points.length = 0;
+			writable.points.length = 0;
 		}).toThrow(TypeError);
 		expect(() => {
-			first.window.end = 'changed';
+			writable.window.end = 'changed';
 		}).toThrow(TypeError);
 		expect(await wikipedia.getPageviews(EN)).toMatchObject({ total: 1400, window: { end: '20260930' } });
 		expect((await wikipedia.getPageviews(EN)).points).toHaveLength(3);
@@ -237,7 +243,7 @@ describe('getPageviews: cache', () => {
 		const cache = recordingCache();
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
 
-		await wikipedia.getPageviews({ lang: 'en', title: 'The_Example_Band' });
+		await wikipedia.getPageviews({ language: 'en', title: 'The_Example_Band' });
 		await wikipedia.getPageviews(EN, { access: 'desktop', agent: 'all-agents' });
 		await wikipedia.getPageviews(EN, { window: { kind: 'days', count: 7 } });
 
@@ -393,9 +399,9 @@ describe('getPageviewTotal', () => {
 
 		const total = await wikipedia.getPageviewTotal([
 			EN,
-			{ lang: 'en', title: 'The_Example_Band' },
-			{ lang: 'en', title: ' The Example Band ' },
-			{ lang: 'en', title: 'The Example Band (album)' },
+			{ language: 'en', title: 'The_Example_Band' },
+			{ language: 'en', title: ' The Example Band ' },
+			{ language: 'en', title: 'The Example Band (album)' },
 		]);
 
 		expect(total.total).toBe(2800);
@@ -422,7 +428,7 @@ describe('getPageviewTotal', () => {
 		const wikimedia = fakeWikimedia({ json: () => MONTHS });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 		expect(
-			await rejectionOf(wikipedia.getPageviewTotal([EN, { lang: 'DE', title: 'X' }])),
+			await rejectionOf(wikipedia.getPageviewTotal([EN, { language: 'DE', title: 'X' }])),
 		).toBeInstanceOf(TypeError);
 		expect(wikimedia.json).toEqual([]);
 	});
@@ -548,8 +554,8 @@ describe('pageviews through the real Wikimedia client', () => {
 
 		const all = Promise.all([
 			wikipedia.getPageviewTotal([EN, DE, JA]),
-			wikipedia.getPageviews({ lang: 'fr', title: 'Groupe Exemple' }),
-			wikipedia.getPageviewSpike([{ lang: 'es', title: 'Banda Ejemplo' }]),
+			wikipedia.getPageviews({ language: 'fr', title: 'Groupe Exemple' }),
+			wikipedia.getPageviewSpike([{ language: 'es', title: 'Banda Ejemplo' }]),
 		]);
 		await vi.advanceTimersByTimeAsync(30_000);
 		const [total, single, spike] = await all;

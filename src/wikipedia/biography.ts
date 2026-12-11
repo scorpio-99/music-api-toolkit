@@ -1,9 +1,14 @@
 import { wrapWithStaleOnError } from '../core/internal';
 import { wikipediaEditionSubdomain } from '../wikimedia/index';
 import { editionOf, normalizeTitle, wikipediaArticleUrl } from './article';
-import { mergeWikipediaCleanupRules } from './cleanup-presets';
-import { callReadOf, type WikipediaCallRead, type WikipediaContext } from './context';
-import { WikipediaResponseError } from './errors';
+import { mergeRules } from './cleanup-presets';
+import {
+	WIKIPEDIA_PROVIDER,
+	callReadOf,
+	malformedAnswer,
+	type WikipediaCallRead,
+	type WikipediaContext,
+} from './context';
 import { cleanWikipediaBiographyExtract } from './extract-cleanup';
 import { extractKey } from './keys';
 import { WIKIPEDIA_TEXT_LICENSE } from './licenses';
@@ -69,7 +74,7 @@ async function fetchExtract(
 	};
 	if (introOnly) params.exintro = '1';
 
-	const host = `${article.lang}.wikipedia.org`;
+	const host = `${article.language}.wikipedia.org`;
 	const data = await context.wikimedia.action<ExtractResponse | null>(host, params, call.request);
 
 	// An answer without a page entry says nothing about the article. Read as "no biography"
@@ -89,7 +94,7 @@ async function fetchExtract(
 			: [];
 	const page = list[0] as ExtractPage | undefined;
 	if (typeof page !== 'object' || page === null) {
-		throw new WikipediaResponseError(`wikipedia: ${host} answered without a page entry`);
+		throw malformedAnswer(`${host} answered without a page entry`, `https://${host}/w/api.php`);
 	}
 
 	if (flagged(page, 'invalid')) {
@@ -123,7 +128,7 @@ function readExtract(
 	const { ttl, biography } = context;
 	return wrapWithStaleOnError<ExtractRecord>(
 		context.cache,
-		extractKey(article.lang, article.title, biography.maxChars, biography.introOnly),
+		extractKey(article.language, article.title, biography.maxChars, biography.introOnly),
 		ttl.biographyMs,
 		() => fetchExtract(context, article, call),
 		{
@@ -133,7 +138,7 @@ function readExtract(
 			// By default a failed read rejects, with or without `refresh`: an old text handed
 			// out in place of the failure could not be told from a current one.
 			staleOnError: context.staleOnError,
-			provider: 'wikipedia',
+			provider: WIKIPEDIA_PROVIDER,
 			kind: 'biography',
 			maxStaleMs: ttl.maxStaleMs,
 			isMiss: (record) => record === null || record.html === '',
@@ -169,7 +174,7 @@ function candidatesOf(context: WikipediaContext, request: WikipediaBiographyRequ
 	if (!('titles' in request)) {
 		return [
 			{
-				article: { lang: editionOf(request.lang), title: normalizeTitle(request.title) },
+				article: { language: editionOf(request.language), title: normalizeTitle(request.title) },
 				requestedTitle: request.title,
 			},
 		];
@@ -186,22 +191,22 @@ function candidatesOf(context: WikipediaContext, request: WikipediaBiographyRequ
 	const seen = new Set<string>();
 	const languages: readonly unknown[] = request.languages ?? context.languages;
 	for (const code of languages) {
-		const lang = editionOf(code as string);
-		if (seen.has(lang)) continue;
-		seen.add(lang);
-		const title = titleOf(titles, lang);
+		const language = editionOf(code as string);
+		if (seen.has(language)) continue;
+		seen.add(language);
+		const title = titleOf(titles, language);
 		if (title === undefined || title === null) continue;
-		candidates.push({ article: { lang, title: normalizeTitle(title) }, requestedTitle: title });
+		candidates.push({ article: { language, title: normalizeTitle(title) }, requestedTitle: title });
 	}
 	return candidates;
 }
 
-function rulesFor(context: WikipediaContext, lang: string): WikipediaBiographyCleanupRules {
+function rulesFor(context: WikipediaContext, language: string): WikipediaBiographyCleanupRules {
 	const { cleanup } = context.biography;
-	return mergeWikipediaCleanupRules(
+	return mergeRules([
 		has(cleanup, '*') ? cleanup['*'] : undefined,
-		has(cleanup, lang) ? cleanup[lang] : undefined,
-	);
+		has(cleanup, language) ? cleanup[language] : undefined,
+	]);
 }
 
 /**
@@ -210,7 +215,7 @@ function rulesFor(context: WikipediaContext, lang: string): WikipediaBiographyCl
  * made it and is reported, instead of failing every biography read of that edition.
  */
 function guardedRules(context: WikipediaContext, article: WikipediaArticle): WikipediaBiographyCleanupRules {
-	const rules = rulesFor(context, article.lang);
+	const rules = rulesFor(context, article.language);
 	const { transform } = rules;
 	if (transform === undefined) return rules;
 	return {
@@ -260,7 +265,7 @@ export async function getBiography(
 		const record = await readExtract(context, article, call);
 		if (record === null) continue;
 
-		const canonical: WikipediaArticle = { lang: article.lang, title: record.title };
+		const canonical: WikipediaArticle = { language: article.language, title: record.title };
 		const { text, truncated } = cleanWikipediaBiographyExtract(record.html, {
 			rules: guardedRules(context, article),
 			article: canonical,
@@ -275,14 +280,14 @@ export async function getBiography(
 
 		const biography: WikipediaBiography = {
 			text,
-			lang: article.lang,
+			language: article.language,
 			title: record.title,
 			requestedTitle,
 			attribution: {
 				source: 'Wikipedia',
 				// From the canonical title: a sitelink can lag behind a page move, and the
 				// link must point at the article the text came from.
-				articleUrl: wikipediaArticleUrl(article.lang, record.title),
+				articleUrl: wikipediaArticleUrl(article.language, record.title),
 				license: WIKIPEDIA_TEXT_LICENSE,
 				modified: true,
 				// A lead section is a part of the article even when nothing was cut from it.

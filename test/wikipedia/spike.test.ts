@@ -8,8 +8,8 @@ import {
 import { deferred, flush, type Deferred } from '../core/helpers';
 import { at, dailySeries, daysBetween, fakeWikimedia, pageviewAnswer, rejectionOf } from './fixtures';
 
-const EN: WikipediaArticle = { lang: 'en', title: 'The Example Band' };
-const DE: WikipediaArticle = { lang: 'de', title: 'Beispielband' };
+const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
+const DE: WikipediaArticle = { language: 'de', title: 'Beispielband' };
 /** 60 days: the default 7 recent days and the 53 before them. */
 const WINDOW = { start: '20240101', end: '20240229' };
 

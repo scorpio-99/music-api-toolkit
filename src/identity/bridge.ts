@@ -1,34 +1,45 @@
-import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/internal';
+import {
+	DAY_MS,
+	HOUR_MS,
+	assertKnownFields,
+	configFailure,
+	nonNegativeNumber,
+	optionalObject,
+	orDefault,
+	resolveCache,
+	resolveStaleOnError,
+	safeLogger,
+	type Fail,
+} from '../core/internal';
 import { isWikidataQid } from '../wikidata/index';
-import { wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../wikimedia/index';
-import { DEFAULT_IDENTITY_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
-import { getArticleTitles } from './articles';
-import { APPLE_ARTIST_ID_PROPERTY, readOptionsOf, type IdentityContext } from './context';
-import { disambiguateIdentitySameNameWith } from './disambiguation';
-import { DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY } from './home-wiki';
+import { isEditionCode, wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../wikimedia/internal';
+import { IDENTITY_DEFAULT_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
+import { getArticleTitles, getEntityArticleTitles } from './articles';
+import {
+	APPLE_ARTIST_ID_PROPERTY,
+	IDENTITY_PROVIDER,
+	callReadOf,
+	partsReadOf,
+	type IdentityContext,
+} from './context';
+import { disambiguateWith } from './disambiguation';
+import { IDENTITY_DEFAULT_HOME_WIKI_BY_COUNTRY } from './home-wiki';
 import { configTag, storefrontTag } from './keys';
 import { resolveArtistLinks, resolveEntityLinks } from './resolve';
-import type { IdentityBridge, IdentityBridgeConfig, IdentityReadOptions } from './types';
+import type { IdentityBridge, IdentityBridgeConfig } from './types';
 
 const DEFAULT_LANGUAGES: readonly string[] = ['en'];
-const DEFAULT_LINKS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const DEFAULT_NAME_MATCH_TTL_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_MAX_STALE_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_LINKS_TTL_MS = 7 * DAY_MS;
+const DEFAULT_NAME_MATCH_TTL_MS = 24 * HOUR_MS;
+const DEFAULT_MAX_STALE_MS = 30 * DAY_MS;
 
-const EDITION_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const STOREFRONT_PATTERN = /^[a-z]{2}$/;
 
-function configError(message: string): ConfigError {
-	return new ConfigError(`identity: ${message}`, { provider: 'identity' });
-}
-
-function fail(message: string): never {
-	throw configError(message);
-}
+const fail: Fail = configFailure(IDENTITY_PROVIDER);
 
 const CONFIG_FIELDS: readonly string[] = [
 	'wikidata',
-	'musicbrainz',
+	'musicBrainz',
 	'cache',
 	'logger',
 	'languages',
@@ -36,41 +47,14 @@ const CONFIG_FIELDS: readonly string[] = [
 	'appleStorefronts',
 	'ttl',
 	'staleOnError',
+	'onStale',
 ];
 const TTL_FIELDS: readonly string[] = ['linksMs', 'nameMatchMs', 'maxStaleMs'];
 
-/** An option under a name the bridge does not read is a mistake the caller cannot see: the
- *  default would apply without a word. */
-function assertKnownFields(where: string, value: object, known: readonly string[]): void {
-	for (const field of Object.keys(value)) {
-		if (!known.includes(field)) {
-			fail(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
-		}
-	}
-}
-
-/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
-function optionalObject<T extends object>(
-	name: string,
-	value: T | undefined,
-	known: readonly string[],
-): T | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-		fail(`\`${name}\` must be an object.`);
-	}
-	assertKnownFields(`${name}.`, value, known);
-	return value;
-}
-
-function isEdition(value: unknown): value is string {
-	return typeof value === 'string' && EDITION_PATTERN.test(value);
-}
-
 function resolveLanguages(languages: readonly string[] | undefined): readonly string[] {
 	if (languages === undefined) return DEFAULT_LANGUAGES;
-	if (!Array.isArray(languages) || languages.length === 0 || !languages.every(isEdition)) {
-		throw configError(
+	if (!Array.isArray(languages) || languages.length === 0 || !languages.every(isEditionCode)) {
+		fail(
 			'`languages` must be a non-empty array of Wikipedia edition codes such as "en" or "zh-min-nan".',
 		);
 	}
@@ -83,14 +67,14 @@ function resolveHomeWikis(
 	table: Readonly<Record<string, string>> | false | undefined,
 ): Readonly<Record<string, string>> {
 	if (table === false) return {};
-	if (table === undefined) return DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY;
+	if (table === undefined) return IDENTITY_DEFAULT_HOME_WIKI_BY_COUNTRY;
 	if (typeof table !== 'object' || table === null) {
-		throw configError('`homeWikiByCountry` must be a table of country item → edition, or `false`.');
+		fail('`homeWikiByCountry` must be a table of country item → edition, or `false`.');
 	}
 	const copy: Record<string, string> = {};
 	for (const [country, edition] of Object.entries(table)) {
-		if (!isWikidataQid(country) || !isEdition(edition)) {
-			throw configError(
+		if (!isWikidataQid(country) || !isEditionCode(edition)) {
+			fail(
 				`\`homeWikiByCountry\` maps a country item id to an edition code; got ${country} → ${String(edition)}.`,
 			);
 		}
@@ -100,33 +84,20 @@ function resolveHomeWikis(
 }
 
 function resolveStorefronts(storefronts: readonly string[] | undefined): readonly string[] {
-	if (storefronts === undefined) return DEFAULT_IDENTITY_APPLE_STOREFRONTS;
+	if (storefronts === undefined) return IDENTITY_DEFAULT_APPLE_STOREFRONTS;
 	const valid =
 		Array.isArray(storefronts) &&
 		storefronts.length > 0 &&
 		storefronts.every(
 			(storefront) => typeof storefront === 'string' && STOREFRONT_PATTERN.test(storefront),
 		);
-	if (!valid) {
-		throw configError('`appleStorefronts` must be a non-empty array of two-letter storefront codes.');
-	}
+	if (!valid) fail('`appleStorefronts` must be a non-empty array of two-letter storefront codes.');
 	return [...new Set(storefronts as readonly string[])];
 }
 
-function resolveTtl(name: string, value: number | undefined, fallback: number): number {
-	const ttl = value ?? fallback;
-	if (!Number.isFinite(ttl) || ttl <= 0) {
-		throw configError(`\`ttl.${name}\` must be a positive number, got ${String(ttl)}.`);
-	}
-	return ttl;
-}
-
-function resolveMaxStale(value: number | undefined): number {
-	const maxStaleMs = value ?? DEFAULT_MAX_STALE_MS;
-	if (!Number.isFinite(maxStaleMs) || maxStaleMs < 0) {
-		throw configError(`\`ttl.maxStaleMs\` must be a non-negative number, got ${String(maxStaleMs)}.`);
-	}
-	return maxStaleMs;
+/** A lifetime of `ttl`: its default when left out, else a non-negative number. */
+function resolveTtl(name: string, value: number | null | undefined, fallback: number): number {
+	return nonNegativeNumber(fail, `ttl.${name}`, orDefault(fail, `ttl.${name}`, value, fallback));
 }
 
 /**
@@ -136,30 +107,33 @@ function resolveMaxStale(value: number | undefined): number {
  * clients and sends no request of its own.
  */
 export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBridge {
-	const wikidata = config?.wikidata;
+	const wikidata = (config as Partial<IdentityBridgeConfig> | null | undefined)?.wikidata;
 	if (typeof wikidata?.findEntityByExternalId !== 'function') {
-		throw configError('`wikidata` is required: pass the client from `createWikidataClient`.');
+		fail('`wikidata` is required: pass the client from `createWikidataClient`.');
 	}
-	assertKnownFields('', config, CONFIG_FIELDS);
-	const { musicbrainz } = config;
+	assertKnownFields(fail, '', config, CONFIG_FIELDS);
+	const { musicBrainz } = config;
 	if (
-		musicbrainz !== undefined &&
-		(typeof musicbrainz?.findArtistIdsByUrls !== 'function' ||
-			typeof musicbrainz.getArtistUrlRelations !== 'function')
+		musicBrainz !== undefined &&
+		(typeof musicBrainz?.findArtistIdsByUrls !== 'function' ||
+			typeof musicBrainz.getArtistUrlRelations !== 'function')
 	) {
-		throw configError('`musicbrainz` must be the client from `createMusicBrainzClient`, or left out.');
+		fail('`musicBrainz` must be the client from `createMusicBrainzClient`, or left out.');
 	}
-	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
+	if (config.onStale !== undefined && typeof config.onStale !== 'function') {
+		fail('`onStale` must be a function.');
+	}
+	const ttl = optionalObject(fail, 'ttl', config.ttl, TTL_FIELDS);
 	const languages = resolveLanguages(config.languages);
 	const homeWikiByCountry = resolveHomeWikis(config.homeWikiByCountry);
 	const appleStorefronts = resolveStorefronts(config.appleStorefronts);
-	const maxStaleMs = resolveMaxStale(ttl?.maxStaleMs);
+	const maxStaleMs = resolveTtl('maxStaleMs', ttl?.maxStaleMs, DEFAULT_MAX_STALE_MS);
 
 	const context: IdentityContext = {
 		wikidata,
-		musicbrainz,
+		musicBrainz,
 		// The default cache keeps a copy as long as a stale answer may use it, and no longer.
-		cache: resolveCache(config.cache, 'identity', { maxStaleMs }),
+		cache: resolveCache(config.cache, IDENTITY_PROVIDER, { maxStaleMs }),
 		logger: safeLogger(config.logger),
 		languages,
 		labelLanguages: [...new Set(languages.map(wikipediaEditionLanguage))],
@@ -169,7 +143,8 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		linksTtlMs: resolveTtl('linksMs', ttl?.linksMs, DEFAULT_LINKS_TTL_MS),
 		nameMatchTtlMs: resolveTtl('nameMatchMs', ttl?.nameMatchMs, DEFAULT_NAME_MATCH_TTL_MS),
 		maxStaleMs,
-		staleOnError: resolveStaleOnError(config.staleOnError, 'reads', 'identity'),
+		staleOnError: resolveStaleOnError(config.staleOnError, 'reads', IDENTITY_PROVIDER),
+		onStale: config.onStale,
 		configTag: configTag(languages, homeWikiByCountry),
 		storefrontTag: storefrontTag(appleStorefronts),
 	};
@@ -177,22 +152,21 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 	return {
 		resolveArtistLinks: async (appleArtistId, options) =>
 			resolveArtistLinks(context, appleArtistId, options),
-		resolveEntityLinks: async (qid, options) => resolveEntityLinks(context, qid, readOptionsOf(options)),
-		getArticleTitles: async (
-			appleArtistId: string | number | null,
-			options?: IdentityReadOptions & { knownQid?: string | null },
-		) => getArticleTitles(context, appleArtistId, options),
+		resolveEntityLinks: async (qid, options) => resolveEntityLinks(context, qid, partsReadOf(options)),
+		getArticleTitles: async (appleArtistId, options) => getArticleTitles(context, appleArtistId, options),
+		getEntityArticleTitles: async (qid, options) => getEntityArticleTitles(context, qid, options),
+		// A single read handed through: the Wikidata client's own `staleOnError` applies.
 		findEntityByAppleId: async (appleArtistId, options) =>
 			wikidata.findEntityByExternalId(
 				APPLE_ARTIST_ID_PROPERTY,
 				assertAppleArtistId(appleArtistId),
-				readOptionsOf(options),
+				callReadOf(options),
 			),
 		// Wikidata only: one cached search per entry, with the call's priority, refresh, queue
 		// bound and one ticket for the whole list.
 		disambiguateSameName: async (artists, options) => {
-			const read = readOptionsOf(options);
-			return disambiguateIdentitySameNameWith(
+			const read = callReadOf(options);
+			return disambiguateWith(
 				artists,
 				async (appleArtistId) =>
 					wikidata.findEntityByExternalId(
@@ -200,7 +174,7 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 						assertAppleArtistId(appleArtistId),
 						read,
 					),
-				options,
+				options?.dropUnresolved,
 			);
 		},
 	};

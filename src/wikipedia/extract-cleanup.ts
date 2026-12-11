@@ -1,4 +1,6 @@
 import { decodeHtmlEntities } from '../core/internal';
+import { assertCallOptions } from './arguments';
+import { RULE_FIELDS } from './cleanup-presets';
 import type { WikipediaArticle, WikipediaBiographyCleanupRules, WikipediaBiographyOptions } from './types';
 
 // Engine constraints for everything in this file: the code runs on Hermes and on older
@@ -657,14 +659,24 @@ function trimEndCuts(text: string): string {
 	return text.slice(0, end);
 }
 
+/** What `cleanWikipediaBiographyExtract` takes besides the HTML. */
 export interface WikipediaCleanExtractOptions extends Pick<
 	WikipediaBiographyOptions,
 	'minLengthAfterSentenceTrim' | 'sentenceTerminators' | 'closingMarks'
 > {
-	rules?: WikipediaBiographyCleanupRules;
+	/** The rules of the article's edition. Default: none (the neutral steps only). */
+	rules?: WikipediaBiographyCleanupRules | undefined;
 	/** Handed to `rules.transform`. Default: an article with empty fields. */
-	article?: WikipediaArticle;
+	article?: WikipediaArticle | undefined;
 }
+
+const CLEAN_FIELDS: readonly string[] = [
+	'minLengthAfterSentenceTrim',
+	'sentenceTerminators',
+	'closingMarks',
+	'rules',
+	'article',
+];
 
 /**
  * The clean-up pipeline on its own: an HTML extract in, plain text out. For callers that
@@ -676,13 +688,16 @@ export interface WikipediaCleanExtractOptions extends Pick<
  * parentheticals those removals emptied are removed, and the text is brought to end on a
  * sentence. Spaces are closed up only where something was removed. `truncated` says the text
  * is shorter than what was read: the API's cut marker was there, or the end was trimmed back.
- * Throws `TypeError` when a list option or a rule list is not an array.
+ * Throws `TypeError` when a list option or a rule list is not an array, and for a field no
+ * options or rule object has.
  */
 export function cleanWikipediaBiographyExtract(
 	html: string,
 	options?: WikipediaCleanExtractOptions,
-): { text: string; truncated: boolean } {
+): { readonly text: string; readonly truncated: boolean } {
+	assertCallOptions('options', options, CLEAN_FIELDS);
 	const rules = options?.rules;
+	if (rules !== null) assertCallOptions('rules', rules, RULE_FIELDS);
 	const pronunciationWords = ruleWords('pronunciationWords', rules?.pronunciationWords, true);
 	const parentheticalWords = ruleWords('parentheticalWords', rules?.parentheticalWords, true);
 	const parentheticalPrefixes = ruleWords('parentheticalPrefixes', rules?.parentheticalPrefixes, false);
@@ -788,7 +803,7 @@ export function cleanWikipediaBiographyExtract(
 	}
 
 	if (typeof rules?.transform === 'function') {
-		text = rules.transform(text, options?.article ?? { lang: '', title: '' });
+		text = rules.transform(text, options?.article ?? { language: '', title: '' });
 	}
 	return { text, truncated };
 }
