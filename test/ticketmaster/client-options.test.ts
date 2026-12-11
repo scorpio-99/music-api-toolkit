@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError } from '../../src/core/index';
+import { ConfigError, RateLimitError } from '../../src/core/index';
 import { pickTicketmasterImage } from '../../src/ticketmaster/index';
 import type { TicketmasterImage, TicketmasterStaleEvent } from '../../src/ticketmaster/index';
 import {
@@ -159,7 +159,11 @@ describe('a per-call retry bound', () => {
 	});
 
 	it('fails at the first 429 with throttleAttempts: 1, on every kind of read', async () => {
-		const { client, calls } = testClient(() => throttled('SpikeArrestViolation'));
+		// Seven throttle answers in a row: the client's own figure is raised so that its run
+		// rule (no request after `throttleAttempts` of them in a row) does not refuse a read.
+		const { client, calls } = testClient(() => throttled('SpikeArrestViolation'), {
+			retry: { throttleAttempts: 10 },
+		});
 		const retry = { throttleAttempts: 1 };
 		const reads: (() => Promise<unknown>)[] = [
 			() => client.getEventsByVenue('V1', { retry }),
@@ -198,7 +202,7 @@ describe('a per-call retry bound', () => {
 		expect(calls).toHaveLength(2);
 	});
 
-	it('cuts the wait between sends with maxDelayMs', async () => {
+	it('gives up at once with maxDelayMs below the shared pause, never sending early', async () => {
 		const { client, calls } = testClient(
 			firstThen(throttled('SpikeArrestViolation'), () => respond(200, eventsBody([rawEvent()]))),
 			{
@@ -206,8 +210,32 @@ describe('a per-call retry bound', () => {
 				rateLimit: { maxPerSecond: 500, minSpacingMs: 0, spikeCooldownMs: 0 },
 			},
 		);
-		const pending = client.getEventsByVenue('V1', { retry: { maxDelayMs: 100 } });
-		await vi.advanceTimersByTimeAsync(99);
+		const started = Date.now();
+		const error = await settle(
+			client.getEventsByVenue('V1', { retry: { maxDelayMs: 100 } }).catch((caught: unknown) => caught),
+		);
+		expect(error).toBeInstanceOf(RateLimitError);
+		expect(calls).toHaveLength(1);
+		expect(Date.now() - started).toBe(0);
+		// A read made inside the pause with the same bound is refused without a request.
+		const refused = await settle(
+			client.getEventsByVenue('V2', { retry: { maxDelayMs: 100 } }).catch((caught: unknown) => caught),
+		);
+		expect(refused).toBeInstanceOf(RateLimitError);
+		expect((refused as RateLimitError).retryAfterMs).toBe(5000);
+		expect(calls).toHaveLength(1);
+	});
+
+	it('waits out the shared pause when maxDelayMs allows it', async () => {
+		const { client, calls } = testClient(
+			firstThen(throttled('SpikeArrestViolation'), () => respond(200, eventsBody([rawEvent()]))),
+			{
+				retry: { throttleBaseDelayMs: 5000 },
+				rateLimit: { maxPerSecond: 500, minSpacingMs: 0, spikeCooldownMs: 0 },
+			},
+		);
+		const pending = client.getEventsByVenue('V1', { retry: { maxDelayMs: 6000 } });
+		await vi.advanceTimersByTimeAsync(4999);
 		expect(calls).toHaveLength(1);
 		await vi.advanceTimersByTimeAsync(20);
 		expect(calls).toHaveLength(2);

@@ -1,9 +1,15 @@
-import { deepFreeze, resolveCache, resolveFetch } from '../core/index';
+import {
+	DEFAULT_MEMORY_CACHE_MAX_BYTES,
+	createQueueTicket,
+	deepFreeze,
+	resolveCache,
+	resolveFetch,
+} from '../core/index';
 import { assertReadOptions } from './arguments';
 import { createTicketmasterArtistApi } from './artist-match';
 import { notifyCaller } from './callback';
 import { createTicketmasterAttractionsApi } from './attractions';
-import { resolveTicketmasterConfig } from './config';
+import { TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS, resolveTicketmasterConfig } from './config';
 import type { TicketmasterClientConfig } from './config';
 import type { IndexedEvent, RememberedPackages, TicketmasterContext } from './context';
 import { TICKETMASTER_PROVIDER } from './errors';
@@ -146,24 +152,49 @@ export interface TicketmasterClient {
 export function createTicketmasterClient(config: TicketmasterClientConfig): TicketmasterClient {
 	const resolved = resolveTicketmasterConfig(config);
 	const fetch = resolveFetch(config.fetch, TICKETMASTER_PROVIDER);
-	const limiter = createTicketmasterLimiter(resolved.rateLimit);
+	const limiter = createTicketmasterLimiter({
+		...resolved.rateLimit,
+		throttle: {
+			baseDelayMs: resolved.retry.throttleBaseDelayMs,
+			maxDelayMs: resolved.retry.maxDelayMs,
+			maxWaitMs: resolved.retry.maxDelayMs,
+		},
+		throttleStreak: resolved.retry.throttleAttempts,
+	});
 	const context: TicketmasterContext = {
 		config: resolved,
 		transport: createTicketmasterTransport(resolved, fetch, limiter),
-		store: createTicketmasterStore(resolveCache(config.cache), {
-			maxStaleMs: resolved.ttl.maxStaleMs,
-			staleOnError: resolved.staleOnError,
-			now: resolved.now,
-			keep: resolved.keep,
-			ownsCache: config.cache === undefined || config.cache === false,
-			onStale: (event) => {
-				notifyCaller(resolved.logger, 'onStale', resolved.onStale, event);
+		// A cache of the client's own drops what can answer nothing any more: past its TTL and
+		// older than `ttl.maxStaleMs` (24 h at most), so Event Content is not held in memory past
+		// the age it may be shown at.
+		store: createTicketmasterStore(
+			resolveCache(config.cache, TICKETMASTER_PROVIDER, {
+				maxStaleMs: resolved.ttl.maxStaleMs,
+				maxBytes: DEFAULT_MEMORY_CACHE_MAX_BYTES,
+			}),
+			{
+				maxStaleMs: resolved.ttl.maxStaleMs,
+				staleOnError: resolved.staleOnError,
+				now: resolved.now,
+				keep: resolved.keep,
+				ownsCache: config.cache === undefined || config.cache === false,
+				onStale: (event) => {
+					notifyCaller(resolved.logger, 'onStale', resolved.onStale, event);
+				},
 			},
-		}),
+		),
 		keys: createTicketmasterKeys(resolved),
-		// With `cache: false` nothing is kept, the client's own memory included.
-		eventIndex: createLru<IndexedEvent>(resolved.keep ? SESSION_EVENTS : 0),
-		packageMemo: createLru<RememberedPackages>(resolved.keep ? SESSION_EVENTS : 0),
+		// With `cache: false` nothing is kept, the client's own memory included. An entry past
+		// every age it may answer at is dropped, not kept until the bound pushes it out.
+		eventIndex: createLru<IndexedEvent>(resolved.keep ? SESSION_EVENTS : 0, {
+			isDead: ({ fetchedAt }) =>
+				resolved.now() - fetchedAt > Math.max(resolved.ttl.eventMs, resolved.ttl.maxStaleMs),
+			now: resolved.now,
+		}),
+		packageMemo: createLru<RememberedPackages>(resolved.keep ? SESSION_EVENTS : 0, {
+			isDead: ({ fetchedAt }) => resolved.now() - fetchedAt > TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS,
+			now: resolved.now,
+		}),
 	};
 	const events = createTicketmasterEventsApi(context);
 	const attractions = createTicketmasterAttractionsApi(context);
@@ -177,15 +208,19 @@ export function createTicketmasterClient(config: TicketmasterClientConfig): Tick
 	}
 
 	/** A read as the caller sees it: its options checked before anything else (a wrong
-	 *  `priority` or `retry` is refused on a cache hit too), and its answer deep-frozen (core's
-	 *  `deepFreeze` rule): the events in it are shared with the cache, the event index and
-	 *  every other caller. */
-	function read<A, O, R>(
+	 *  `priority` or `retry` is refused on a cache hit too), a queue ticket of its own when the
+	 *  caller gave none (every request of the read keeps the read's place), and its answer
+	 *  deep-frozen (core's `deepFreeze` rule): the events in it are shared with the cache, the
+	 *  event index and every other caller. */
+	function read<A, O extends TicketmasterReadOptions, R>(
 		method: (argument: A, options?: O) => Promise<R>,
 	): (argument: A, options?: O) => Promise<R> {
 		return async (argument, options) => {
 			assertReadOptions(options);
-			return deepFreeze(await method(argument, options));
+			const ticketed = (
+				options?.ticket === undefined ? { ...options, ticket: createQueueTicket() } : options
+			) as O;
+			return deepFreeze(await method(argument, ticketed));
 		};
 	}
 

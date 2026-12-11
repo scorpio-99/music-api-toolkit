@@ -1,3 +1,4 @@
+import { isQueueTicket } from '../core/index';
 import type { TicketmasterRetryOverride } from './model';
 
 const PRIORITIES: readonly string[] = ['high', 'normal', 'low'];
@@ -61,11 +62,28 @@ export function assertReadOptions(options: unknown): void {
 	if (typeof options !== 'object' || options === null || Array.isArray(options)) {
 		throw new TypeError('ticketmaster: the options must be an object.');
 	}
-	const { priority, retry } = options as { priority?: unknown; retry?: unknown };
+	const { priority, retry, ticket, maxQueueMs } = options as {
+		priority?: unknown;
+		retry?: unknown;
+		ticket?: unknown;
+		maxQueueMs?: unknown;
+	};
 	if (priority !== undefined && (typeof priority !== 'string' || !PRIORITIES.includes(priority))) {
 		throw new TypeError(
 			`ticketmaster: \`priority\` must be 'high', 'normal' or 'low', got ${shown(priority)}.`,
 		);
 	}
 	assertRetryOverride(retry);
+	if (ticket !== undefined && !isQueueTicket(ticket)) {
+		throw new TypeError('ticketmaster: `ticket` must be a ticket from `createQueueTicket`.');
+	}
+	if (
+		maxQueueMs !== undefined &&
+		maxQueueMs !== false &&
+		!(typeof maxQueueMs === 'number' && maxQueueMs > 0)
+	) {
+		throw new RangeError(
+			`ticketmaster: \`maxQueueMs\` must be a positive number or false, got ${shown(maxQueueMs)}.`,
+		);
+	}
 }

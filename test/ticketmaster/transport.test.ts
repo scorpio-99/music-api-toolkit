@@ -271,7 +271,7 @@ describe('429 handling', () => {
 		expect(sentAt).toEqual([0, 2000, 6000]);
 	});
 
-	it('holds every other queued request through the cooldown', async () => {
+	it('holds every other queued request through the ONE shared pause', async () => {
 		const sentAt: Record<string, number> = {};
 		const { client } = testClient(
 			({ params }, index) => {
@@ -284,8 +284,8 @@ describe('429 handling', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		const second = client.searchEvents({ countryCode: 'FR' });
 		await settle(Promise.all([first, second]));
-		expect(sentAt['FR-1']).toBe(1000);
-		expect(sentAt['DE-2']).toBe(5000);
+		// The throttled call keeps its place: its re-send goes first when the pause ends.
+		expect(sentAt).toEqual({ 'DE-0': 0, 'DE-1': 5000, 'FR-2': 5000 });
 	});
 
 	it('gives up with RateLimitError after three re-sends', async () => {

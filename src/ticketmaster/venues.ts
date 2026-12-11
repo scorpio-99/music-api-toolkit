@@ -12,6 +12,7 @@ import { countryCodeOf, geoParams, resourceId } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawCollection, TicketmasterRawVenue } from './raw';
 import { toTicketmasterVenue } from './transform';
+import { requestOptionsOf } from './transport';
 
 const SEARCH_PAGE_SIZE = 20;
 
@@ -73,10 +74,8 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		number: number,
 		options: TicketmasterReadOptions | undefined,
 	): Promise<TicketmasterPage<TicketmasterVenue>> {
-		const data = (await transport.get('/venues.json', params, {
-			priority: options?.priority,
-			retry: options?.retry,
-		})) as TicketmasterRawCollection<'venues', TicketmasterRawVenue> | null | undefined;
+		const data = (await transport.get('/venues.json', params, requestOptionsOf(options))) as
+			TicketmasterRawCollection<'venues', TicketmasterRawVenue> | null | undefined;
 		const raw = Array.isArray(data?._embedded?.venues) ? data._embedded.venues : [];
 		const items = raw
 			.filter((venue) => typeof venue?.id === 'string' && venue.id !== '')
@@ -130,7 +129,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 				const data = (await transport.get(
 					`/venues/${encodeURIComponent(venueId)}.json`,
 					{ locale: config.locale },
-					{ priority: options?.priority, retry: options?.retry, goneIsNull: true },
+					{ ...requestOptionsOf(options), goneIsNull: true },
 				)) as TicketmasterRawVenue | null;
 				if (data === null) return null;
 				return toTicketmasterVenue(data, { images: config.images });

@@ -85,6 +85,9 @@ describe('the API key and a rejected fetch', () => {
 				cache: false,
 				retry: { attempts: 1 },
 				rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+				// Every request here fails at the connection: the breaker would refuse the later
+				// ones without a fetch, and the rejection under test would not be reached.
+				stallBreaker: false,
 			});
 
 			const single = await settle(client.getEventsByVenue('V1').catch((error: unknown) => error));

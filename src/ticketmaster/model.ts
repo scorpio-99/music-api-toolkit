@@ -1,6 +1,8 @@
 // The neutral model and the option types of the client. Everything here is plain data:
 // JSON-serialisable, no class instances, no provider resource shapes.
 
+import type { QueueTicket } from '../core/index';
+
 export type TicketmasterRequestPriority = 'high' | 'normal' | 'low';
 
 /** A read's own bounds on re-sends, each at most the client's `retry` figure of the same
@@ -22,9 +24,10 @@ export interface TicketmasterReadOptions {
 	 *  created with `staleOnError: 'reads-and-refresh'`. Default false. */
 	refresh?: boolean;
 	/** Bounds on the re-sends of THIS read's requests, for a read a person is waiting on: with
-	 *  the client's defaults a request that keeps being throttled is given up after about
-	 *  12 seconds, and `{ attempts: 1, throttleAttempts: 1 }` fails at the first refusal
-	 *  instead. Each field is capped by the client's `retry` (a larger value changes nothing);
+	 *  the client's defaults a request that keeps being throttled is given up after its fourth
+	 *  send, about 14 seconds in (pauses of 2, 4 and 8 s), and `{ attempts: 1,
+	 *  throttleAttempts: 1 }` fails at the first refusal instead. A lower `maxDelayMs` also
+	 *  refuses the read at once while the client's shared pause has more than that left. Each field is capped by the client's `retry` (a larger value changes nothing);
 	 *  a field left out keeps the client's. A value that is not a whole number >= 1 (a number
 	 *  >= 0 for `maxDelayMs`) rejects with `RangeError`. Not part of the cache key: a read
 	 *  that is answered from the cache, or joins a request already in flight, is not affected.
@@ -34,6 +37,17 @@ export interface TicketmasterReadOptions {
 	 *  of a lower lane: 'high' for what a person is looking at, 'low' for work nobody is waiting
 	 *  on. */
 	priority?: TicketmasterRequestPriority;
+	/** The call this read belongs to, from core's `createQueueTicket`: within a lane, requests
+	 *  are served call by call, so a call that sends several requests (a page walk, the chunks
+	 *  of an id list, the resolve and then the events of an artist) keeps its place instead of
+	 *  going to the back behind every call made after it. Every read takes a ticket of its own
+	 *  when none is given; pass one to make several reads one call. Anything else is a
+	 *  `TypeError`. Not part of the cache key. */
+	ticket?: QueueTicket;
+	/** The longest each request of this read may wait for its turn before it is sent; see the
+	 *  client's `maxQueueMs`, which it replaces for this read. A positive number or `false`;
+	 *  anything else is a `RangeError`. Default: the client's. */
+	maxQueueMs?: number | false;
 }
 
 export type TicketmasterDistanceUnit = 'km' | 'miles';

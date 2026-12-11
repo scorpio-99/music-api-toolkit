@@ -21,11 +21,16 @@ export const TICKETMASTER_ADDON_PATTERN =
 
 const matches = patternMatches;
 
+/** A dash with white space on both sides, `|`, a parenthesis or a bracket. Each alternative
+ *  has a fixed length (the white space around a dash is trimmed off the parts afterwards): a
+ *  `\s+` on both sides of the dash retried every position of a long run of spaces. */
+const BILLING_BREAK = /\s[-\u2013\u2014](?=\s)|\||[()[\]]/;
+
 /** The parts of a billed name: split at `|`, at a dash between spaces, and around
  *  parentheses and brackets. A colon does not split ("Bach: Orchestral Suites" is a title). */
 function billingSegments(name: string): string[] {
 	return name
-		.split(/\s+[-\u2013\u2014]\s+|\||[()[\]]/)
+		.split(BILLING_BREAK)
 		.map((part) => part.trim())
 		.filter((part) => part !== '');
 }
@@ -97,13 +102,27 @@ function groupKey(event: TicketmasterEvent): string | undefined {
 	return `${day}|${(event.venue?.city ?? '').toLowerCase()}`;
 }
 
-function attractionNames(event: TicketmasterEvent): string[] {
-	return event.attractions.map((attraction) => foldName(attraction.name));
+/** What the matching reads of one event, folded once per collapse: a group of one day and
+ *  city compares every upsell with every standard, so nothing is folded per pair. */
+interface Folded {
+	name: string;
+	acts: ReadonlySet<string>;
+	headliner: string | undefined;
 }
 
-/** Whether `name` holds `part` as whole words (after the fold). */
+function foldedOf(event: TicketmasterEvent, memo: Map<TicketmasterEvent, Folded>): Folded {
+	let folded = memo.get(event);
+	if (folded === undefined) {
+		const acts = event.attractions.map((attraction) => foldName(attraction.name));
+		folded = { name: foldName(event.name), acts: new Set(acts), headliner: acts[0] };
+		memo.set(event, folded);
+	}
+	return folded;
+}
+
+/** Whether the folded `name` holds the folded `part` as whole words. */
 function mentions(name: string, part: string): boolean {
-	return wordIndexOf(foldName(name), foldName(part)) !== -1;
+	return wordIndexOf(name, part) !== -1;
 }
 
 // Day and city are given by the group; what is left is the artist. The upsell's own first
@@ -111,37 +130,45 @@ function mentions(name: string, part: string): boolean {
 // attraction, or the upsell's billed name must name the standard's first attraction as whole
 // words. Listings without any lineup on either side (a club night) have only their titles:
 // the upsell's must hold the standard's.
-function belongsTo(upsell: TicketmasterEvent, standard: TicketmasterEvent): boolean {
-	if (upsell.attractions.length === 0 && standard.attractions.length === 0) {
+function belongsTo(upsell: Folded, standard: Folded): boolean {
+	if (upsell.acts.size === 0 && standard.acts.size === 0) {
 		return mentions(upsell.name, standard.name);
 	}
-	const standardActs = new Set(attractionNames(standard));
-	if (attractionNames(upsell).some((name) => standardActs.has(name))) return true;
-	const headliner = standard.attractions[0]?.name;
-	return headliner !== undefined && mentions(upsell.name, headliner);
+	for (const act of upsell.acts) if (standard.acts.has(act)) return true;
+	return standard.headliner !== undefined && mentions(upsell.name, standard.headliner);
 }
 
 /** How well `standard` fits `upsell` among several standards it belongs to: the same venue
  *  first, then the same start time, then the longest title the upsell's name holds (an early
  *  and a late show of one act on one day). */
-function fit(upsell: TicketmasterEvent, standard: TicketmasterEvent): [number, number, number] {
+function fit(
+	upsell: TicketmasterEvent,
+	standard: TicketmasterEvent,
+	memo: Map<TicketmasterEvent, Folded>,
+): [number, number, number] {
 	const sameVenue = upsell.venue?.id !== undefined && upsell.venue.id === standard.venue?.id;
 	const sameTime =
 		upsell.start.localTime !== undefined && upsell.start.localTime === standard.start.localTime;
-	const title = foldName(standard.name);
-	return [sameVenue ? 1 : 0, sameTime ? 1 : 0, mentions(upsell.name, title) ? title.length : 0];
+	const title = foldedOf(standard, memo).name;
+	return [
+		sameVenue ? 1 : 0,
+		sameTime ? 1 : 0,
+		mentions(foldedOf(upsell, memo).name, title) ? title.length : 0,
+	];
 }
 
 /** The standard `upsell` is folded onto, or `undefined`. */
 function standardOf(
 	upsell: TicketmasterEvent,
 	group: readonly TicketmasterEvent[],
+	memo: Map<TicketmasterEvent, Folded>,
 ): TicketmasterEvent | undefined {
 	let best: TicketmasterEvent | undefined;
 	let bestFit: [number, number, number] = [-1, -1, -1];
+	const folded = foldedOf(upsell, memo);
 	for (const standard of group) {
-		if (!belongsTo(upsell, standard)) continue;
-		const candidate = fit(upsell, standard);
+		if (!belongsTo(folded, foldedOf(standard, memo))) continue;
+		const candidate = fit(upsell, standard, memo);
 		const better = candidate.findIndex((value, index) => value !== bestFit[index]);
 		if (better !== -1 && (candidate[better] ?? 0) > (bestFit[better] ?? 0)) {
 			best = standard;
@@ -211,6 +238,7 @@ export function collapseTicketmasterUpsells(
 		else standardsByGroup.set(key, [event]);
 	}
 
+	const folded = new Map<TicketmasterEvent, Folded>();
 	const packagesByStandard = new Map<TicketmasterEvent, TicketmasterEventPackage[]>();
 	const survivors: TicketmasterEvent[] = [];
 	for (const event of events) {
@@ -219,7 +247,7 @@ export function collapseTicketmasterUpsells(
 			continue;
 		}
 		const group = standardsByGroup.get(keys.get(event) ?? '') ?? [];
-		const standard = standardOf(event, group);
+		const standard = standardOf(event, group, folded);
 		if (standard === undefined) {
 			if (dropOrphanAddOns && isPureAddOn(event, addOnPattern)) continue;
 			survivors.push(event.isPackageListing === true ? event : { ...event, isPackageListing: true });

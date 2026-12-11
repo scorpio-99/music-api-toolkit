@@ -68,10 +68,36 @@ function isWordEdge(text: string, before: number): boolean {
  */
 export function wordIndexOf(haystack: string, needle: string): number {
 	if (needle === '') return -1;
-	for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) {
-		if (isWordEdge(haystack, at - 1) && isWordEdge(haystack, at + needle.length - 1)) return at;
+	// Knuth-Morris-Pratt: every occurrence, overlapping ones included, in time linear in both
+	// lengths. Re-searching from each occurrence that has no word edge would be quadratic on a
+	// long run of one letter with a long needle of the same letter (both are provider text).
+	const border = borders(needle);
+	let matched = 0;
+	for (let index = 0; index < haystack.length; index++) {
+		const unit = haystack.charCodeAt(index);
+		while (matched > 0 && needle.charCodeAt(matched) !== unit) matched = border[matched - 1] as number;
+		if (needle.charCodeAt(matched) === unit) matched++;
+		if (matched === needle.length) {
+			const at = index - needle.length + 1;
+			if (isWordEdge(haystack, at - 1) && isWordEdge(haystack, index)) return at;
+			matched = border[matched - 1] as number;
+		}
 	}
 	return -1;
+}
+
+/** For each prefix of `text`, the length of its longest proper prefix that is also its
+ *  suffix: the KMP failure table. */
+function borders(text: string): Int32Array {
+	const table = new Int32Array(text.length);
+	let length = 0;
+	for (let index = 1; index < text.length; index++) {
+		const unit = text.charCodeAt(index);
+		while (length > 0 && text.charCodeAt(length) !== unit) length = table[length - 1] as number;
+		if (text.charCodeAt(length) === unit) length++;
+		table[index] = length;
+	}
+	return table;
 }
 
 /** `test` on a caller's pattern: one with the `g` or `y` flag keeps a position between

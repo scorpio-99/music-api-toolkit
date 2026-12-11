@@ -59,21 +59,22 @@ describe('getEventsByAttraction', () => {
 	it('drains pages until a short one and dedupes ids across pages', async () => {
 		const { client, calls } = testClient(({ params }) => {
 			const number = Number(params.get('page') ?? '0');
-			if (number === 0) return respond(200, eventsBody(page('P0-', 100)));
+			if (number === 0) return respond(200, eventsBody(page('P0-', 200)));
 			// The snapshot shifted: the first event of this page was the last of the previous.
 			if (number === 1)
-				return respond(200, eventsBody([rawEvent({ id: 'P0-99' }), ...page('P1-', 99)]));
+				return respond(200, eventsBody([rawEvent({ id: 'P0-199' }), ...page('P1-', 199)]));
 			return respond(200, eventsBody(page('P2-', 40)));
 		});
 		const list = await settle(client.getEventsByAttraction(['K1', 'K2']));
 		expect(calls.map((call) => call.params.get('page'))).toEqual([null, '1', '2']);
+		// A list read to its end asks for the API's largest page.
 		expect(
 			calls.every(
-				(call) => call.params.get('size') === '100' && call.params.get('attractionId') === 'K1,K2',
+				(call) => call.params.get('size') === '200' && call.params.get('attractionId') === 'K1,K2',
 			),
 		).toBe(true);
-		expect(list.events).toHaveLength(239);
-		expect(new Set(list.events.map((entry) => entry.id)).size).toBe(239);
+		expect(list.events).toHaveLength(439);
+		expect(new Set(list.events.map((entry) => entry.id)).size).toBe(439);
 		expect(list.truncated).toBe(false);
 	});
 
@@ -496,18 +497,20 @@ describe('countEventsByVenue: what is counted', () => {
 			respond(
 				200,
 				eventsBody(
-					Array.from({ length: 100 }, () => rawEvent({ id: `E${String(serial++)}` })),
+					Array.from({ length: 200 }, () => rawEvent({ id: `E${String(serial++)}` })),
 					5000,
 				),
 			);
 		const capped = testClient(full);
 		const tally = await settle(capped.client.countEventsByVenue(['V1']));
-		expect(capped.calls).toHaveLength(10);
+		// Pages of 200: the cap of 1 000 events is reached in five requests.
+		expect(capped.calls).toHaveLength(5);
+		expect(capped.calls.every((call) => call.params.get('size') === '200')).toBe(true);
 		expect(tally.truncated).toBe(true);
 		expect(tally.counts.V1).toBe(1000);
 		// The stored tally keeps the flag.
 		expect((await settle(capped.client.countEventsByVenue(['V1']))).truncated).toBe(true);
-		expect(capped.calls).toHaveLength(10);
+		expect(capped.calls).toHaveLength(5);
 
 		const whole = testClient(() => respond(200, eventsBody([rawEvent()])));
 		expect(await settle(whole.client.countEventsByVenue(['V1']))).toEqual({
@@ -521,14 +524,14 @@ describe('duplicates', () => {
 	it('are dropped across the pages of ONE drained query', async () => {
 		const { client, calls } = testClient(({ params }) =>
 			Number(params.get('page') ?? '0') === 0
-				? respond(200, eventsBody(page('P0-', 100)))
+				? respond(200, eventsBody(page('P0-', 200)))
 				: // The snapshot shifted between the two requests.
-					respond(200, eventsBody([rawEvent({ id: 'P0-99' }), ...page('P1-', 20)])),
+					respond(200, eventsBody([rawEvent({ id: 'P0-199' }), ...page('P1-', 20)])),
 		);
 		const list = await settle(client.getEventsByVenue('V1', { collapseUpsells: false }));
 		expect(calls).toHaveLength(2);
-		expect(list.events).toHaveLength(120);
-		expect(new Set(list.events.map((entry) => entry.id)).size).toBe(120);
+		expect(list.events).toHaveLength(220);
+		expect(new Set(list.events.map((entry) => entry.id)).size).toBe(220);
 	});
 
 	it('are dropped across the chunks of an attraction list', async () => {
@@ -700,7 +703,7 @@ describe('total of an attraction list', () => {
 
 describe('a page with a record that is not an object', () => {
 	it('still counts as a full page: the next page is read', async () => {
-		const full = [...page('P0-', 99), null] as unknown as TicketmasterRawEvent[];
+		const full = [...page('P0-', 199), null] as unknown as TicketmasterRawEvent[];
 		const { client, calls } = testClient(({ params }) =>
 			params.get('page') === null
 				? respond(200, eventsBody(full))
@@ -708,7 +711,7 @@ describe('a page with a record that is not an object', () => {
 		);
 		const list = await settle(client.listEvents({ venueId: 'V1' }));
 		expect(calls).toHaveLength(2);
-		expect(list.events).toHaveLength(102);
+		expect(list.events).toHaveLength(202);
 		expect(list.truncated).toBe(false);
 	});
 });
