@@ -1,5 +1,5 @@
+import { stampList } from './entries';
 import type { AppleMusicChartsOptions } from './options';
-import { assertCount, stampList } from './paging';
 import type { Transport } from './transport';
 import type {
 	AppleMusicAlbumResource,
@@ -9,8 +9,10 @@ import type {
 	AppleMusicPlaylistResource,
 	AppleMusicSongResource,
 } from './types';
+import { assertCount } from './validate';
 
-export interface ChartsMethods {
+/** The chart read of `AppleMusicClient`. */
+export interface AppleMusicChartsMethods {
 	/**
 	 * `/charts`. `include` is ignored by this endpoint: for the performers or albums of chart
 	 * songs, pass their ids to `getSongs`. Album charts mix in singles. An answer in which
@@ -32,7 +34,7 @@ function bucketsOf(
 	return Array.isArray(bucket) ? (bucket as { data?: unknown }[]) : [];
 }
 
-function chartsOf<T extends { type: string }>(
+function chartsOf<T extends { readonly type: string }>(
 	envelope: unknown,
 	key: string,
 	type: T['type'],
@@ -45,18 +47,17 @@ function chartsOf<T extends { type: string }>(
 			transport.logger.debug('apple-music: dropped a chart without an id', { type: key });
 			continue;
 		}
-		const chart: AppleMusicChart<T> = {
+		charts.push({
 			chart: bucket.chart,
+			...(typeof bucket.name === 'string' ? { name: bucket.name } : {}),
 			data: stampList<T>(bucket.data, type, transport.logger),
-		};
-		if (typeof bucket.name === 'string') chart.name = bucket.name;
-		if (typeof bucket.next === 'string') chart.next = bucket.next;
-		charts.push(chart);
+			...(typeof bucket.next === 'string' ? { next: bucket.next } : {}),
+		});
 	}
 	return charts;
 }
 
-export function createChartsMethods(transport: Transport): ChartsMethods {
+export function createChartsMethods(transport: Transport): AppleMusicChartsMethods {
 	async function getCharts(options: AppleMusicChartsOptions): Promise<AppleMusicChartResults> {
 		const types = options?.types;
 		if (!Array.isArray(types) || types.length === 0) {
@@ -66,6 +67,7 @@ export function createChartsMethods(transport: Transport): ChartsMethods {
 		assertCount('limit', options.limit, 1);
 		assertCount('offset', options.offset, 0);
 		const envelope = await transport.get({
+			kind: 'charts',
 			path: '/charts',
 			query: {
 				types: requested,
@@ -86,6 +88,11 @@ export function createChartsMethods(transport: Transport): ChartsMethods {
 				),
 		});
 
+		function extra(name: 'dailyGlobalTopCharts' | 'cityCharts') {
+			return options.with?.includes(name) === true
+				? { [name]: chartsOf<AppleMusicPlaylistResource>(envelope, name, 'playlists', transport) }
+				: {};
+		}
 		const results: AppleMusicChartResults = {
 			songs: chartsOf<AppleMusicSongResource>(envelope, 'songs', 'songs', transport),
 			albums: chartsOf<AppleMusicAlbumResource>(envelope, 'albums', 'albums', transport),
@@ -96,17 +103,9 @@ export function createChartsMethods(transport: Transport): ChartsMethods {
 				transport,
 			),
 			playlists: chartsOf<AppleMusicPlaylistResource>(envelope, 'playlists', 'playlists', transport),
+			...extra('dailyGlobalTopCharts'),
+			...extra('cityCharts'),
 		};
-		for (const extra of ['dailyGlobalTopCharts', 'cityCharts'] as const) {
-			if (options.with?.includes(extra)) {
-				results[extra] = chartsOf<AppleMusicPlaylistResource>(
-					envelope,
-					extra,
-					'playlists',
-					transport,
-				);
-			}
-		}
 		return results;
 	}
 

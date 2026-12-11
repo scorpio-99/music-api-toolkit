@@ -1,7 +1,7 @@
 import { KeyObject, verify as nodeVerify, webcrypto } from 'node:crypto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
-	APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS,
+	APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS,
 	decodeAppleMusicDeveloperToken,
 	signAppleMusicDeveloperToken,
 } from '../../src/apple-music/index';
@@ -51,8 +51,8 @@ beforeAll(async () => {
 		teamId: 'TEAM000001',
 		keyId: 'KEY0000001',
 		privateKeyPem,
-		expiresInSeconds: 3600,
-		issuedAt: 1_800_000_000,
+		expiresInMs: 3_600_000,
+		issuedAtMs: 1_800_000_000_000,
 	};
 });
 
@@ -121,7 +121,7 @@ describe('signAppleMusicDeveloperToken', () => {
 	it('defaults iat to now', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date('2026-03-14T12:00:00.900Z'));
-		const token = signAppleMusicDeveloperToken({ ...options, issuedAt: undefined });
+		const token = signAppleMusicDeveloperToken({ ...options, issuedAtMs: undefined });
 		vi.useRealTimers();
 		const { payload } = parts(await token);
 		expect(payload.iat).toBe(Math.floor(Date.parse('2026-03-14T12:00:00Z') / 1000));
@@ -140,19 +140,56 @@ describe('signAppleMusicDeveloperToken', () => {
 	});
 
 	it('accepts the maximum lifetime and nothing beyond or below', async () => {
-		expect(APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS).toBe(15_777_000);
+		expect(APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS).toBe(15_777_000_000);
 		const longest = parts(
-			await signAppleMusicDeveloperToken({ ...options, expiresInSeconds: 15_777_000 }),
+			await signAppleMusicDeveloperToken({ ...options, expiresInMs: 15_777_000_000 }),
 		);
 		expect((longest.payload.exp as number) - (longest.payload.iat as number)).toBe(15_777_000);
-		for (const expiresInSeconds of [15_777_001, 0, -1, 1.5, Number.NaN, undefined as unknown as number]) {
-			await expect(
-				signAppleMusicDeveloperToken({ ...options, expiresInSeconds }),
-			).rejects.toBeInstanceOf(RangeError);
+		const shortest = parts(await signAppleMusicDeveloperToken({ ...options, expiresInMs: 1_000 }));
+		expect((shortest.payload.exp as number) - (shortest.payload.iat as number)).toBe(1);
+		for (const expiresInMs of [
+			15_777_000_001,
+			999,
+			0,
+			-1,
+			1.5,
+			Number.NaN,
+			undefined as unknown as number,
+		]) {
+			await expect(signAppleMusicDeveloperToken({ ...options, expiresInMs })).rejects.toBeInstanceOf(
+				RangeError,
+			);
 		}
 		await expect(
-			signAppleMusicDeveloperToken({ ...options, expiresInSeconds: 15_777_001 }),
-		).rejects.toThrow('15777000');
+			signAppleMusicDeveloperToken({ ...options, expiresInMs: 15_777_000_001 }),
+		).rejects.toThrow('15777000000');
+	});
+
+	it('counts the lifetime in whole seconds: `exp` is `iat` plus the seconds of `expiresInMs`', async () => {
+		const { payload } = parts(await signAppleMusicDeveloperToken({ ...options, expiresInMs: 61_999 }));
+		expect(payload).toMatchObject({ iat: 1_800_000_000, exp: 1_800_000_061 });
+		const late = parts(await signAppleMusicDeveloperToken({ ...options, issuedAtMs: 1_800_000_000_999 }));
+		expect(late.payload).toMatchObject({ iat: 1_800_000_000, exp: 1_800_003_600 });
+	});
+
+	it('refuses an option it does not read, the old seconds names included', async () => {
+		for (const [field, value] of [
+			['issuedAt', 1_800_000_000],
+			['expiresInSeconds', 3600],
+			['expiresIn', 3600],
+		] as const) {
+			const failure: unknown = await signAppleMusicDeveloperToken({
+				...options,
+				[field]: value,
+			}).catch((error: unknown) => error);
+			expect(failure, field).toBeInstanceOf(TypeError);
+			expect((failure as Error).message).toMatch(
+				new RegExp(`^apple-music: unknown option \`${field}\``),
+			);
+		}
+		for (const value of [null, 5, 'options', []]) {
+			await expect(signAppleMusicDeveloperToken(value as never)).rejects.toBeInstanceOf(TypeError);
+		}
 	});
 
 	it('rejects a missing or malformed team id and key id', async () => {
@@ -195,19 +232,22 @@ describe('signAppleMusicDeveloperToken', () => {
 		}
 	});
 
-	it.each([1.5, Number.NaN, Date.now(), 1e11 + 1])(
-		'throws RangeError for issuedAt %s',
-		async (issuedAt) => {
-			await expect(signAppleMusicDeveloperToken({ ...options, issuedAt })).rejects.toBeInstanceOf(
-				RangeError,
-			);
+	it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1_800_000_000, 1e11 - 1, '1800000000000'])(
+		'throws RangeError for issuedAtMs %s',
+		async (issuedAtMs) => {
+			await expect(
+				signAppleMusicDeveloperToken({ ...options, issuedAtMs: issuedAtMs as number }),
+			).rejects.toBeInstanceOf(RangeError);
 		},
 	);
 
-	it('names milliseconds when issuedAt looks like them', async () => {
-		await expect(
-			signAppleMusicDeveloperToken({ ...options, issuedAt: 1_800_000_000_000 }),
-		).rejects.toThrow(/looks like milliseconds/);
+	it('names seconds when issuedAtMs looks like them', async () => {
+		await expect(signAppleMusicDeveloperToken({ ...options, issuedAtMs: 1_800_000_000 })).rejects.toThrow(
+			/looks like seconds/,
+		);
+		// The first figure read as milliseconds.
+		const { payload } = parts(await signAppleMusicDeveloperToken({ ...options, issuedAtMs: 1e11 }));
+		expect(payload.iat).toBe(100_000_000);
 	});
 
 	it('never attaches a foreign WebCrypto error, which may quote key bytes, as the cause', async () => {
@@ -239,8 +279,8 @@ describe('signAppleMusicDeveloperToken', () => {
 			{ teamId: '' },
 			{ keyId: 'KEY 000001' },
 			{ keyId: 'KEY01' },
-			{ expiresInSeconds: 0 },
-			{ issuedAt: -1 },
+			{ expiresInMs: 0 },
+			{ issuedAtMs: -1 },
 			{ origin: [] },
 			{ privateKeyPem: '' },
 			{ privateKeyPem: 'no armour' },
@@ -369,8 +409,8 @@ describe('decodeAppleMusicDeveloperToken', () => {
 			teamId: 'TEAM000001',
 			keyId: 'KEY0000001',
 			algorithm: 'ES256',
-			issuedAt: 1_800_000_000,
-			expiresAt: 1_800_003_600,
+			issuedAtMs: 1_800_000_000_000,
+			expiresAtMs: 1_800_003_600_000,
 			origin: ['https://app.example.test'],
 		});
 		expect(decodeAppleMusicDeveloperToken(`  ${token}\n`)?.teamId).toBe('TEAM000001');
@@ -407,7 +447,7 @@ describe('decodeAppleMusicDeveloperToken', () => {
 		vi.stubGlobal('Buffer', undefined);
 		const claims = decodeAppleMusicDeveloperToken(token);
 		vi.unstubAllGlobals();
-		expect(claims?.expiresAt).toBe(1_800_003_600);
+		expect(claims?.expiresAtMs).toBe(1_800_003_600_000);
 		expect(claims?.origin).toEqual(['https://münchen.example.test/🎵']);
 	});
 });

@@ -1,13 +1,12 @@
-import { fetchById, fetchByIds } from './ids';
+import { byIdMethods, fetchById } from './ids';
 import type {
 	AppleMusicArtistBatchOptions,
 	AppleMusicArtistOptions,
 	AppleMusicArtistRelationshipOptions,
 	AppleMusicCollectOptions,
-	AppleMusicReadOptions,
 } from './options';
 import { collectPages } from './paging';
-import { idSegment, type Transport } from './transport';
+import type { Transport } from './transport';
 import type {
 	AppleMusicAlbumResource,
 	AppleMusicArtistResource,
@@ -15,8 +14,9 @@ import type {
 	AppleMusicArtistViewName,
 	AppleMusicId,
 	AppleMusicMusicVideoResource,
-	AppleMusicPage,
+	AppleMusicRelationshipPage,
 } from './types';
+import { idSegment } from './validate';
 
 /** What each view lists. */
 const VIEW_TYPES: Readonly<
@@ -35,7 +35,8 @@ const VIEW_TYPES: Readonly<
 	'featured-albums': 'albums',
 };
 
-export interface ArtistMethods {
+/** The artist reads of `AppleMusicClient`. */
+export interface AppleMusicArtistMethods {
 	/** `/artists/{id}`, with `views` when named. `null` for an id this storefront does not
 	 *  carry (HTTP 404, remembered for `ttl.notFoundMs`; it never throws). The entries inside
 	 *  `views` are passed through unchecked (`AppleMusicNested`). */
@@ -46,7 +47,7 @@ export interface ArtistMethods {
 	getArtists(
 		ids: readonly AppleMusicId[],
 		options?: AppleMusicArtistBatchOptions,
-	): Promise<AppleMusicArtistResource[]>;
+	): Promise<readonly AppleMusicArtistResource[]>;
 	/** One view as its own paged route, `/artists/{id}/view/{view}`, entries checked. An
 	 *  artist without entries answers an empty page, and so does an artist id the storefront
 	 *  does not carry (any 404 of the route but code 40403; remembered for `ttl.notFoundMs`),
@@ -54,8 +55,8 @@ export interface ArtistMethods {
 	getArtistView<V extends AppleMusicArtistViewName>(
 		id: AppleMusicId,
 		view: V,
-		options?: AppleMusicCollectOptions & AppleMusicReadOptions,
-	): Promise<AppleMusicPage<AppleMusicArtistViewItem<V>>>;
+		options?: AppleMusicCollectOptions,
+	): Promise<AppleMusicRelationshipPage<AppleMusicArtistViewItem<V>>>;
 	/** The raw `albums` relationship: EVERY edition — deluxe, regional and pre-order variants,
 	 *  the same release under several ids, roughly ten times the `full-albums` view. The source
 	 *  for "newest releases" (with `sort: '-releaseDate'`); for "their albums" use the views.
@@ -66,16 +67,18 @@ export interface ArtistMethods {
 	getArtistAlbums(
 		id: AppleMusicId,
 		options?: AppleMusicArtistRelationshipOptions,
-	): Promise<AppleMusicPage<AppleMusicAlbumResource>>;
+	): Promise<AppleMusicRelationshipPage<AppleMusicAlbumResource>>;
 	/** The `music-videos` relationship. An artist without videos answers an empty page; a 404
 	 *  is treated as on `getArtistAlbums`. */
 	getArtistMusicVideos(
 		id: AppleMusicId,
 		options?: AppleMusicArtistRelationshipOptions,
-	): Promise<AppleMusicPage<AppleMusicMusicVideoResource>>;
+	): Promise<AppleMusicRelationshipPage<AppleMusicMusicVideoResource>>;
 }
 
-export function createArtistMethods(transport: Transport): ArtistMethods {
+export function createArtistMethods(transport: Transport): AppleMusicArtistMethods {
+	const artists = byIdMethods<AppleMusicArtistResource, AppleMusicArtistBatchOptions>(transport, 'artists');
+
 	function getArtist(
 		id: AppleMusicId,
 		options?: AppleMusicArtistOptions,
@@ -89,42 +92,32 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 		});
 	}
 
-	function getArtists(
-		ids: readonly AppleMusicId[],
-		options?: AppleMusicArtistBatchOptions,
-	): Promise<AppleMusicArtistResource[]> {
-		return fetchByIds<AppleMusicArtistResource>(transport, ids, {
-			resource: 'artists',
-			query: { include: options?.include, extend: options?.extend },
-			options,
-			ttlMs: transport.ttl.artistMs,
-			chunkSize: options?.chunkSize,
-		});
-	}
-
 	async function getArtistView<V extends AppleMusicArtistViewName>(
 		id: AppleMusicId,
 		view: V,
-		options?: AppleMusicCollectOptions & AppleMusicReadOptions,
-	): Promise<AppleMusicPage<AppleMusicArtistViewItem<V>>> {
+		options?: AppleMusicCollectOptions,
+	): Promise<AppleMusicRelationshipPage<AppleMusicArtistViewItem<V>>> {
 		// An own property only: `toString` or `__proto__` would find what every object inherits.
 		const type = Object.prototype.hasOwnProperty.call(VIEW_TYPES, view) ? VIEW_TYPES[view] : undefined;
 		if (type === undefined)
 			throw new TypeError(`apple-music: unknown artist view ${JSON.stringify(view)}.`);
-		const page = await collectPages<{ type: string }>(transport, {
+		const page = await collectPages<{ readonly type: string }>(transport, {
+			kind: 'artists',
 			path: `/artists/${idSegment(id)}/view/${view}`,
 			options,
 			ttlMs: transport.ttl.artistRelationshipMs,
 			type,
 		});
-		return page as AppleMusicPage<AppleMusicArtistViewItem<V>>;
+		return page as AppleMusicRelationshipPage<AppleMusicArtistViewItem<V>>;
 	}
 
+	// `async`: an invalid id rejects, it does not throw.
 	async function getArtistAlbums(
 		id: AppleMusicId,
 		options?: AppleMusicArtistRelationshipOptions,
-	): Promise<AppleMusicPage<AppleMusicAlbumResource>> {
+	): Promise<AppleMusicRelationshipPage<AppleMusicAlbumResource>> {
 		return await collectPages<AppleMusicAlbumResource>(transport, {
+			kind: 'artists',
 			path: `/artists/${idSegment(id)}/albums`,
 			query: { sort: options?.sort },
 			options,
@@ -136,8 +129,9 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 	async function getArtistMusicVideos(
 		id: AppleMusicId,
 		options?: AppleMusicArtistRelationshipOptions,
-	): Promise<AppleMusicPage<AppleMusicMusicVideoResource>> {
+	): Promise<AppleMusicRelationshipPage<AppleMusicMusicVideoResource>> {
 		return await collectPages<AppleMusicMusicVideoResource>(transport, {
+			kind: 'artists',
 			path: `/artists/${idSegment(id)}/music-videos`,
 			query: { sort: options?.sort },
 			options,
@@ -146,5 +140,11 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 		});
 	}
 
-	return { getArtist, getArtists, getArtistView, getArtistAlbums, getArtistMusicVideos };
+	return {
+		getArtist,
+		getArtists: artists.many,
+		getArtistView,
+		getArtistAlbums,
+		getArtistMusicVideos,
+	};
 }

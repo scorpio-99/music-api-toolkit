@@ -1,9 +1,9 @@
-import { ConfigError } from '../core/internal';
+import { ConfigError, base64UrlEncode, shownValue, utf8Bytes } from '../core/internal';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 
-/** The longest lifetime (`exp − iat`) of a developer token, about six months; per Apple
- *  documentation, unverified against the live API. */
-export const APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS = 15_777_000;
+/** The longest lifetime (`exp − iat`) of a developer token in ms, about six months
+ *  (15 777 000 s); per Apple documentation, unverified against the live API. */
+export const APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS = 15_777_000_000;
 
 /** The two WebCrypto operations signing needs. The platform's `crypto.subtle` satisfies it,
  *  under the DOM lib and under Node's types; declared structurally so the published types need
@@ -29,31 +29,35 @@ export interface AppleMusicDeveloperTokenOptions {
 	keyId: string;
 	/** The contents of the downloaded `AuthKey_<keyId>.p8` (PKCS#8 PEM). */
 	privateKeyPem: string;
-	/** Lifetime from `issuedAt`: an integer in 1..`APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS`.
-	 *  Required, so that nobody gets a six-month token without asking for one. */
-	expiresInSeconds: number;
+	/** Lifetime from `issuedAtMs`, in ms: an integer from 1 000 to
+	 *  `APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS`; the token's `exp` is `iat` plus the whole seconds of
+	 *  it. Required, so that nobody gets a six-month token without asking for one. */
+	expiresInMs: number;
 	/** Restricts the token to web origins: the `origin` claim, always emitted as an array.
 	 *  Per Apple documentation. */
-	origin?: string | readonly string[];
-	/** `iat` in Unix seconds. Default: now. Back-date it against clock skew: a token whose
-	 *  `iat` lies in Apple's future is rejected. */
-	issuedAt?: number;
+	origin?: string | readonly string[] | undefined;
+	/** When the token is issued, in epoch ms; `iat` is its whole seconds. Default: now
+	 *  (`Date.now()`). Back-date it against clock skew: a token whose `iat` lies in Apple's
+	 *  future is rejected. A figure below 1e11 (before 1973) is taken for seconds and refused. */
+	issuedAtMs?: number | undefined;
 	/** Default: `globalThis.crypto.subtle`. */
-	subtle?: AppleMusicSubtleCrypto;
+	subtle?: AppleMusicSubtleCrypto | undefined;
 }
 
+/** What `decodeAppleMusicDeveloperToken` reads from a token; a claim the token lacks (or holds
+ *  in another type) is absent. */
 export interface AppleMusicDeveloperTokenClaims {
 	/** `iss`. */
-	teamId?: string;
+	readonly teamId?: string;
 	/** The header's `kid`. */
-	keyId?: string;
+	readonly keyId?: string;
 	/** The header's `alg`. */
-	algorithm?: string;
-	/** `iat`, Unix seconds. */
-	issuedAt?: number;
-	/** `exp`, Unix seconds. */
-	expiresAt?: number;
-	origin?: string[];
+	readonly algorithm?: string;
+	/** `iat` in epoch ms (the claim's Unix seconds × 1 000). */
+	readonly issuedAtMs?: number;
+	/** `exp` in epoch ms (the claim's Unix seconds × 1 000): compare it with `Date.now()`. */
+	readonly expiresAtMs?: number;
+	readonly origin?: readonly string[];
 }
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -61,30 +65,9 @@ const PEM_HINT =
 	'expected the PKCS#8 .p8 file as downloaded ' +
 	'(-----BEGIN PRIVATE KEY----- … -----END PRIVATE KEY-----), not a converted or bare key';
 
-// Own codecs on purpose: `btoa`/`atob`, `TextEncoder` and `Buffer` are each missing on at
-// least one runtime the library targets, and decoding a token must work on all of them.
-
-function utf8Encode(text: string): Uint8Array {
-	const bytes: number[] = [];
-	for (const character of text) {
-		const codePoint = character.codePointAt(0) as number;
-		if (codePoint < 0x80) {
-			bytes.push(codePoint);
-		} else if (codePoint < 0x800) {
-			bytes.push(0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f));
-		} else if (codePoint < 0x10000) {
-			bytes.push(0xe0 | (codePoint >> 12), 0x80 | ((codePoint >> 6) & 0x3f), 0x80 | (codePoint & 0x3f));
-		} else {
-			bytes.push(
-				0xf0 | (codePoint >> 18),
-				0x80 | ((codePoint >> 12) & 0x3f),
-				0x80 | ((codePoint >> 6) & 0x3f),
-				0x80 | (codePoint & 0x3f),
-			);
-		}
-	}
-	return Uint8Array.from(bytes);
-}
+// Own decoders on purpose (the encoders are core's): `btoa`/`atob`, `TextEncoder` and `Buffer`
+// are each missing on at least one runtime the library targets, and decoding a token must work
+// on all of them.
 
 /** Lenient: a malformed sequence yields replacement characters, never a throw. */
 function utf8Decode(bytes: Uint8Array): string {
@@ -123,21 +106,6 @@ function utf8Decode(bytes: Uint8Array): string {
 		text += valid && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : '�';
 	}
 	return text;
-}
-
-function base64UrlEncode(bytes: Uint8Array): string {
-	let text = '';
-	for (let index = 0; index < bytes.length; index += 3) {
-		const first = bytes[index] as number;
-		const second = bytes[index + 1];
-		const third = bytes[index + 2];
-		text += BASE64_ALPHABET.charAt(first >> 2);
-		text += BASE64_ALPHABET.charAt(((first & 0x03) << 4) | ((second ?? 0) >> 4));
-		if (second !== undefined)
-			text += BASE64_ALPHABET.charAt(((second & 0x0f) << 2) | ((third ?? 0) >> 6));
-		if (third !== undefined) text += BASE64_ALPHABET.charAt(third & 0x3f);
-	}
-	return text.replace(/\+/g, '-').replace(/\//g, '_');
 }
 
 /** `text` without the `=` padding at its end. A loop: the pattern `/=+$/` retries from every
@@ -221,8 +189,18 @@ function resolveSubtle(subtle: AppleMusicSubtleCrypto | undefined): AppleMusicSu
 const IDENTIFIER_LENGTH = 10;
 const IDENTIFIER_PATTERN = /^[A-Z0-9]{10}$/;
 
-/** The largest `iat` read as Unix seconds (the year 5138); above it the figure is milliseconds. */
-const MAX_ISSUED_AT_SECONDS = 1e11;
+/** The smallest `issuedAtMs` read as epoch ms (March 1973); below it the figure is seconds. */
+const MIN_ISSUED_AT_MS = 1e11;
+
+const OPTION_FIELDS: readonly string[] = [
+	'teamId',
+	'keyId',
+	'privateKeyPem',
+	'expiresInMs',
+	'origin',
+	'issuedAtMs',
+	'subtle',
+];
 
 function assertIdentifier(name: string, value: unknown): asserts value is string {
 	if (typeof value !== 'string' || value === '' || /\s/.test(value)) {
@@ -240,10 +218,8 @@ function assertIdentifier(name: string, value: unknown): asserts value is string
 }
 
 /** `bytes` as an `ArrayBuffer` of exactly its own length. */
-function bufferOf(bytes: Uint8Array): ArrayBuffer {
-	const copy = new Uint8Array(bytes.byteLength);
-	copy.set(bytes);
-	return copy.buffer;
+function bufferOf(bytes: ArrayLike<number>): ArrayBuffer {
+	return Uint8Array.from(bytes).buffer;
 }
 
 /** The failure of a foreign WebCrypto call as a cause that can carry no key material: its
@@ -262,6 +238,53 @@ function originClaim(origin: string | readonly string[] | undefined): string[] |
 	return list;
 }
 
+/** The options as given: an object whose every field is one of the options (a field under an
+ *  old or misspelt name would leave a default in force without a word). */
+function assertOptions(options: unknown): asserts options is AppleMusicDeveloperTokenOptions {
+	if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+		throw new TypeError('apple-music: signAppleMusicDeveloperToken takes an options object.');
+	}
+	for (const field of Object.keys(options)) {
+		if (!OPTION_FIELDS.includes(field)) {
+			throw new TypeError(
+				`apple-music: unknown option \`${field}\` of signAppleMusicDeveloperToken; the options are ${OPTION_FIELDS.join(', ')}.`,
+			);
+		}
+	}
+}
+
+/** The lifetime in whole seconds, from `expiresInMs`. */
+function lifetimeSeconds(expiresInMs: unknown): number {
+	if (
+		typeof expiresInMs !== 'number' ||
+		!Number.isInteger(expiresInMs) ||
+		expiresInMs < 1_000 ||
+		expiresInMs > APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS
+	) {
+		throw new RangeError(
+			`apple-music: \`expiresInMs\` must be an integer from 1000 to ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS} ` +
+				`(Apple's ceiling, about six months), got ${String(expiresInMs)}.`,
+		);
+	}
+	return Math.floor(expiresInMs / 1000);
+}
+
+/** `iat` in Unix seconds, from `issuedAtMs` (default: now). */
+function issuedAtSeconds(issuedAtMs: unknown): number {
+	const at = issuedAtMs === undefined ? Date.now() : issuedAtMs;
+	if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) {
+		throw new RangeError(
+			`apple-music: \`issuedAtMs\` must be a non-negative number of epoch ms, got ${shownValue(at)}.`,
+		);
+	}
+	if (at < MIN_ISSUED_AT_MS) {
+		throw new RangeError(
+			`apple-music: \`issuedAtMs\` is epoch MILLISECONDS; ${String(at)} looks like seconds.`,
+		);
+	}
+	return Math.floor(at / 1000);
+}
+
 /**
  * Signs an Apple Music developer token (an ES256 JWT) with WebCrypto.
  *
@@ -269,33 +292,19 @@ function originClaim(origin: string | readonly string[] | undefined): string[] |
  * shipped client means shipping the private key. Sign on a server or in a build step and hand
  * the client the token (`getToken` of the client configuration).
  *
- * Throws `RangeError` for a lifetime outside 1..`APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS`,
- * `TypeError` for a key that is not the P-256 PKCS#8 `.p8` file (the key text is never put
- * into a message), `ConfigError` where WebCrypto is missing.
+ * Throws `RangeError` for a lifetime outside 1 000..`APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS` ms and
+ * for an `issuedAtMs` that is negative or looks like seconds, `TypeError` for an unknown option
+ * and for a key that is not the P-256 PKCS#8 `.p8` file (the key text is never put into a
+ * message), `ConfigError` where WebCrypto is missing.
  */
 export async function signAppleMusicDeveloperToken(
 	options: AppleMusicDeveloperTokenOptions,
 ): Promise<string> {
+	assertOptions(options);
 	assertIdentifier('teamId', options.teamId);
 	assertIdentifier('keyId', options.keyId);
-	const lifetime = options.expiresInSeconds;
-	if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS) {
-		throw new RangeError(
-			`apple-music: \`expiresInSeconds\` must be an integer from 1 to ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS} ` +
-				`(Apple's ceiling, about six months), got ${String(lifetime)}.`,
-		);
-	}
-	const issuedAt = options.issuedAt ?? Math.floor(Date.now() / 1000);
-	if (!Number.isInteger(issuedAt) || issuedAt < 0) {
-		throw new RangeError(
-			`apple-music: \`issuedAt\` must be a non-negative integer of Unix seconds, got ${String(issuedAt)}.`,
-		);
-	}
-	if (issuedAt > MAX_ISSUED_AT_SECONDS) {
-		throw new RangeError(
-			`apple-music: \`issuedAt\` is Unix SECONDS; ${String(issuedAt)} looks like milliseconds.`,
-		);
-	}
+	const lifetime = lifetimeSeconds(options.expiresInMs);
+	const issuedAt = issuedAtSeconds(options.issuedAtMs);
 	const origin = originClaim(options.origin);
 	const der = pkcs8FromPem(options.privateKeyPem);
 	const subtle = resolveSubtle(options.subtle);
@@ -317,9 +326,9 @@ export async function signAppleMusicDeveloperToken(
 	const payload: Record<string, unknown> = { iss: options.teamId, iat: issuedAt, exp: issuedAt + lifetime };
 	if (origin) payload.origin = origin;
 	const signingInput =
-		base64UrlEncode(utf8Encode(JSON.stringify(header))) +
+		base64UrlEncode(utf8Bytes(JSON.stringify(header))) +
 		'.' +
-		base64UrlEncode(utf8Encode(JSON.stringify(payload)));
+		base64UrlEncode(utf8Bytes(JSON.stringify(payload)));
 
 	let signature: Uint8Array;
 	try {
@@ -327,7 +336,7 @@ export async function signAppleMusicDeveloperToken(
 		// signature format: nothing to unwrap. A DER-encoded signature here is what makes
 		// Apple answer 401 for tokens signed elsewhere.
 		signature = new Uint8Array(
-			await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, bufferOf(utf8Encode(signingInput))),
+			await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, bufferOf(utf8Bytes(signingInput))),
 		);
 	} catch (cause) {
 		throw new TypeError('apple-music: `privateKeyPem` is not a P-256 PKCS#8 key.', {
@@ -365,11 +374,17 @@ function numberOf(value: unknown): number | undefined {
 	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+/** A claim of Unix seconds as epoch ms. */
+function epochMsOf(value: unknown): number | undefined {
+	const seconds = numberOf(value);
+	return seconds === undefined ? undefined : seconds * 1000;
+}
+
 /**
  * Reads the header and the payload of a developer token WITHOUT verifying the signature;
  * `null` when the string is not a JWT. Pure JavaScript, so it also runs where neither `atob`
- * nor `crypto.subtle` exist. For checking `expiresAt` before a token is shipped or used —
- * never as proof that a token is genuine.
+ * nor `crypto.subtle` exist. For checking `expiresAtMs` against `Date.now()` before a token is
+ * shipped or used — never as proof that a token is genuine.
  */
 export function decodeAppleMusicDeveloperToken(token: string): AppleMusicDeveloperTokenClaims | null {
 	if (typeof token !== 'string') return null;
@@ -379,19 +394,21 @@ export function decodeAppleMusicDeveloperToken(token: string): AppleMusicDevelop
 	const payload = jsonSegment(segments[1] as string);
 	if (!header || !payload) return null;
 
-	const claims: AppleMusicDeveloperTokenClaims = {};
-	const teamId = stringOf(payload.iss);
-	const keyId = stringOf(header.kid);
-	const algorithm = stringOf(header.alg);
-	const issuedAt = numberOf(payload.iat);
-	const expiresAt = numberOf(payload.exp);
-	if (teamId !== undefined) claims.teamId = teamId;
-	if (keyId !== undefined) claims.keyId = keyId;
-	if (algorithm !== undefined) claims.algorithm = algorithm;
-	if (issuedAt !== undefined) claims.issuedAt = issuedAt;
-	if (expiresAt !== undefined) claims.expiresAt = expiresAt;
 	const origin: unknown = payload.origin;
-	if (typeof origin === 'string') claims.origin = [origin];
-	else if (Array.isArray(origin)) claims.origin = origin.filter((entry) => typeof entry === 'string');
-	return claims;
+	const claims = {
+		teamId: stringOf(payload.iss),
+		keyId: stringOf(header.kid),
+		algorithm: stringOf(header.alg),
+		issuedAtMs: epochMsOf(payload.iat),
+		expiresAtMs: epochMsOf(payload.exp),
+		origin:
+			typeof origin === 'string'
+				? [origin]
+				: Array.isArray(origin)
+					? origin.filter((entry): entry is string => typeof entry === 'string')
+					: undefined,
+	};
+	// A claim the token lacks is absent, not present as `undefined`.
+	const present = Object.entries(claims).filter(([, value]) => value !== undefined);
+	return Object.fromEntries(present);
 }

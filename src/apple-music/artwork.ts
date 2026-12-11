@@ -1,18 +1,36 @@
 import type { AppleMusicArtwork } from './types';
 
 export interface AppleMusicArtworkSize {
+	/** In device pixels, a finite number >= 1 (rounded up). */
 	width: number;
-	/** Default: `width`. */
-	height?: number;
+	/** In device pixels, a finite number >= 1 (rounded up). Default: `width`. */
+	height?: number | undefined;
 	/** Fills `{f}` where a template has it. Default `'jpg'`. */
-	format?: 'jpg' | 'png' | 'webp';
+	format?: 'jpg' | 'png' | 'webp' | undefined;
 	/** Fills `{c}`, the crop code, where a template has it: letters and digits. Default
 	 *  `'bb'`, the code Apple's own templates carry in that place (the image fitted into the
 	 *  box, uncropped). Other codes are not documented by Apple. */
-	crop?: string;
+	crop?: string | undefined;
 }
 
 const FORMATS: readonly unknown[] = ['jpg', 'png', 'webp'];
+const SIZE_FIELDS: readonly string[] = ['width', 'height', 'format', 'crop'];
+
+/** `size` as options: a number is a square; an object must name only the size fields. */
+function sizeOptions(size: number | AppleMusicArtworkSize): AppleMusicArtworkSize {
+	if (typeof size === 'number') return { width: size };
+	if (typeof size !== 'object' || size === null || Array.isArray(size)) {
+		throw new TypeError('apple-music: an artwork size is a number or an object with `width`.');
+	}
+	for (const field of Object.keys(size)) {
+		if (!SIZE_FIELDS.includes(field)) {
+			throw new TypeError(
+				`apple-music: unknown artwork size option \`${field}\`; the options are ${SIZE_FIELDS.join(', ')}.`,
+			);
+		}
+	}
+	return size;
+}
 
 function pixels(name: string, value: number): string {
 	if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
@@ -30,7 +48,8 @@ function pixels(name: string, value: number): string {
  *
  * Ask for the size of the slot in device pixels. Nothing is clamped to the artwork's native
  * `width`/`height`: pass those when the original is wanted. A template without placeholders is
- * returned unchanged.
+ * returned unchanged. A size below 1 or not finite is a `RangeError`; an unknown option, a
+ * `format` other than the three and a `crop` that is not letters and digits a `TypeError`.
  */
 export function appleMusicArtworkUrl(
 	artwork: AppleMusicArtwork | string | null | undefined,
@@ -38,8 +57,8 @@ export function appleMusicArtworkUrl(
 ): string | undefined {
 	const template = typeof artwork === 'string' ? artwork : artwork?.url;
 	if (typeof template !== 'string' || template === '') return undefined;
-	const options = typeof size === 'number' ? { width: size } : size;
-	const width = pixels('width', options?.width);
+	const options = sizeOptions(size);
+	const width = pixels('width', options.width);
 	const height = pixels('height', options.height ?? options.width);
 	const format = options.format ?? 'jpg';
 	if (!FORMATS.includes(format)) {

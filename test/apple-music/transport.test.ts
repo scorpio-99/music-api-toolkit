@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppleMusicError, createAppleMusicClient } from '../../src/apple-music/index';
-import type { AppleMusicRateLimitError } from '../../src/apple-music/index';
+import type { AppleMusicClientConfig, AppleMusicRateLimitError } from '../../src/apple-music/index';
 import {
 	ConfigError,
 	NetworkError,
@@ -105,7 +105,7 @@ describe('apple-music transport: input hygiene', () => {
 		for (const config of invalid) {
 			let failure: unknown;
 			try {
-				createAppleMusicClient({ fetch, ...config });
+				createAppleMusicClient({ fetch, ...config } as AppleMusicClientConfig);
 			} catch (error) {
 				failure = error;
 			}
@@ -252,7 +252,7 @@ describe('apple-music transport: results are frozen', () => {
 			(first as { attributes: { name: string } }).attributes.name = 'MUTATED';
 		}).toThrow(TypeError);
 		expect(() => {
-			(first as { attributes: { genreNames: string[] } }).attributes.genreNames.push('X');
+			(first as unknown as { attributes: { genreNames: string[] } }).attributes.genreNames.push('X');
 		}).toThrow(TypeError);
 		const second = await client.getAlbum('5001');
 		expect(second?.attributes.name).toBe('Test Album');

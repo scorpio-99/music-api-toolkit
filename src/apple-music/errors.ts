@@ -1,30 +1,49 @@
-import { HttpError, RateLimitError } from '../core/internal';
+import {
+	HttpError,
+	RateLimitError,
+	brandError,
+	hasErrorBrand,
+	type MusicApiErrorOptions,
+} from '../core/internal';
 
-export const APPLE_MUSIC_PROVIDER = 'apple-music' as const;
+export const APPLE_MUSIC_PROVIDER = 'apple-music';
 
 /** Apple's code for "No related resources": how the API spells an empty relationship. */
 const EMPTY_RELATIONSHIP_CODE = '40403';
 
-export interface AppleMusicErrorOptions {
+/** What the two error classes of the module are built from. */
+export interface AppleMusicErrorOptions extends MusicApiErrorOptions {
+	/** Always `'apple-music'`, whatever is passed. */
+	provider?: 'apple-music' | undefined;
+	/** The HTTP status received; for a request refused unsent during a pause, the status of
+	 *  the answer that started the pause. */
 	status: number;
+	/** The request's URL; stored redacted (origin and path, no query). */
 	url: string;
+	/** What follows the storefront in the URL, without the query (see `AppleMusicError.path`). */
 	path: string;
+	/** The request's storefront; empty for the routes outside a storefront. */
 	storefront: string;
-	code?: string;
-	title?: string;
-	detail?: string;
-	retryAfterMs?: number;
-	cause?: unknown;
+	/** Apple's error code from the first entry of the body's `errors[]` (`'40403'`), when the
+	 *  body named one. */
+	code?: string | undefined;
+	/** `title` of that entry. */
+	title?: string | undefined;
+	/** `detail` of that entry. */
+	detail?: string | undefined;
+	/** How long Apple asked the client to stay away, in ms: from `Retry-After`, or what is
+	 *  left of the pause in force for a request refused unsent. */
+	retryAfterMs?: number | undefined;
 }
 
 /** A non-ok catalog response left after the retries; a final 429 is `AppleMusicRateLimitError`
  *  with the same fields (`isAppleMusicError` accepts both). The token is not put into the
  *  message or a field, and what the body quotes of it is replaced in the spellings core's
  *  `redactText` finds (as sent, percent-encoded, base64); another letter case or a cut-off
- *  piece of it is not recognised. */
+ *  piece of it is not recognised. Test for it with `isAppleMusicError`. */
 export class AppleMusicError extends HttpError {
 	/** The marker both error classes of this module carry. */
-	declare readonly provider: typeof APPLE_MUSIC_PROVIDER;
+	declare readonly provider: 'apple-music';
 	/** What follows the storefront in the URL, WITHOUT the query: a query carries what a user
 	 *  typed into a search, and an error travels to logs and crash reporters. */
 	readonly path: string;
@@ -44,6 +63,7 @@ export class AppleMusicError extends HttpError {
 			cause: options.cause,
 		});
 		this.name = 'AppleMusicError';
+		brandError(this, 'AppleMusicError');
 		this.path = options.path;
 		this.storefront = options.storefront;
 		this.title = options.title;
@@ -52,14 +72,15 @@ export class AppleMusicError extends HttpError {
 }
 
 /**
- * A 429 left after the retries, or one whose `Retry-After` is above `retry.maxDelayMs`. It
- * extends core's `RateLimitError` (so `instanceof RateLimitError` and `retryAfterMs` work as
- * in every module) and carries the fields of `AppleMusicError`. A class has one parent: this
- * one is NOT `instanceof AppleMusicError`. `isAppleMusicError` recognises both.
+ * A 429 left after the retries, one whose `Retry-After` is above `retry.maxDelayMs`, or a
+ * request refused unsent while such a pause is in force. It extends core's `RateLimitError`
+ * (`isRateLimitError` and `retryAfterMs` work as in every module) and carries the fields of
+ * `AppleMusicError`. A class has one parent: this one is NOT an `AppleMusicError`;
+ * `isAppleMusicError` recognises both, `isAppleMusicRateLimitError` this one.
  */
 export class AppleMusicRateLimitError extends RateLimitError {
 	/** The marker both error classes of this module carry. */
-	declare readonly provider: typeof APPLE_MUSIC_PROVIDER;
+	declare readonly provider: 'apple-music';
 	/** See `AppleMusicError.path`. */
 	readonly path: string;
 	readonly storefront: string;
@@ -76,6 +97,7 @@ export class AppleMusicRateLimitError extends RateLimitError {
 			cause: options.cause,
 		});
 		this.name = 'AppleMusicRateLimitError';
+		brandError(this, 'AppleMusicRateLimitError');
 		this.path = options.path;
 		this.storefront = options.storefront;
 		this.title = options.title;
@@ -84,9 +106,9 @@ export class AppleMusicRateLimitError extends RateLimitError {
 }
 
 interface AppleMusicErrorBody {
-	code?: string;
-	title?: string;
-	detail?: string;
+	code?: string | undefined;
+	title?: string | undefined;
+	detail?: string | undefined;
 }
 
 function textOf(value: unknown): string | undefined {
@@ -110,17 +132,26 @@ export function isEmptyRelationshipAnswer(status: number, code: string | undefin
 	return status === 404 && code === EMPTY_RELATIONSHIP_CODE;
 }
 
-/** Whether `error` is a non-ok answer of the Apple Music API as this module throws it:
+/** Whether `value` is a non-ok answer of the Apple Music API as this module throws it:
  *  `AppleMusicError` or `AppleMusicRateLimitError`, which share `path`, `storefront`, `title`,
  *  `detail` and `provider: 'apple-music'` but not a parent class of their own. Not true for the
- *  core errors a request can end in (`NetworkError`, `TimeoutError`, `ParseError`). */
-export function isAppleMusicError(error: unknown): error is AppleMusicError | AppleMusicRateLimitError {
-	return error instanceof AppleMusicError || error instanceof AppleMusicRateLimitError;
+ *  core errors a request can end in (`NetworkError`, `TimeoutError`, `ParseError`). Holds for
+ *  an error from either copy of the package (ESM or CommonJS), where `instanceof` does not. */
+export function isAppleMusicError(value: unknown): value is AppleMusicError | AppleMusicRateLimitError {
+	return hasErrorBrand(value, 'AppleMusicError') || hasErrorBrand(value, 'AppleMusicRateLimitError');
 }
 
-/** Whether `error` is Apple's spelling of an empty relationship: 404 with code 40403
- *  ("No related resources"). The client's relationship and view methods already turn it into
- *  an empty page; this is for callers of `request()`. */
-export function isAppleMusicEmptyRelationship(error: unknown): boolean {
-	return error instanceof AppleMusicError && isEmptyRelationshipAnswer(error.status, error.code);
+/** Whether `value` is an `AppleMusicRateLimitError`, from either copy of the package. */
+export function isAppleMusicRateLimitError(value: unknown): value is AppleMusicRateLimitError {
+	return hasErrorBrand(value, 'AppleMusicRateLimitError');
+}
+
+/** Whether `error` is Apple's spelling of an empty relationship: an `AppleMusicError` with
+ *  status 404 and code 40403 ("No related resources"), from either copy of the package. The
+ *  client's relationship and view methods already turn it into an empty page; this is for
+ *  callers of `request()`. */
+export function isAppleMusicEmptyRelationship(error: unknown): error is AppleMusicError {
+	if (!hasErrorBrand(error, 'AppleMusicError')) return false;
+	const { status, code } = error as AppleMusicError;
+	return isEmptyRelationshipAnswer(status, code);
 }

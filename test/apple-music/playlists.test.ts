@@ -82,7 +82,7 @@ describe('apple-music playlists', () => {
 		]);
 		const result = await testClient(fake.fetch).getPlaylist('pl.test0001', { include: ['tracks'] });
 		const tracks = result?.relationships?.tracks?.data ?? [];
-		expectTypeOf(tracks).toEqualTypeOf<AppleMusicNested<AppleMusicTrackResource>[]>();
+		expectTypeOf(tracks).toEqualTypeOf<readonly AppleMusicNested<AppleMusicTrackResource>[]>();
 		expectTypeOf<NonNullable<AppleMusicPlaylistResource['relationships']>['tracks']>().not.toEqualTypeOf<
 			{ data: AppleMusicTrackResource[]; next?: string; href?: string } | undefined
 		>();
@@ -130,7 +130,7 @@ describe('apple-music playlists', () => {
 		expectTypeOf(list).toEqualTypeOf<AppleMusicTrackList>();
 		expect(list.truncated).toBe(false);
 		const tracks = list.data;
-		expectTypeOf(tracks).toEqualTypeOf<AppleMusicTrackResource[]>();
+		expectTypeOf(tracks).toEqualTypeOf<readonly AppleMusicTrackResource[]>();
 		expect(tracks.map((track) => [track.id, track.type, track.attributes.name])).toEqual([
 			['1001', 'songs', 'Test Song A'],
 			['7001', 'music-videos', 'Test Video'],

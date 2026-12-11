@@ -4,8 +4,9 @@ import {
 	createQueueDeadline,
 	createQueueTicket,
 	deepFreeze,
-	isQueueTicket,
 	parseRetryAfter,
+	priorityRank,
+	queueBound,
 	redactUrl,
 	requestJson,
 	retryAfterExceeds,
@@ -24,6 +25,7 @@ import {
 	type Throttle,
 	type ThrottleRefusal,
 } from '../core/internal';
+import type { ResolvedRetry, ResolvedTtl } from './defaults';
 import {
 	APPLE_MUSIC_PROVIDER,
 	AppleMusicError,
@@ -31,38 +33,40 @@ import {
 	isEmptyRelationshipAnswer,
 	parseAppleMusicErrorBody,
 } from './errors';
-import type {
-	AppleMusicRequestPriority,
-	AppleMusicReadOptions,
-	AppleMusicRetryPolicy,
-	AppleMusicTtlConfig,
-} from './options';
+import type { AppleMusicReadOptions } from './options';
 import type { SecretScrubber } from './secrets';
 import type { TokenState } from './token-state';
+import { assertLanguage, assertStorefront, assertTicket, perCallTtlMs, rangeFailure } from './validate';
 
 /** The version segment of every key: bumped only when the library changes WHAT it stores. */
 const KEY_VERSION = 'v1';
 
-const PRIORITY_RANK: ReadonlyMap<unknown, number> = new Map<AppleMusicRequestPriority, number>([
-	['high', 0],
-	['normal', 1],
-	['low', 2],
-]);
-
-const STOREFRONT_PATTERN = /^[a-z]{2}$/;
-const LANGUAGE_PATTERN = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+/** The kind of read an `onStale` event names: the resource family it belongs to. */
+export type ReadKind =
+	| 'songs'
+	| 'albums'
+	| 'artists'
+	| 'playlists'
+	| 'music-videos'
+	| 'charts'
+	| 'search'
+	| 'genres'
+	| 'storefronts'
+	| 'request';
 
 type QueryValue = string | number | readonly (string | number)[] | null | undefined;
 export type Query = Record<string, QueryValue>;
 
 export interface TransportRequest {
+	/** The resource family, for the stale signal. */
+	kind: ReadKind;
 	/** `catalog` (default): `/v1/catalog/{storefront}{path}`. `global`: `/v1{path}`, for the
 	 *  routes that live outside a storefront. */
 	root?: 'catalog' | 'global';
 	/** Starts with `/`, carries no query string. */
 	path: string;
-	query?: Query;
-	options?: AppleMusicReadOptions;
+	query?: Query | undefined;
+	options?: AppleMusicReadOptions | undefined;
 	/** `null`: not cached unless the call passes `cache: { ttlMs }`. */
 	ttlMs: number | null;
 	/** Which 404 is an answer rather than a failure. `resource`: any 404 is `null`.
@@ -89,7 +93,7 @@ export interface Transport {
 	readonly logger: Logger;
 	/** Scheme, host and any path prefix every request goes to, without a trailing slash. */
 	readonly baseUrl: string;
-	readonly ttl: Readonly<AppleMusicTtlConfig>;
+	readonly ttl: ResolvedTtl;
 	/** The storefront a call with these options goes to. Validates. */
 	storefrontOf(options?: AppleMusicReadOptions): string;
 	/** The parsed envelope as Apple sent it, or what `miss` names for a 404; deep-frozen
@@ -143,8 +147,8 @@ interface TransportConfig {
 	storefront: string;
 	language: string | undefined;
 	timeoutMs: number;
-	retry: AppleMusicRetryPolicy;
-	ttl: AppleMusicTtlConfig;
+	retry: ResolvedRetry;
+	ttl: ResolvedTtl;
 	staleOnError: StaleOnError;
 	onStale: ((event: StaleAnswerEvent) => unknown) | undefined;
 	/** The one pause of the client after a throttle answer (429, 503); its `maxWaitMs` is
@@ -166,21 +170,17 @@ interface CallPlace {
 	maxQueueMs: number | false;
 }
 
+/** The lifetime a cached read applies: `ttlMs` for an answer, `missTtlMs` for a remembered
+ *  miss. */
+interface Lifetime {
+	ttlMs: number;
+	missTtlMs: number;
+}
+
 /** The statuses that say the CLIENT is too fast, not that one request failed: they pause every
  *  request of the client. */
 function isThrottleAnswer(status: number): boolean {
 	return status === 429 || status === 503;
-}
-
-/** A queue bound: a positive number (`Infinity` is none), or `false` for none. */
-export function isQueueBound(value: unknown): value is number | false {
-	return value === false || (typeof value === 'number' && value > 0 && !Number.isNaN(value));
-}
-
-function assertTicket(ticket: unknown): void {
-	if (!isQueueTicket(ticket)) {
-		throw new TypeError('apple-music: `ticket` must be a ticket from `createQueueTicket`.');
-	}
 }
 
 /**
@@ -197,60 +197,6 @@ export function withCallTicket<O extends AppleMusicReadOptions>(options: O | und
 		return options as O;
 	}
 	return { ...options, ticket: createQueueTicket() } as O;
-}
-
-export function assertStorefront(storefront: unknown): asserts storefront is string {
-	if (typeof storefront !== 'string' || !STOREFRONT_PATTERN.test(storefront)) {
-		throw new TypeError(
-			`apple-music: a storefront is two lower-case letters ('us', 'gb'), got ${JSON.stringify(storefront)}.`,
-		);
-	}
-}
-
-export function assertLanguage(language: unknown): asserts language is string {
-	if (typeof language !== 'string' || !LANGUAGE_PATTERN.test(language)) {
-		throw new TypeError(
-			`apple-music: a language is a tag like 'en-GB' or 'de-DE', got ${JSON.stringify(language)}.`,
-		);
-	}
-}
-
-/** A per-call `cache: { ttlMs }`. 0 is valid: the answer is fetched and not stored. A negative
- *  or non-finite value has no meaning a cache agrees on (one stores nothing, another forever). */
-function assertPerCallTtl(cache: unknown): void {
-	const ttlMs = (cache as { ttlMs?: unknown } | null)?.ttlMs;
-	if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs < 0) {
-		throw new RangeError(
-			`apple-music: \`cache.ttlMs\` must be a finite number >= 0, got ${String(ttlMs)}.`,
-		);
-	}
-}
-
-/** An id as the caller means it: trimmed and validated, not yet encoded. */
-export function idText(id: unknown): string {
-	const text = typeof id === 'number' ? String(id) : id;
-	if (typeof text !== 'string' || text.trim() === '') {
-		throw new TypeError(
-			`apple-music: an id must be a non-empty string or a number, got ${JSON.stringify(id)}.`,
-		);
-	}
-	const trimmed = text.trim();
-	// As a path segment a fetch resolves `.` and `..`: the request would leave the resource.
-	if (trimmed === '.' || trimmed === '..') {
-		throw new TypeError(`apple-music: ${JSON.stringify(trimmed)} is not an id.`);
-	}
-	try {
-		encodeURIComponent(trimmed);
-	} catch {
-		// A lone surrogate has no UTF-8 form, in a path or in a query.
-		throw new TypeError(`apple-music: an id must be well-formed text, got ${JSON.stringify(id)}.`);
-	}
-	return trimmed;
-}
-
-/** An id as a path segment. */
-export function idSegment(id: unknown): string {
-	return encodeURIComponent(idText(id));
 }
 
 function encodeValue(value: string | number): string {
@@ -294,16 +240,47 @@ function hasExpectedShape(envelope: unknown, expect: 'data' | 'results'): boolea
 	return typeof member === 'object' && member !== null && !Array.isArray(member);
 }
 
-/** An ok answer that must not be stored travels through the cache as a throw: the one thing
- *  every `Cache` implementation is bound never to keep. */
-class Unstored extends Error {
-	readonly value: unknown;
+/** The answer `miss` names for a non-ok status that is not repeated, or `undefined` when the
+ *  status is a failure. Any 404 of a relationship route other than 40403 (an artist id this
+ *  storefront does not carry) is "none" as well: thrown, it would never be remembered, and a
+ *  sweep over many artists would ask again for each of them every time. */
+function missAnswer(
+	status: number,
+	code: string | undefined,
+	miss: TransportRequest['miss'],
+): { value: unknown } | undefined {
+	if (status === 404 && miss === 'resource') return { value: null };
+	if (miss === 'relationship' && isEmptyRelationshipAnswer(status, code)) return { value: { data: [] } };
+	if (status === 404 && miss === 'relationship') return { value: null };
+	return undefined;
+}
 
-	constructor(value: unknown) {
-		super('apple-music: answer not stored');
-		// Without this, a toolchain that compiles classes to ES5 breaks `instanceof`.
-		Object.setPrototypeOf(this, new.target.prototype);
-		this.value = value;
+/** The back-off before the repeat of attempt number `attempt` (0 first) of a status that is no
+ *  throttle answer, or `undefined` when the server asked for a longer pause than a request
+ *  waits and the caller did not choose the capped wait (`backoffDelay` cuts the figure to
+ *  `maxDelayMs`). */
+function retryDelayFor(
+	attempt: number,
+	retryAfterMs: number | undefined,
+	retry: ResolvedRetry,
+): number | undefined {
+	if (retry.onLongRetryAfter !== 'clamp' && retryAfterExceeds(retryAfterMs, retry.maxDelayMs)) {
+		return undefined;
+	}
+	return backoffDelay(attempt, {
+		baseDelayMs: retry.baseDelayMs,
+		maxDelayMs: retry.maxDelayMs,
+		jitterMs: retry.jitterMs,
+		retryAfterMs,
+	});
+}
+
+function retryAfterOf(response: JsonResponse): number | undefined {
+	try {
+		return parseRetryAfter(response.headers.get('retry-after'));
+	} catch {
+		// A header bag that throws has no usable figure.
+		return undefined;
 	}
 }
 
@@ -334,6 +311,12 @@ interface Flight {
 interface AttemptPlace {
 	ticket: QueueTicket | undefined;
 	deadline: QueueDeadline | undefined;
+}
+
+/** An answer received, and the token the request that got it was sent with. */
+interface Sent {
+	response: JsonResponse;
+	token: string;
 }
 
 /** What to do after an answer that is not ok. */
@@ -389,19 +372,26 @@ export function createTransport(config: TransportConfig): Transport {
 	/** The rank, ticket and queue bound of a call; a wrong one is a `TypeError` or `RangeError`,
 	 *  thrown before anything is queued. */
 	function placeOf(options: AppleMusicReadOptions | undefined): CallPlace {
-		const rank = PRIORITY_RANK.get(options?.priority ?? 'normal');
-		if (rank === undefined) {
-			throw new TypeError(`apple-music: unknown priority ${JSON.stringify(options?.priority)}.`);
-		}
+		const rank = priorityRank(options?.priority, APPLE_MUSIC_PROVIDER);
 		const given = options?.ticket;
 		if (given !== undefined) assertTicket(given);
-		const maxQueueMs = options?.maxQueueMs === undefined ? config.maxQueueMs : options.maxQueueMs;
-		if (!isQueueBound(maxQueueMs)) {
-			throw new RangeError(
-				`apple-music: \`maxQueueMs\` must be a positive number or false, got ${String(maxQueueMs)}.`,
-			);
-		}
+		const maxQueueMs = queueBound(
+			rangeFailure,
+			'maxQueueMs',
+			options?.maxQueueMs === undefined ? config.maxQueueMs : options.maxQueueMs,
+		);
 		return { rank, ticket: given, maxQueueMs };
+	}
+
+	/** The queue place of one attempt: the call's ticket, and a deadline that starts now. */
+	function attemptPlace(call: CallPlace): AttemptPlace {
+		return {
+			ticket: call.ticket,
+			deadline:
+				call.maxQueueMs === false
+					? undefined
+					: createQueueDeadline(call.maxQueueMs, { provider: APPLE_MUSIC_PROVIDER }),
+		};
 	}
 
 	function failure(target: Target, status: number, body: unknown, retryAfterMs: number | undefined): Error {
@@ -495,15 +485,6 @@ export function createTransport(config: TransportConfig): Transport {
 		});
 	}
 
-	function retryAfterOf(response: JsonResponse): number | undefined {
-		try {
-			return parseRetryAfter(response.headers.get('retry-after'));
-		} catch {
-			// A header bag that throws has no usable figure.
-			return undefined;
-		}
-	}
-
 	/** A throttle answer pauses every request of the client: those queued wait it out, or are
 	 *  refused when it is longer than a request waits (`retry.maxDelayMs`). */
 	function noteThrottle(target: Target, status: number, retryAfterMs: number | undefined): void {
@@ -542,27 +523,79 @@ export function createTransport(config: TransportConfig): Transport {
 			return throttle.remainingMs() <= retry.maxDelayMs ? { kind: 'repeat' } : { kind: 'fail' };
 		}
 		// Told to stay away for longer than this client is willing to wait: the failure
-		// surfaces with its `retryAfterMs`, unless the caller chose the capped wait
-		// (`backoffDelay` cuts the figure to `maxDelayMs`).
-		if (retry.onLongRetryAfter !== 'clamp' && retryAfterExceeds(retryAfterMs, retry.maxDelayMs)) {
-			return { kind: 'fail' };
-		}
-		const delayMs = backoffDelay(attempt, {
-			baseDelayMs: retry.baseDelayMs,
-			maxDelayMs: retry.maxDelayMs,
-			jitterMs: retry.jitterMs,
-			retryAfterMs,
-		});
-		return { kind: 'back-off', delayMs };
+		// surfaces with its `retryAfterMs`.
+		const delayMs = retryDelayFor(attempt, retryAfterMs, retry);
+		return delayMs === undefined ? { kind: 'fail' } : { kind: 'back-off', delayMs };
 	}
 
+	/**
+	 * The attempt once it holds its slot. What happened while it queued decides before it goes
+	 * out: a stalled host, a pause that began meanwhile (waited out here, or refused), a token
+	 * replaced or being renewed. `null`: being renewed right now — the slot goes back at once
+	 * and the wait for the new token happens outside it. The answer is classified here, still
+	 * in the slot: a pause is in force before the slot is handed on, so the request that gets
+	 * it next waits instead of going out inside it.
+	 */
+	async function sendInSlot(
+		target: Target,
+		token: string,
+		refuse: ThrottleRefusal,
+		place: AttemptPlace,
+	): Promise<Sent | null> {
+		breaker.check();
+		await throttle.wait(refuse, place);
+		breaker.check();
+		// The wait for the slot may have outlasted the token: the one held by then wins.
+		const toSend = tokens.tokenToSend(token);
+		if (toSend === undefined) return null;
+		const response = await breaker.observe(() =>
+			requestJson(fetch, {
+				provider: APPLE_MUSIC_PROVIDER,
+				url: target.url,
+				headers: { Authorization: `Bearer ${toSend}` },
+				timeoutMs: config.timeoutMs,
+				// A fetch implementation may quote the request headers in what it throws, and a
+				// body that is not JSON may quote them back. Every token of this client, not only
+				// the one sent: a late failure may name an earlier one.
+				secrets: secrets.list(),
+			}),
+		);
+		if (!response.ok && isThrottleAnswer(response.status)) {
+			noteThrottle(target, response.status, retryAfterOf(response));
+		} else {
+			throttle.answered();
+		}
+		return { response, token: toSend };
+	}
+
+	/** An ok answer, checked before `null` can mean anything: a JSON `null` is no 404. */
+	function okAnswer(target: Target, response: JsonResponse, expect: TransportRequest['expect']): unknown {
+		if (expect !== undefined && !hasExpectedShape(response.data, expect)) {
+			throw shapeError(target, expect);
+		}
+		return response.data;
+	}
+
+	/** The wait before a repeat, logged: a back-off's own delay, or what is left of the pause a
+	 *  throttle answer's repeat waits out in the queue. */
+	function repeatDelay(target: Target, status: number, attempt: number, next: Verdict): number {
+		const delayMs = next.kind === 'back-off' ? next.delayMs : throttle.remainingMs();
+		logger.debug('apple-music: retrying', { status, path: redactUrl(target.path), attempt, delayMs });
+		return delayMs;
+	}
+
+	/**
+	 * One request through the whole pipeline, repeats and the 401 renewal included. One slot
+	 * per ATTEMPT: it is given back before a back-off or a renewal starts, and the repeat queues
+	 * again (with its call's ticket, so in the call's place). A sleeping request must not hold
+	 * up the others.
+	 */
 	async function execute(
 		target: Target,
 		request: Pick<TransportRequest, 'miss' | 'expect'>,
 		call: CallPlace,
 		flight?: Flight,
 	): Promise<unknown> {
-		const { miss, expect } = request;
 		const refuse = refuser(target);
 		let renewed = false;
 		/** Set after a renewal: the repeat goes out with exactly the token it produced. */
@@ -578,97 +611,42 @@ export function createTransport(config: TransportConfig): Transport {
 			// up its own callers and not the queue behind them.
 			const token = nextToken ?? (await tokens.current());
 			nextToken = undefined;
-			let sentToken = token;
 			// From here on the attempt waits for its turn: that is what `maxQueueMs` bounds.
-			const place: AttemptPlace = {
-				ticket: call.ticket,
-				deadline:
-					call.maxQueueMs === false
-						? undefined
-						: createQueueDeadline(call.maxQueueMs, { provider: APPLE_MUSIC_PROVIDER }),
-			};
-			// One slot per ATTEMPT: it is given back before a back-off or a renewal starts, and
-			// the repeat queues again (with its call's ticket, so in the call's place). A
-			// sleeping request must not hold up the others.
-			const response = await inSlot(
-				async () => {
-					// What happened while the request queued decides before it goes out: a
-					// stalled host, a pause that began meanwhile (waited out in the slot, or
-					// refused).
-					breaker.check();
-					await throttle.wait(refuse, place);
-					breaker.check();
-					// The wait for the slot may have outlasted the token: the one held by then wins.
-					const latest = tokens.latest(token);
-					// Being renewed right now: the slot goes back at once, and the wait for the new
-					// token happens outside it.
-					if (latest === undefined) return null;
-					sentToken = latest;
-					const answer = await breaker.observe(() =>
-						requestJson(fetch, {
-							provider: APPLE_MUSIC_PROVIDER,
-							url: target.url,
-							headers: { Authorization: `Bearer ${sentToken}` },
-							timeoutMs: config.timeoutMs,
-							// A fetch implementation may quote the request headers in what it
-							// throws, and a body that is not JSON may quote them back. Every token
-							// of this client, not only the one sent: a late failure may name an
-							// earlier one.
-							secrets: secrets.list(),
-						}),
-					);
-					// Still in the slot: the pause is in force before the slot is handed on, so
-					// the request that gets it next waits instead of going out inside it.
-					if (!answer.ok && isThrottleAnswer(answer.status)) {
-						noteThrottle(target, answer.status, retryAfterOf(answer));
-					} else {
-						throttle.answered();
-					}
-					return answer;
-				},
+			const place = attemptPlace(call);
+			const sent = await inSlot(
+				() => sendInSlot(target, token, refuse, place),
 				flight?.rank ?? call.rank,
 				place,
 				flight,
 			);
-			if (response === null) continue;
+			if (sent === null) continue;
+			const { response } = sent;
+			if (response.ok) return okAnswer(target, response, request.expect);
 
-			if (response.ok) {
-				// Checked here, before `null` can mean anything: a JSON `null` is no 404.
-				if (expect !== undefined && !hasExpectedShape(response.data, expect)) {
-					throw shapeError(target, expect);
-				}
-				return response.data;
-			}
-
-			const { status } = response;
 			const retryAfterMs = retryAfterOf(response);
-			const next = verdict(status, attempt, renewed, retryAfterMs);
+			const next = verdict(response.status, attempt, renewed, retryAfterMs);
 			if (next.kind === 'renew') {
 				renewed = true;
-				const fresh = await tokens.renew(sentToken, target.path);
+				const fresh = await tokens.renew(sent.token, target.path);
 				if (fresh !== null) {
 					nextToken = fresh;
 					continue;
 				}
-			} else if (next.kind !== 'fail') {
-				const delayMs = next.kind === 'back-off' ? next.delayMs : throttle.remainingMs();
-				logger.debug('apple-music: retrying', {
-					status,
-					path: redactUrl(target.path),
-					attempt,
-					delayMs,
-				});
+			} else if (next.kind === 'repeat' || next.kind === 'back-off') {
+				const delayMs = repeatDelay(target, response.status, attempt, next);
 				attempt++;
-				// A throttle answer's repeat waits in the queue, where the pause holds everyone.
-				if (next.kind === 'back-off') await sleep(next.delayMs);
+				// A back-off sleeps here, outside the slot; a throttle answer's repeat waits in the
+				// queue, where the pause holds everyone.
+				if (next.kind === 'back-off') await sleep(delayMs);
 				continue;
 			}
-			return missOrThrow(target, response, miss, retryAfterMs);
+			// Not repeated: a failed verdict, or a renewal that brought no other token.
+			return finalAnswer(target, response, request.miss, retryAfterMs);
 		}
 	}
 
 	/** A non-ok answer that is not repeated: the answer `miss` names for it, or the failure. */
-	function missOrThrow(
+	function finalAnswer(
 		target: Target,
 		response: JsonResponse,
 		miss: TransportRequest['miss'],
@@ -676,12 +654,8 @@ export function createTransport(config: TransportConfig): Transport {
 	): unknown {
 		const { status } = response;
 		const { code } = parseAppleMusicErrorBody(response.data);
-		if (status === 404 && miss === 'resource') return null;
-		if (miss === 'relationship' && isEmptyRelationshipAnswer(status, code)) return { data: [] };
-		// Any other 404 of a relationship route (an artist id this storefront does not carry)
-		// is "none" as well. Thrown, it would never be remembered and a sweep over many
-		// artists would ask again for each of them every time.
-		if (status === 404 && miss === 'relationship') return null;
+		const answer = missAnswer(status, code, miss);
+		if (answer !== undefined) return answer.value;
 
 		// Without the query: a search term is not for a log line.
 		const context = { status, code, path: redactUrl(target.path) };
@@ -704,11 +678,11 @@ export function createTransport(config: TransportConfig): Transport {
 	}
 
 	/** The lifetime a read with these options applies: `null` for a read that is not cached. */
-	function lifetimeOf(request: TransportRequest): { ttlMs: number; missTtlMs: number } | null {
+	function lifetimeOf(request: TransportRequest): Lifetime | null {
 		const perCall = request.options?.cache;
-		if (perCall !== undefined && perCall !== false) assertPerCallTtl(perCall);
-		const ttlMs = perCall === undefined || perCall === false ? request.ttlMs : perCall.ttlMs;
-		if (perCall === false || ttlMs === null) return null;
+		if (perCall === false) return null;
+		const ttlMs = perCall === undefined ? request.ttlMs : perCallTtlMs(perCall);
+		if (ttlMs === null) return null;
 		return { ttlMs, missTtlMs: perCall === undefined ? Math.min(ttl.notFoundMs, ttlMs) : ttlMs };
 	}
 
@@ -716,92 +690,114 @@ export function createTransport(config: TransportConfig): Transport {
 		const target = resolve(request);
 		const lifetime = lifetimeOf(request);
 		if (lifetime === null || request.options?.refresh === true) return undefined;
-		const stored = await cache.peek<unknown>(target.key).catch(() => null);
+		const stored = await cache.peek(target.key).catch(() => null);
 		if (stored === null || stored.value === null || stored.value === undefined) return undefined;
 		return stored.ageMs < lifetime.ttlMs ? deepFreeze(stored.value) : undefined;
 	}
 
+	/**
+	 * What a cached read finds before it joins or starts a fetch. A per-call `cache: { ttlMs }`
+	 * is this call's lifetime for reading as well: an entry older than it is no answer here,
+	 * however long it was stored for, and the read then refreshes. And the cache joins a reader
+	 * to whatever is in flight for its key, which may be a `refresh` of an entry that is still
+	 * fresh: such an entry answers a reader; only one that asked for the network itself waits
+	 * for it.
+	 */
+	async function lookFirst(
+		target: Target,
+		request: TransportRequest,
+		lifetime: Lifetime,
+	): Promise<{ answer: unknown } | { refresh: boolean }> {
+		const perCall = request.options?.cache;
+		const stored = await cache.peek(target.key).catch(() => null);
+		if (stored !== null && stored.ageMs < (stored.value === null ? lifetime.missTtlMs : lifetime.ttlMs)) {
+			return { answer: deepFreeze(stored.value) };
+		}
+		return { refresh: stored !== null && perCall !== undefined };
+	}
+
+	/** A reader of a key in flight JOINS that flight, whatever its priority: one key is one
+	 *  request. What a more urgent reader brings along is its place in the queue. */
+	function joinFlight(key: string, rank: number): Flight {
+		let flight = flights.get(key);
+		if (flight === undefined) {
+			flight = { rank, readers: 0, waiting: new Set() };
+			flights.set(key, flight);
+		} else if (rank < flight.rank) {
+			flight.rank = rank;
+			for (const enter of [...flight.waiting]) enter(rank);
+		}
+		flight.readers++;
+		return flight;
+	}
+
+	function leaveFlight(key: string, flight: Flight): void {
+		flight.readers--;
+		if (flight.readers === 0 && flights.get(key) === flight) flights.delete(key);
+	}
+
+	/** The time to live an answer is stored with: a miss lives `missTtlMs`; an answer the
+	 *  route marks as not worth keeping (`shouldStore`) is returned and not stored (0). */
+	function storedFor(
+		target: Target,
+		request: TransportRequest,
+		lifetime: Lifetime,
+		value: unknown,
+	): number {
+		if (value === null) return lifetime.missTtlMs;
+		if (request.shouldStore?.(value) === false) {
+			logger.debug('apple-music: answer not stored', { path: redactUrl(target.path) });
+			return 0;
+		}
+		return lifetime.ttlMs;
+	}
+
 	async function get(request: TransportRequest): Promise<unknown> {
 		const target = resolve(request);
-		const options = request.options;
-		const call = placeOf(options);
+		const call = placeOf(request.options);
 		const lifetime = lifetimeOf(request);
 		if (lifetime === null) return deepFreeze(await execute(target, request, call));
-		const { ttlMs, missTtlMs } = lifetime;
-		const perCall = options?.cache;
 
-		const explicitRefresh = options?.refresh === true;
-		let refresh = explicitRefresh;
-		let flight = flights.get(target.key);
-		// A per-call `cache: { ttlMs }` is this call's lifetime for reading as well: an entry
-		// older than it is no answer here, however long it was stored for. And the cache joins a
-		// reader to whatever is in flight for its key, which may be a `refresh` of an entry that
-		// is still fresh: such an entry answers a reader; only one that asked for the network
-		// itself waits for it.
-		if (!refresh && (perCall !== undefined || flight !== undefined)) {
-			const stored = await cache.peek<unknown>(target.key).catch(() => null);
-			if (stored !== null && stored.ageMs < (stored.value === null ? missTtlMs : ttlMs)) {
-				return deepFreeze(stored.value);
-			}
-			if (stored !== null && perCall !== undefined) refresh = true;
-			flight = flights.get(target.key);
-		}
-		// A reader of a key in flight JOINS that flight, whatever its priority: one key is one
-		// request. What a more urgent reader brings along is its place in the queue.
-		if (flight === undefined) {
-			flight = { rank: call.rank, readers: 0, waiting: new Set() };
-			flights.set(target.key, flight);
-		} else if (call.rank < flight.rank) {
-			flight.rank = call.rank;
-			for (const enter of [...flight.waiting]) enter(call.rank);
-		}
-		const shared = flight;
-		shared.readers++;
-
+		const explicitRefresh = request.options?.refresh === true;
+		// Looked up first only where it may answer: a call's own lifetime, or a key in flight.
+		const found =
+			!explicitRefresh && (request.options?.cache !== undefined || flights.has(target.key))
+				? await lookFirst(target, request, lifetime)
+				: { refresh: explicitRefresh };
+		if ('answer' in found) return found.answer;
+		const { refresh } = found;
+		const flight = joinFlight(target.key, call.rank);
 		try {
 			// Frozen on the way in and on the way out: an injected cache may hand back a copy.
 			const value = await wrapWithStaleOnError<unknown>(
 				cache,
 				target.key,
-				ttlMs,
-				async () => {
-					// The flight's rank, not this reader's: whoever's fetcher the cache runs, it
-					// fetches for all of them, in the place of the reader that started it.
-					const envelope = deepFreeze(await execute(target, request, call, shared));
-					if (envelope !== null && request.shouldStore?.(envelope) === false) {
-						logger.debug('apple-music: answer not stored', { path: redactUrl(target.path) });
-						throw new Unstored(envelope);
-					}
-					return envelope;
-				},
+				lifetime.ttlMs,
+				// The flight's rank, not this reader's: whoever's fetcher the cache runs, it
+				// fetches for all of them, in the place of the reader that started it.
+				async () => deepFreeze(await execute(target, request, call, flight)),
 				{
 					refresh,
 					persist: request.persist,
-					ttlFor: (value) => (value === null ? missTtlMs : ttlMs),
-					// By default a failure always surfaces: an outage must not be papered over with
-					// an old answer the caller cannot tell from a fresh one.
-					// A refresh the per-call lifetime forced is still a plain read for this rule.
+					ttlFor: (answer) => storedFor(target, request, lifetime, answer),
+					// By default a failure always surfaces: an outage must not be papered over
+					// with an old answer the caller cannot tell from a fresh one. A refresh the
+					// per-call lifetime forced is still a plain read for this rule.
 					staleOnError:
 						refresh && !explicitRefresh && config.staleOnError === 'reads'
 							? 'reads-and-refresh'
 							: config.staleOnError,
 					maxStaleMs: ttl.maxStaleMs,
-					provider: 'apple-music',
-					kind: 'catalog',
+					provider: APPLE_MUSIC_PROVIDER,
+					kind: request.kind,
 					credentialed: true,
-					// An ok answer that only travels as a throw is no failure to answer.
-					refuses: (error) => error instanceof Unstored,
 					isMiss: isEmptyList,
 					onStale: config.onStale,
 				},
 			);
 			return deepFreeze(value);
-		} catch (error) {
-			if (error instanceof Unstored) return error.value;
-			throw error;
 		} finally {
-			shared.readers--;
-			if (shared.readers === 0 && flights.get(target.key) === shared) flights.delete(target.key);
+			leaveFlight(target.key, flight);
 		}
 	}
 

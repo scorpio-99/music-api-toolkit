@@ -11,23 +11,33 @@ import type {
 // one encodes a catalog trap that is otherwise rediscovered by every consumer.
 
 export interface AppleMusicSongSummary {
-	id: string;
-	name: string;
+	readonly id: string;
+	readonly name: string;
 	/** The flattened credit string, NOT a list of performers. */
-	artistName: string;
+	readonly artistName: string;
 	/** One entry per relationship entry: the real performers, in credit order. Empty unless
 	 *  the song was fetched with `include: ['artists']`. */
-	artists: { id: string; name?: string; artwork?: AppleMusicArtwork }[];
+	readonly artists: readonly {
+		readonly id: string;
+		readonly name?: string;
+		readonly artwork?: AppleMusicArtwork;
+	}[];
 	/** From the `albums` relationship, else parsed from `url`. */
-	albumId?: string;
-	albumName?: string;
+	readonly albumId?: string;
+	readonly albumName?: string;
 	/** `undefined` (never 0, never NaN) when Apple omits the duration. */
-	durationMs?: number;
-	previewUrl?: string;
-	artwork?: AppleMusicArtwork;
-	releaseDate?: string;
-	isExplicit: boolean;
-	url?: string;
+	readonly durationMs?: number;
+	readonly previewUrl?: string;
+	readonly artwork?: AppleMusicArtwork;
+	readonly releaseDate?: string;
+	readonly isExplicit: boolean;
+	readonly url?: string;
+}
+
+/** A value under `key`, or nothing at all when it is `undefined`: an absent field stays absent
+ *  in a result, never present as `undefined`. */
+function field<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
+	return (value === undefined ? {} : { [key]: value }) as { [P in K]?: V };
 }
 
 /** The first usable preview of a song or a music video; `undefined` when the storefront has
@@ -70,30 +80,31 @@ export function appleMusicAlbumIdFromSongUrl(url: string | undefined | null): st
  */
 export function flattenAppleMusicSong(song: AppleMusicSongResource): AppleMusicSongSummary {
 	const { attributes, relationships } = song;
-	const summary: AppleMusicSongSummary = {
+	const duration = attributes.durationInMillis;
+	return {
 		id: song.id,
 		name: attributes.name,
 		artistName: attributes.artistName ?? '',
-		artists: (relationships?.artists?.data ?? []).map((artist) => {
-			const entry: AppleMusicSongSummary['artists'][number] = { id: artist.id };
-			if (artist.attributes?.name !== undefined) entry.name = artist.attributes.name;
-			if (artist.attributes?.artwork !== undefined) entry.artwork = artist.attributes.artwork;
-			return entry;
-		}),
+		artists: (relationships?.artists?.data ?? []).map((artist) => ({
+			id: artist.id,
+			...field('name', artist.attributes?.name),
+			...field('artwork', artist.attributes?.artwork),
+		})),
+		...field(
+			'albumId',
+			relationships?.albums?.data?.[0]?.id ?? appleMusicAlbumIdFromSongUrl(attributes.url),
+		),
+		...field('albumName', attributes.albumName),
+		...field(
+			'durationMs',
+			typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : undefined,
+		),
+		...field('previewUrl', appleMusicPreviewOf(song)?.url),
+		...field('artwork', attributes.artwork),
+		...field('releaseDate', attributes.releaseDate),
 		isExplicit: attributes.contentRating === 'explicit',
+		...field('url', attributes.url),
 	};
-	const albumId = relationships?.albums?.data?.[0]?.id ?? appleMusicAlbumIdFromSongUrl(attributes.url);
-	if (albumId !== undefined) summary.albumId = albumId;
-	if (attributes.albumName !== undefined) summary.albumName = attributes.albumName;
-	const duration = attributes.durationInMillis;
-	if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0)
-		summary.durationMs = duration;
-	const preview = appleMusicPreviewOf(song);
-	if (preview) summary.previewUrl = preview.url;
-	if (attributes.artwork !== undefined) summary.artwork = attributes.artwork;
-	if (attributes.releaseDate !== undefined) summary.releaseDate = attributes.releaseDate;
-	if (attributes.url !== undefined) summary.url = attributes.url;
-	return summary;
 }
 
 /**
@@ -104,7 +115,7 @@ export function flattenAppleMusicSong(song: AppleMusicSongResource): AppleMusicS
  */
 export function parseAppleMusicReleaseDate(
 	value: string | undefined | null,
-): { year: number; month?: number; day?: number } | null {
+): { readonly year: number; readonly month?: number; readonly day?: number } | null {
 	if (typeof value !== 'string') return null;
 	const match = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(value.trim());
 	if (!match) return null;
