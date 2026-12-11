@@ -74,24 +74,7 @@ compile(
 // Step 3. Names a public declaration refers to that no entry point exports (every name is unique
 // package-wide). Each one is a type a consumer can meet in a signature and cannot name. The list
 // may only shrink: a leak not on it fails, and so does an entry that no longer leaks.
-const KNOWN_LEAKS = new Set([
-	// apple-music
-	'APPLE_MUSIC_PROVIDER',
-	'AlbumMethods',
-	'ArtistMethods',
-	'ChartsMethods',
-	'GenreMethods',
-	'MusicVideoMethods',
-	'PlaylistMethods',
-	'PreviewMethods',
-	'SearchMethods',
-	'SongMethods',
-	'StorefrontMethods',
-	// ticketmaster
-	'ResolvedTicketmasterGenreRules',
-	'RulesInput',
-	'WithStart',
-]);
+const KNOWN_LEAKS = new Set([]);
 
 const ts = require('typescript');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
