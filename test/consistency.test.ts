@@ -20,11 +20,24 @@ import * as wikipediaModule from '../src/wikipedia/index';
 import { createWikipediaClient } from '../src/wikipedia/index';
 
 // Rules that hold across modules: one test per rule, so a module that drifts fails here.
+// Some refusals are reached only from this file (the unknown-field and no-object refusals of
+// several factories' option groups), so a run filtered to one module folder does not see them;
+// the whole suite does.
 
 const USER_AGENT = 'example-app/1.0 (https://example.org/contact)';
 const fetch = async (): Promise<never> => {
 	throw new Error('no request is expected');
 };
+
+const PROVIDER_MODULES = [
+	wikimediaModule,
+	wikidataModule,
+	wikipediaModule,
+	musicBrainzModule,
+	identityModule,
+	appleMusicModule,
+	ticketmasterModule,
+];
 
 function messageOf(create: () => unknown): string {
 	try {
@@ -58,13 +71,17 @@ describe('every factory refuses an option it does not read', () => {
 		expect(message).toMatch(new RegExp(`^${name}: unknown option \`cacheTtl\`; the options are `));
 	});
 
-	it.each([
+	/** Every option group: a misspelt field to put inside it. */
+	const GROUPS = [
 		['apple-music', 'ttl', { albumsMs: 1 }],
 		['apple-music', 'retry', { maxAttempts: 2 }],
+		['apple-music', 'stallBreaker', { stallMs: 1 }],
+		['wikimedia', 'stallBreaker', { stallMs: 1 }],
 		['wikimedia', 'limits', { requestPerSecond: 1 }],
 		['wikimedia', 'throttle', { baseMs: 1 }],
 		['wikimedia', 'slowRequest', { threshold: 1 }],
 		['musicbrainz', 'throttle', { maxCooldownWaitMs: 1 }],
+		['musicbrainz', 'stallBreaker', { stallMs: 1 }],
 		['wikidata', 'ttl', { readMs: 1 }],
 		['wikipedia', 'ttl', { biographyTtlMs: 1 }],
 		['wikipedia', 'biography', { maxLength: 1 }],
@@ -75,7 +92,10 @@ describe('every factory refuses an option it does not read', () => {
 		['ticketmaster', 'rateLimit', { perSecond: 2 }],
 		['ticketmaster', 'genreRules', { markers: [] }],
 		['ticketmaster', 'collapseUpsells', { pattern: /x/ }],
-	] as const)('%s: inside `%s`', (name, group, value) => {
+		['ticketmaster', 'stallBreaker', { stallMs: 1 }],
+	] as const;
+
+	it.each(GROUPS)('%s: inside `%s`', (name, group, value) => {
 		const create = factories[name] as (extra: Record<string, unknown>) => unknown;
 		const field = Object.keys(value)[0] as string;
 		expect(messageOf(() => create({ [group]: value }))).toMatch(
@@ -83,26 +103,57 @@ describe('every factory refuses an option it does not read', () => {
 		);
 	});
 
-	it.each([
-		['apple-music', 'ttl'],
-		['apple-music', 'retry'],
-		['wikimedia', 'limits'],
-		['wikimedia', 'throttle'],
-		['musicbrainz', 'throttle'],
-		['wikidata', 'ttl'],
-		['wikipedia', 'ttl'],
-		['wikipedia', 'biography'],
-		['wikipedia', 'pageviews'],
-		['identity', 'ttl'],
-		['ticketmaster', 'ttl'],
-		['ticketmaster', 'retry'],
-		['ticketmaster', 'rateLimit'],
-	] as const)('%s: `%s` that is no object', (name, group) => {
+	it.each(GROUPS)('%s: `%s` that is no object', (name, group) => {
 		const create = factories[name] as (extra: Record<string, unknown>) => unknown;
 		for (const value of [5, 'x', null, []]) {
 			expect(messageOf(() => create({ [group]: value }))).toMatch(new RegExp(`^${name}: `));
 		}
 	});
+
+	// The tables above are hand-written; these two keep them complete. A factory a provider module
+	// adds, or an option group a factory adds, fails here until it has its rows.
+	it('the table holds every factory a provider module exports', () => {
+		const exported = PROVIDER_MODULES.flatMap((module) =>
+			Object.entries(module as Record<string, unknown>).flatMap(([key, value]) =>
+				/^create[A-Z]/.test(key) && typeof value === 'function' ? [value] : [],
+			),
+		);
+		expect(exported).toHaveLength(Object.keys(factories).length);
+		for (const factory of [
+			createAppleMusicClient,
+			createWikimediaClient,
+			createWikidataClient,
+			createWikipediaClient,
+			createMusicBrainzClient,
+			createIdentityBridge,
+			createTicketmasterClient,
+		]) {
+			expect(exported).toContain(factory);
+		}
+	});
+
+	it.each(Object.keys(factories))(
+		'%s: every option that takes an object of fields has its rows',
+		(name) => {
+			const create = factories[name] as (extra: Record<string, unknown>) => unknown;
+			const listed = /the options are (.+)\.$/.exec(messageOf(() => create({ cacheTtl: 5 })))?.[1];
+			expect(listed).toBeDefined();
+			const groups = (listed as string).split(', ').filter((option) => {
+				try {
+					create({ [option]: { probeField: 1 } });
+				} catch (error) {
+					return error instanceof ConfigError && error.message.includes(`\`${option}.probeField\``);
+				}
+				return false;
+			});
+			expect(groups.length).toBeGreaterThan(0);
+			expect(groups.sort()).toEqual(
+				GROUPS.filter(([module]) => module === name)
+					.map(([, group]) => group as string)
+					.sort(),
+			);
+		},
+	);
 
 	it('core: createMemoryCache', () => {
 		expect(() => createMemoryCache()).not.toThrow();
@@ -140,18 +191,8 @@ function linesMatching(files: readonly string[], pattern: RegExp): string[] {
 }
 
 describe('the entry points', () => {
-	const providerModules = [
-		wikimediaModule,
-		wikidataModule,
-		wikipediaModule,
-		musicBrainzModule,
-		identityModule,
-		appleMusicModule,
-		ticketmasterModule,
-	];
-
 	it('the root carries every provider module whole and from core only the product surface', () => {
-		const fromProviders = new Set(providerModules.flatMap((module) => Object.keys(module)));
+		const fromProviders = new Set(PROVIDER_MODULES.flatMap((module) => Object.keys(module)));
 		for (const name of fromProviders) expect(Object.keys(root), name).toContain(name);
 		const fromCore = Object.keys(root)
 			.filter((name) => !fromProviders.has(name))
@@ -184,7 +225,7 @@ describe('the entry points', () => {
 	it('core exports its building blocks and none of the internal helpers', () => {
 		const names = Object.keys(coreModule);
 		for (const name of Object.keys(root)) {
-			if (!providerModules.some((module) => name in module)) expect(names, name).toContain(name);
+			if (!PROVIDER_MODULES.some((module) => name in module)) expect(names, name).toContain(name);
 		}
 		for (const internal of [
 			'resolveFetch',
@@ -214,7 +255,7 @@ describe('the entry points', () => {
 
 	it('no name is exported by two provider modules (the root would drop it)', () => {
 		const seen = new Map<string, number>();
-		for (const module of providerModules) {
+		for (const module of PROVIDER_MODULES) {
 			for (const name of Object.keys(module)) seen.set(name, (seen.get(name) ?? 0) + 1);
 		}
 		expect([...seen].filter(([, count]) => count > 1)).toEqual([]);
@@ -293,6 +334,37 @@ describe('the sources name things by their present names', () => {
 		'httpRetryDelay',
 		'maxCooldownWaitMs',
 		'maxCooldownMs',
+		'AppleMusicRetryPolicy',
+		'AppleMusicRequestPriority',
+		'APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS',
+		'expiresInSeconds',
+		'AlbumMethods',
+		'ArtistMethods',
+		'ChartsMethods',
+		'GenreMethods',
+		'MusicVideoMethods',
+		'PlaylistMethods',
+		'PreviewMethods',
+		'SearchMethods',
+		'SongMethods',
+		'StorefrontMethods',
+		'getVenuesNear',
+		'TicketmasterStaleEvent',
+		'TicketmasterStaleKind',
+		'TicketmasterRequestPriority',
+		'attractionCandidatesMs',
+		'maxPerSecond',
+		'minSpacingMs',
+		'resetAt',
+		'WikipediaResponseError',
+		'IdentityResponseError',
+		'IdentityResponseErrorOptions',
+		'WikipediaRequestPriority',
+		'wikipediaEnBiographyCleanup',
+		'wikipediaDeBiographyCleanup',
+		'DEFAULT_IDENTITY_APPLE_STOREFRONTS',
+		'DEFAULT_IDENTITY_HOME_WIKI_BY_COUNTRY',
+		'wikidataQid',
 	];
 	// A word boundary on both sides, and not as a property (`attribution.articleUrl`, a result
 	// field, keeps its name): the replaced names were free-standing identifiers.
@@ -309,6 +381,18 @@ describe('the sources name things by their present names', () => {
 		).filter((hit) => comment.test(hit.slice(hit.indexOf(': ') + 2)));
 		expect(hits).toEqual([]);
 	});
+
+	it('no suite or case title in test/ names a replaced name', () => {
+		const title = /\b(?:describe|it|test)(?:\.each\(.*?\))?\(\s*(['"`])((?:(?!\1).)*)\1/g;
+		const hits = filesUnder('test')
+			.filter((file) => file !== 'test/consistency.test.ts')
+			.flatMap((file) =>
+				[...readFileSync(join(ROOT, file), 'utf8').matchAll(title)].flatMap((match) =>
+					stale.test(match[2] as string) ? [`${file}: ${match[2] as string}`] : [],
+				),
+			);
+		expect(hits).toEqual([]);
+	});
 });
 
 describe('comments state what the verified provider terms say, or what this library does', () => {
@@ -323,6 +407,7 @@ describe('comments state what the verified provider terms say, or what this libr
 		/strictest rate class/,
 		/Apple's terms (?:ask|want)/,
 		/licence requires/i,
+		/a preview needs/i,
 	];
 
 	it.each(OVERSTATED)('%s is not claimed in src/', (pattern) => {
@@ -330,10 +415,15 @@ describe('comments state what the verified provider terms say, or what this libr
 	});
 });
 
-describe('package scripts', () => {
+describe('package scripts and the release path', () => {
 	const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
 		scripts: Record<string, string>;
+		engines: { node: string };
 	};
+	const workflows = readdirSync(join(ROOT, '.github', 'workflows'))
+		.filter((name) => /\.ya?ml$/.test(name))
+		.map((name) => [name, readFileSync(join(ROOT, '.github', 'workflows', name), 'utf8')] as const);
+	const workflow = (name: string): string => workflows.find(([file]) => file === name)?.[1] ?? '';
 
 	it('no script depends on the shell expanding a glob', () => {
 		for (const [name, command] of Object.entries(manifest.scripts)) {
@@ -341,9 +431,69 @@ describe('package scripts', () => {
 		}
 	});
 
-	it('typecheck:dist runs a Node script that exists', () => {
-		const script = /^node (scripts\/\S+\.mjs)$/.exec(manifest.scripts['typecheck:dist'] ?? '')?.[1];
-		expect(script).toBeDefined();
-		expect(existsSync(join(ROOT, script as string))).toBe(true);
+	it('every script that runs a Node file runs one that exists', () => {
+		const scripts = Object.values(manifest.scripts).flatMap((command) =>
+			[...command.matchAll(/\bnode (scripts\/\S+\.mjs)\b/g)].map((match) => match[1] as string),
+		);
+		expect(scripts.length).toBeGreaterThanOrEqual(3);
+		for (const script of scripts) expect(existsSync(join(ROOT, script)), script).toBe(true);
 	});
+
+	it('check runs every gate, the package and docs checks after the build they read', () => {
+		expect(manifest.scripts.check?.split(' && ')).toEqual([
+			'npm run lint',
+			'npm run format:check',
+			'npm run typecheck',
+			'npm run test',
+			'npm run build',
+			'npm run typecheck:dist',
+			'npm run check:package',
+			'npm run check:docs',
+		]);
+	});
+
+	it('a publish from any machine runs the whole check first', () => {
+		expect(manifest.scripts.prepublishOnly).toBe('npm run check');
+	});
+
+	it('CI runs the same check, on the engines floor among others, and the suite west of UTC', () => {
+		const ci = workflow('ci.yml');
+		expect(ci).toMatch(/^\s+- run: npm run check$/m);
+		const versions = /node-version: \[([\d, ]+)\]/
+			.exec(ci)?.[1]
+			?.split(',')
+			.map((version) => Number(version.trim()));
+		expect(versions).toBeDefined();
+		const floor = /^>=(\d+)$/.exec(manifest.engines.node)?.[1];
+		expect(floor, 'engines.node is a plain major floor').toBeDefined();
+		expect(Math.min(...(versions as number[]))).toBe(Number(floor));
+		expect(ci).toMatch(/TZ: America\/Los_Angeles\n(?:.*\n)*?\s+- run: npm test$/m);
+	});
+
+	it('a version tag publishes only what the check passed, with provenance', () => {
+		const release = workflow('release.yml');
+		expect(release).toMatch(/tags: \['v\*'\]/);
+		expect(release).toMatch(/id-token: write/);
+		const check = release.indexOf('- run: npm run check');
+		const publish = release.indexOf('- run: npm publish --provenance --access public');
+		expect(check).toBeGreaterThan(0);
+		expect(publish).toBeGreaterThan(check);
+	});
+
+	it.each(workflows.map(([name]) => name))(
+		'%s: read-only token, actions pinned to a commit, no stored credentials',
+		(name) => {
+			const text = workflow(name);
+			expect(text).toMatch(/^permissions:\n {2}contents: read$/m);
+			const uses = [...text.matchAll(/uses: (\S+)(.*)$/gm)];
+			expect(uses.length).toBeGreaterThan(0);
+			for (const [, action, comment] of uses) {
+				expect(action, action).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+				expect(comment, action).toMatch(/^ # v\d+/);
+			}
+			const checkouts = text.split('uses: actions/checkout@').slice(1);
+			for (const step of checkouts)
+				expect(step).toMatch(/^\S+.*\n\s+with:\n\s+persist-credentials: false$/m);
+		},
+	);
 });

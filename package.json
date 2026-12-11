@@ -1,7 +1,7 @@
 {
 	"name": "music-api-toolkit",
 	"version": "0.1.0",
-	"description": "Typed, fetch-based clients for Apple Music, MusicBrainz, Wikidata, Wikipedia and Ticketmaster, with an id-first bridge between them. Zero dependencies; runs on Node, React Native and in browsers.",
+	"description": "Typed, fetch-based clients for Apple Music, MusicBrainz, Wikidata, Wikipedia and Ticketmaster, with an id-first bridge between them. Zero dependencies; runs on Node, React Native and in browsers. Unofficial; not affiliated with the providers.",
 	"keywords": [
 		"apple-music",
 		"apple-music-api",
@@ -20,7 +20,18 @@
 		"api-client",
 		"developer-token",
 		"mbid",
-		"pageviews"
+		"pageviews",
+		"ticketmaster-api",
+		"discovery-api",
+		"musicbrainz-api",
+		"wikidata-api",
+		"wikipedia-api",
+		"wikimedia",
+		"wikipedia-pageviews",
+		"musickit",
+		"apple-music-developer-token",
+		"artist-id",
+		"tour-dates"
 	],
 	"license": "MIT",
 	"author": "Scorpio-99",
@@ -38,7 +49,8 @@
 		"node": ">=20"
 	},
 	"files": [
-		"dist"
+		"dist",
+		"CHANGELOG.md"
 	],
 	"main": "./dist/index.cjs",
 	"module": "./dist/index.js",
@@ -139,14 +151,17 @@
 	"scripts": {
 		"build": "tsup",
 		"prepack": "npm run build",
+		"prepublishOnly": "npm run check",
 		"typecheck": "tsc --noEmit -p tsconfig.src.json && tsc --noEmit -p tsconfig.json",
 		"typecheck:dist": "node scripts/typecheck-dist.mjs",
-		"lint": "eslint .",
+		"check:package": "node scripts/check-package.mjs",
+		"check:docs": "node scripts/check-docs.mjs",
+		"lint": "eslint . --max-warnings 0",
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
 		"test": "vitest run",
 		"test:watch": "vitest",
-		"check": "npm run lint && npm run format:check && npm run typecheck && npm run test && npm run build && npm run typecheck:dist"
+		"check": "npm run lint && npm run format:check && npm run typecheck && npm run test && npm run build && npm run typecheck:dist && npm run check:package && npm run check:docs"
 	},
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",

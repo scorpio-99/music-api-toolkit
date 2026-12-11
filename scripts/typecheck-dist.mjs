@@ -1,6 +1,6 @@
 // Checks the built declaration files the way a consumer meets them, in three steps:
-// 1. the declarations compile strict, without skipping library checks, with neither the DOM lib
-//    nor Node's types;
+// 1. the declarations (the `.d.ts` an ES module meets and the `.d.cts` a CommonJS module meets)
+//    compile strict, without skipping library checks, with neither the DOM lib nor Node's types;
 // 2. a consumer project (`fixtures/consumer.ts`) compiles against the package with
 //    `exactOptionalPropertyTypes`: a possibly-undefined value passes into every optional field;
 // 3. every named type a public declaration refers to is exported from some entry point.
@@ -19,14 +19,14 @@ const require = createRequire(import.meta.url);
 let declarations;
 try {
 	declarations = readdirSync(dist)
-		.filter((name) => name.endsWith('.d.ts'))
+		.filter((name) => name.endsWith('.d.ts') || name.endsWith('.d.cts'))
 		.sort()
 		.map((name) => join('dist', name));
 } catch {
 	declarations = [];
 }
 if (declarations.length === 0) {
-	console.error('typecheck:dist: no dist/*.d.ts found; run `npm run build` first.');
+	console.error('typecheck:dist: no dist/*.d.ts or *.d.cts found; run `npm run build` first.');
 	process.exit(1);
 }
 
@@ -63,7 +63,16 @@ function compile(step, files, extra = []) {
 	}
 }
 
-compile('the declarations', declarations);
+compile(
+	'the ES module declarations',
+	declarations.filter((name) => name.endsWith('.d.ts')),
+);
+// A `.d.cts` imports its chunks as `.cjs`, which only Node's resolution maps to a `.d.cts`.
+compile(
+	'the CommonJS declarations',
+	declarations.filter((name) => name.endsWith('.d.cts')),
+	['--module', 'node16', '--moduleResolution', 'node16'],
+);
 // Resolved through the package's own `exports`, as a consumer's import is.
 compile(
 	'the consumer fixture',

@@ -3,6 +3,7 @@
 // optional setting of the consumer's own) must pass straight into every optional field of a
 // configuration and of a call's options. Every module has a section that hands each optional
 // field of its factory's configuration and of one read such a value. Never run, only compiled.
+// The same file is compiled again against the packed tarball by `check-package.mjs`.
 import {
 	ConfigError,
 	createMemoryCache,
@@ -39,7 +40,8 @@ import {
 	type AppleMusicClient,
 	type AppleMusicTokenRequest,
 } from 'music-api-toolkit/apple-music';
-import { createMusicBrainzClient } from 'music-api-toolkit/musicbrainz';
+import { createIdentityBridge, disambiguateIdentitySameNameWith } from 'music-api-toolkit/identity';
+import { createMusicBrainzClient, type MusicBrainzClient } from 'music-api-toolkit/musicbrainz';
 import {
 	collapseTicketmasterUpsells,
 	createTicketmasterClient,
@@ -51,6 +53,14 @@ import {
 } from 'music-api-toolkit/ticketmaster';
 import { createWikidataClient } from 'music-api-toolkit/wikidata';
 import { createWikimediaClient, isWikimediaApiError } from 'music-api-toolkit/wikimedia';
+import {
+	cleanWikipediaBiographyExtract,
+	createWikipediaClient,
+	measureWikipediaPageviewSpike,
+	mergeWikipediaCleanupRules,
+	resolveWikipediaPageviewWindow,
+	WIKIPEDIA_EN_BIOGRAPHY_CLEANUP,
+} from 'music-api-toolkit/wikipedia';
 
 /** What a consumer reads from its environment or its own settings: present or not. */
 declare const maybe: {
@@ -66,6 +76,7 @@ declare const maybe: {
 	throttle: ThrottleOptions | undefined;
 	onStale: ((event: StaleAnswerEvent) => unknown) | undefined;
 	random: (() => number) | undefined;
+	musicBrainz: MusicBrainzClient | undefined;
 };
 
 export async function core(): Promise<void> {
@@ -351,4 +362,76 @@ export async function ticketmaster(): Promise<void> {
 
 export function ticketmasterGuards(error: unknown): number | undefined {
 	return isTicketmasterQuotaError(error) ? error.resetAtMs : undefined;
+}
+
+export async function wikipedia(): Promise<void> {
+	const client = createWikipediaClient({
+		wikimedia: createWikimediaClient({ userAgent: 'example-app/1.0 (https://example.org/contact)' }),
+		cache: maybe.cache,
+		logger: maybe.logger,
+		languages: undefined,
+		biography: {
+			maxChars: maybe.number,
+			minLength: maybe.number,
+			cleanup: { en: mergeWikipediaCleanupRules(WIKIPEDIA_EN_BIOGRAPHY_CLEANUP, undefined) },
+		},
+		pageviews: { monthPublishLagDays: maybe.number, dayPublishLagDays: maybe.number },
+		ttl: {
+			biographyMs: maybe.number,
+			biographyMissMs: maybe.number,
+			pageviewsMonthlyMs: maybe.number,
+			pageviewsDailyMs: maybe.number,
+			maxStaleMs: maybe.number,
+		},
+		staleOnError: maybe.staleOnError,
+		onStale: maybe.onStale,
+	});
+	const biography = await client.getBiography(
+		{ titles: { en: 'Example' }, languages: undefined },
+		{
+			priority: maybe.priority,
+			refresh: maybe.boolean,
+			ticket: createQueueTicket(),
+			maxQueueMs: maybe.queueBound,
+		},
+	);
+	biography satisfies { readonly language: string; readonly title: string } | null;
+	const total = await client.getPageviewTotal({ titles: { en: 'Example' } }, { priority: maybe.priority });
+	total.total satisfies number;
+	cleanWikipediaBiographyExtract('<p>x</p>', { rules: undefined, article: undefined });
+	measureWikipediaPageviewSpike([], { recentDays: maybe.number, minRatio: maybe.number });
+	resolveWikipediaPageviewWindow({ kind: 'days', count: 7 }, 0, { dayPublishLagDays: maybe.number });
+}
+
+export async function identity(): Promise<void> {
+	const wikimedia = createWikimediaClient({ userAgent: 'example-app/1.0 (https://example.org/contact)' });
+	const bridge = createIdentityBridge({
+		wikidata: createWikidataClient({ wikimedia }),
+		musicBrainz: maybe.musicBrainz,
+		cache: maybe.cache,
+		logger: maybe.logger,
+		languages: undefined,
+		homeWikiByCountry: undefined,
+		appleStorefronts: undefined,
+		ttl: { linksMs: maybe.number, nameMatchMs: maybe.number, maxStaleMs: maybe.number },
+		staleOnError: maybe.staleOnError,
+		onStale: maybe.onStale,
+	});
+	const result = await bridge.resolveArtistLinks('1000000001', {
+		musicBrainzMode: undefined,
+		knownQid: undefined,
+		allowNameMatch: maybe.boolean,
+		artistName: undefined,
+		priority: maybe.priority,
+		refresh: maybe.boolean,
+		maxQueueMs: maybe.queueBound,
+	});
+	result.links.qid satisfies string | null;
+	const titles = await bridge.getEntityArticleTitles('Q42', { priority: maybe.priority });
+	titles satisfies { readonly qid: string } | null;
+	await bridge.getArticleTitles('1000000001', { knownQid: undefined, refresh: maybe.boolean });
+	const sorted = await disambiguateIdentitySameNameWith([{ name: 'A' }], async () => null, {
+		dropUnresolved: undefined,
+	});
+	sorted satisfies readonly { name: string }[];
 }
