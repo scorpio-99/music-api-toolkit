@@ -6,6 +6,12 @@ import type { WikipediaArticle, WikipediaBiographyCleanupRules, WikipediaBiograp
 // string operations and an explicit letter test; caller-supplied words therefore never enter
 // a pattern and need no escaping.
 //
+// Cost: the public function takes any text (an extract fetched elsewhere, a proxy's error
+// page), so every step is linear in its length. No pattern may scan on from a position to a
+// closer that never comes (tag patterns search only up to the last `>`, comments are found
+// with `indexOf`), nothing is rebuilt from the whole text per removal, and nested
+// parentheticals are judged to a fixed depth.
+//
 // What may be deleted: markup, pronunciation aids, the empty shells and separators their
 // removal leaves, and what a caller's rules name. Article text is never rewritten elsewhere:
 // spaces are closed up only where something was removed (see `CUT`).
@@ -160,8 +166,8 @@ function attributeValue(attributes: string, name: 'class' | 'title'): string | u
 /**
  * The index just behind the close tag that matches an element opened before `from`.
  * Counts depth: a non-greedy "up to the next close tag" stops at the close of a NESTED element
- * of the same name and leaves the tail of the outer one in the text. An element that is never
- * closed runs to the end.
+ * of the same name and leaves the tail of the outer one in the text. `-1` for an element that
+ * is never closed.
  */
 function elementEnd(html: string, name: string, from: number): number {
 	// `name` comes out of OPENING_TAG: letters and digits only.
@@ -178,7 +184,22 @@ function elementEnd(html: string, name: string, from: number): number {
 		}
 		match = tag.exec(html);
 	}
-	return html.length;
+	return -1;
+}
+
+/**
+ * The text up to and including its last `>`. Every tag pattern ends on a `>`, so none matches
+ * behind it, and a pattern searched only up to there never scans on from a `<` to a `>` that
+ * does not come: from every `<` of an unclosed run that costs the square of the run's length.
+ */
+function throughLastTagEnd(html: string): string {
+	return html.slice(0, html.lastIndexOf('>') + 1);
+}
+
+/** `html` with every match of the global `pattern` replaced; the pattern must end on `>`. */
+function replaceTags(html: string, pattern: RegExp, replacement: string): string {
+	const head = throughLastTagEnd(html);
+	return head.replace(pattern, replacement) + html.slice(head.length);
 }
 
 /** Removes whole elements, content included. `replacementFor` answers with what takes the
@@ -187,21 +208,23 @@ function removeElements(
 	html: string,
 	replacementFor: (name: string, attributes: string) => string | null,
 ): string {
+	const head = throughLastTagEnd(html);
 	const opening = new RegExp(OPENING_TAG.source, OPENING_TAG.flags);
 	let result = '';
 	let cursor = 0;
-	let match = opening.exec(html);
+	let match = opening.exec(head);
 	while (match !== null) {
 		const name = (match[1] ?? '').toLowerCase();
 		const attributes = match[2] ?? '';
 		const replacement = attributes.endsWith('/') ? null : replacementFor(name, attributes);
 		if (replacement !== null) {
-			const end = elementEnd(html, name, opening.lastIndex);
+			// Unclosed, the element runs to the end of the whole text.
+			const end = elementEnd(head, name, opening.lastIndex);
 			result += html.slice(cursor, match.index) + replacement;
-			cursor = end;
-			opening.lastIndex = end;
+			cursor = end === -1 ? html.length : end;
+			opening.lastIndex = cursor;
 		}
-		match = opening.exec(html);
+		match = opening.exec(head);
 	}
 	return result + html.slice(cursor);
 }
@@ -227,6 +250,24 @@ function isPronunciationClass(classes: string): boolean {
  *  sentence of one paragraph would run into the first word of the next. The self-closed form
  *  without a space (`<br/>`) is a separator like the others. */
 const BLOCK_TAG = /<\/?(?:p|br|li|ul|ol|dl|dt|dd|div|blockquote|table|tr|td|th)(?:\s[^>]*|\/)?>/gi;
+/** Any other tag, stripped to nothing. */
+const ANY_TAG = /<[^>]+>/g;
+
+/** The text with every `<!-- … -->` comment replaced by `replacement`, in one forward pass. An
+ *  opener that never closes stays, for the tag strip (every later opener has no close
+ *  either). */
+function replaceComments(html: string, replacement: string): string {
+	let result = '';
+	let cursor = 0;
+	for (;;) {
+		const open = html.indexOf('<!--', cursor);
+		if (open === -1) return result + html.slice(cursor);
+		const close = html.indexOf('-->', open + 4);
+		if (close === -1) return result + html.slice(cursor);
+		result += html.slice(cursor, open) + replacement;
+		cursor = close + 3;
+	}
+}
 
 /**
  * The text without what is not text: C0 control characters (tab, line feed and carriage
@@ -344,70 +385,141 @@ function withoutShellParts(inner: string, isShell: (part: string) => boolean): s
 	return result;
 }
 
+/**
+ * How deep parentheticals are judged one by one. A deeper one is judged as part of the one
+ * around it: article text nests two or three deep, and judging every level of a deeper
+ * nesting would read its inner text once per level.
+ */
+const MAX_JUDGED_DEPTH = 8;
+
+interface OpenParenthetical {
+	opener: string;
+	closer: string;
+	/** The text since the opener, as pieces: joined once, when the parenthetical closes. */
+	pieces: string[];
+}
+
 /** Removes the parentheticals `shouldRemove` names, innermost first; an outer one is judged on
  *  its text after the inner ones were handled. Balanced by counting, so a nested pair does not
  *  end the outer group early. ASCII and fullwidth pairs are each their own pair. A kept one
- *  loses the shells `isShell` names. `inner` is handed over without `CUT`s. */
+ *  loses the shells `isShell` names. `inner` is handed over without `CUT`s. One that never
+ *  closes stays as it is. */
 function removeParentheticals(
 	text: string,
 	shouldRemove: (inner: string) => boolean,
 	isShell: (part: string) => boolean,
 ): string {
-	let result = '';
-	const open: { at: number; closer: string }[] = [];
-	for (const character of text) {
-		const top = open[open.length - 1];
+	const root: string[] = [];
+	const open: OpenParenthetical[] = [];
+	/** The closers of the parentheticals opened beyond `MAX_JUDGED_DEPTH`, innermost last:
+	 *  counted, so their closers are not taken for the closer of a judged one. */
+	const deeper: string[] = [];
+	let cursor = 0;
+	for (let index = 0; index < text.length; index++) {
+		const character = text[index] as string;
 		const closer = CLOSER_OF[character];
+		const top = open[open.length - 1];
 		if (closer !== undefined) {
-			open.push({ at: result.length, closer });
-			result += character;
+			if (open.length >= MAX_JUDGED_DEPTH) {
+				deeper.push(closer);
+				continue;
+			}
+			(top?.pieces ?? root).push(text.slice(cursor, index));
+			open.push({ opener: character, closer, pieces: [] });
+			cursor = index + 1;
+		} else if (deeper.length > 0) {
+			if (character === deeper[deeper.length - 1]) deeper.pop();
 		} else if (top !== undefined && character === top.closer) {
 			open.pop();
-			const inner = result.slice(top.at + 1);
-			if (shouldRemove(withoutCuts(inner))) result = result.slice(0, top.at) + CUT;
-			else result = result.slice(0, top.at + 1) + withoutShellParts(inner, isShell) + character;
-		} else {
-			result += character;
+			top.pieces.push(text.slice(cursor, index));
+			cursor = index + 1;
+			const inner = top.pieces.join('');
+			const parent = open[open.length - 1]?.pieces ?? root;
+			if (shouldRemove(withoutCuts(inner))) parent.push(CUT);
+			else parent.push(top.opener + withoutShellParts(inner, isShell) + character);
 		}
 	}
-	return result;
+	(open[open.length - 1]?.pieces ?? root).push(text.slice(cursor));
+	// The ones that never closed, as they were.
+	for (let depth = open.length - 1; depth >= 0; depth--) {
+		const unclosed = open[depth] as OpenParenthetical;
+		(open[depth - 1]?.pieces ?? root).push(unclosed.opener + unclosed.pieces.join(''));
+	}
+	return root.join('');
 }
 
 const CLOSING_PUNCTUATION = '.,;:)）、。，；：';
 
+// The healed text is built as a list of pieces and joined once: a removal looks at the END of
+// the text so far, and rebuilding the whole text at every removal would be quadratic.
+
+function lastCharacterOf(pieces: readonly string[]): string | undefined {
+	const last = pieces[pieces.length - 1];
+	return last === undefined ? undefined : last[last.length - 1];
+}
+
+function endsWithSpace(pieces: readonly string[]): boolean {
+	const last = lastCharacterOf(pieces);
+	return last !== undefined && /\s/.test(last);
+}
+
+function trimEndOf(pieces: string[]): void {
+	while (pieces.length > 0) {
+		const trimmed = (pieces.pop() as string).trimEnd();
+		if (trimmed !== '') {
+			pieces.push(trimmed);
+			return;
+		}
+	}
+}
+
+function dropLastCharacter(pieces: string[]): void {
+	const rest = (pieces.pop() ?? '').slice(0, -1);
+	if (rest !== '') pieces.push(rest);
+}
+
+function append(pieces: string[], piece: string): void {
+	if (piece !== '') pieces.push(piece);
+}
+
 /**
- * Joins the text in front of a removal with the text behind it: one space where either side
- * had one, none in front of closing punctuation or behind an opening parenthesis, no
- * separator directly behind an opening parenthesis, and an opening parenthesis that the
- * removal left empty goes with its partner.
+ * Joins the text in front of a removal (`pieces`) with the text behind it: one space where
+ * either side had one (`spaced`: a run of removals in between had one), none in front of
+ * closing punctuation or behind an opening parenthesis, no separator directly behind an
+ * opening parenthesis, and an opening parenthesis that the removal left empty goes with its
+ * partner.
  */
-function joinAtCut(left: string, right: string): string {
-	let before = left;
+function joinAtCut(pieces: string[], right: string, spaced: boolean): void {
 	let after = right;
+	let spaceCarried = spaced;
 	for (;;) {
-		const spaced = /\s$/.test(before) || /^\s/.test(after);
-		before = before.trimEnd();
+		const space = spaceCarried || endsWithSpace(pieces) || /^\s/.test(after);
+		spaceCarried = false;
+		trimEndOf(pieces);
 		after = after.trimStart();
-		if (before.endsWith('(') || before.endsWith('（')) {
-			const first = after[0];
+		const last = lastCharacterOf(pieces);
+		const first = after[0];
+		if (last === '(' || last === '（') {
 			if (first !== undefined && PART_SEPARATORS.includes(first)) {
 				after = after.slice(1);
 				continue;
 			}
 			if (first === ')' || first === '）') {
 				// The space in front of the "(" is the one that now separates.
-				before = before.slice(0, -1);
+				dropLastCharacter(pieces);
 				after = after.slice(1);
-				if (/\s$/.test(before)) after = ` ${after}`;
+				spaceCarried = endsWithSpace(pieces);
 				continue;
 			}
-			return before + after;
+			append(pieces, after);
+			return;
 		}
-		const first = after[0];
-		if (before === '' || first === undefined || CLOSING_PUNCTUATION.includes(first)) {
-			return before + after;
+		if (pieces.length === 0 || first === undefined || CLOSING_PUNCTUATION.includes(first)) {
+			append(pieces, after);
+			return;
 		}
-		return before + (spaced ? ' ' : '') + after;
+		append(pieces, (space ? ' ' : '') + after);
+		return;
 	}
 }
 
@@ -417,22 +529,25 @@ function joinAtCut(left: string, right: string): string {
  * `CUT`. Nothing else in the text is touched.
  */
 function heal(text: string): string {
-	const pieces = text
+	const parts = text
 		.replace(/\s+/g, ' ')
 		.replace(/\(\s*[;,]\s*/g, '(')
 		.replace(/\(\s*\)/g, CUT)
 		.split(CUT);
-	let result = pieces[0] ?? '';
-	for (let index = 1; index < pieces.length; index++) {
-		const piece = pieces[index] as string;
-		// A run of removals is one removal: its spaces carry over to the next piece.
-		if (piece.trim() === '' && index < pieces.length - 1) {
-			pieces[index + 1] = piece + (pieces[index + 1] as string);
+	const pieces: string[] = [];
+	append(pieces, parts[0] ?? '');
+	let spaced = false;
+	for (let index = 1; index < parts.length; index++) {
+		const part = parts[index] as string;
+		// A run of removals is one removal: its spaces carry over to the next part.
+		if (part.trim() === '' && index < parts.length - 1) {
+			spaced ||= part !== '';
 			continue;
 		}
-		result = joinAtCut(result, piece);
+		joinAtCut(pieces, part, spaced);
+		spaced = false;
 	}
-	return result.trim();
+	return pieces.join('').trim();
 }
 
 /** The parts of a parenthetical's text, split at its separators. */
@@ -464,14 +579,29 @@ function takesNoSpace(terminator: string): boolean {
 	return /^[\u3000-\u303f\uff00-\uffef]/.test(terminator);
 }
 
-/** `index` moved past the run of closing marks that starts there. */
-function pastClosingMarks(text: string, index: number, marks: readonly string[]): number {
-	let end = index;
-	for (;;) {
-		const mark = marks.find((candidate) => text.startsWith(candidate, end));
-		if (mark === undefined) return end;
-		end += mark.length;
-	}
+/**
+ * `index` moved past the run of closing marks that starts there, for any number of indexes of
+ * one text: each position is looked at once, so a long run that every terminator in it would
+ * otherwise walk to its end (a caller's mark that is also a terminator) stays linear.
+ */
+function closingMarkRuns(text: string, marks: readonly string[]): (index: number) => number {
+	const ends = new Int32Array(text.length + 1).fill(-1);
+	return (start) => {
+		const run: number[] = [];
+		let index = start;
+		while ((ends[index] as number) === -1) {
+			const mark = marks.find((candidate) => text.startsWith(candidate, index));
+			if (mark === undefined) {
+				ends[index] = index;
+				break;
+			}
+			run.push(index);
+			index += mark.length;
+		}
+		const end = ends[index] as number;
+		for (const position of run) ends[position] = end;
+		return end;
+	};
 }
 
 /** Where the last complete sentence ends, or -1. A terminator counts only in front of
@@ -483,11 +613,12 @@ function lastSentenceEnd(
 	terminators: readonly string[],
 	closingMarks: readonly string[],
 ): number {
+	const pastClosingMarks = closingMarkRuns(text, closingMarks);
 	let best = -1;
 	for (const terminator of terminators) {
 		let index = text.lastIndexOf(terminator);
 		while (index !== -1) {
-			const end = pastClosingMarks(text, index + terminator.length, closingMarks);
+			const end = pastClosingMarks(index + terminator.length);
 			const next = text[end];
 			if (next !== undefined && (/\s/.test(next) || takesNoSpace(terminator))) {
 				if (end > best) best = end;
@@ -565,10 +696,7 @@ export function cleanWikipediaBiographyExtract(
 
 	// Comments go before the element scan: a tag inside one (`<!-- <span class="IPA"> -->`) is
 	// not markup, and read as an opening tag it would take the text behind it along.
-	const withoutComments = withoutCuts(typeof html === 'string' ? html : '').replace(
-		/<!--[\s\S]*?-->/g,
-		` ${CUT} `,
-	);
+	const withoutComments = replaceComments(withoutCuts(typeof html === 'string' ? html : ''), ` ${CUT} `);
 
 	// Pronunciation aids and headings go by STRUCTURE, which is why the extract is read as
 	// HTML: flattened to plain text, a respelling is indistinguishable from content.
@@ -589,7 +717,7 @@ export function cleanWikipediaBiographyExtract(
 	// Tags first, entities second: the other way round an escaped tag in the article text
 	// would be decoded and then stripped as markup.
 	let text = withoutNonText(
-		decodeHtmlEntities(withoutElements.replace(BLOCK_TAG, ' ').replace(/<[^>]+>/g, '')),
+		decodeHtmlEntities(replaceTags(replaceTags(withoutElements, BLOCK_TAG, ' '), ANY_TAG, '')),
 	);
 
 	let truncated = false;
@@ -608,9 +736,9 @@ export function cleanWikipediaBiographyExtract(
 	 */
 	function isShell(part: string): boolean {
 		const residue = part.trim().normalize('NFC').toLowerCase();
+		// Trimmed and ending in no colon: the label is the residue itself.
 		if (residue === '' || residue.endsWith(':') || residue.endsWith('\uff1a')) return true;
-		const label = residue.replace(/[\s:]+$/, '');
-		return pronunciationWords.some((word) => endsWithWord(label, word));
+		return pronunciationWords.some((word) => endsWithWord(residue, word));
 	}
 
 	text = removeParentheticals(

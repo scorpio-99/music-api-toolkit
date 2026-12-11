@@ -276,13 +276,14 @@ describe('getPageviewSpike', () => {
 		expect(wikimedia.json).toEqual([
 			{
 				url: `${base}/en.wikipedia/all-access/user/The_Example_Band/daily/20231225/20240229`,
-				options: { priority: 'high' },
+				options: { priority: 'high', ticket: { kind: 'queue-ticket' } },
 			},
 			{
 				url: `${base}/de.wikipedia/all-access/user/Beispielband/daily/20231225/20240229`,
-				options: { priority: 'high' },
+				options: { priority: 'high', ticket: { kind: 'queue-ticket' } },
 			},
 		]);
+		expect(wikimedia.json[0]?.options?.ticket).toBe(wikimedia.json[1]?.options?.ticket);
 		expect(wikimedia.maxInFlight()).toBe(1);
 	});
 

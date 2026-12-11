@@ -569,15 +569,16 @@ describe('the request priority', () => {
 		const high = (kind: string) => kind.endsWith('Q9000003');
 		const at = (kind: string) => sent.indexOf(kind);
 		// The first search was on its way when the others queued; the high one overtakes the
-		// normal one that was queued before it.
-		expect(sent.slice(0, 3)).toEqual([`search:${Q1}`, 'search:Q9000003', `search:${Q2}`]);
+		// normal one that was queued before it, and keeps the lane for its own next request.
+		expect(sent.slice(0, 3)).toEqual([`search:${Q1}`, 'search:Q9000003', 'sitelinks:Q9000003']);
 		// The sitelinks read carries the priority: queued after the first artist's, sent before.
 		expect(at('sitelinks:Q9000003')).toBeLessThan(at(`sitelinks:${Q1}`));
 		// And so does every claims read: all five of the high resolve go before any other.
 		const claimReads = sent.filter((kind) => kind.startsWith('claims:'));
 		expect(claimReads).toHaveLength(15);
 		expect(claimReads.slice(0, 5).every(high)).toBe(true);
-		expect(sent.slice(0, 10).filter(high)).toHaveLength(7);
+		// Search, sitelinks and five claims: the high resolve's seven requests in a row.
+		expect(sent.slice(1, 8).every(high)).toBe(true);
 	});
 });
 

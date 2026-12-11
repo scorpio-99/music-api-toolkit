@@ -80,13 +80,15 @@ describe('getPageviews', () => {
 		expect(wikimedia.json).toEqual([
 			{
 				url: `${BASE}/de.wikipedia/mobile-web/all-agents/Beispielband/daily/20261019/20261025`,
-				options: { priority: 'high' },
+				options: { priority: 'high', ticket: { kind: 'queue-ticket' } },
 			},
 			{
 				url: `${BASE}/de.wikipedia/all-access/user/Beispielband/monthly/20260701/20260831`,
-				options: { priority: undefined },
+				options: { priority: undefined, ticket: { kind: 'queue-ticket' } },
 			},
 		]);
+		// Each call its own ticket.
+		expect(wikimedia.json[0]?.options?.ticket).not.toBe(wikimedia.json[1]?.options?.ticket);
 	});
 
 	it('takes the defaults from the configuration', async () => {
@@ -346,9 +348,11 @@ describe('getPageviews: the series names what was read', () => {
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 		await wikipedia.getPageviewTotal([EN, DE], { priority: 'low' });
 		expect(wikimedia.json.map((call) => call.options)).toEqual([
-			{ priority: 'low' },
-			{ priority: 'low' },
+			{ priority: 'low', ticket: { kind: 'queue-ticket' } },
+			{ priority: 'low', ticket: { kind: 'queue-ticket' } },
 		]);
+		// One ticket for both editions of the call: it keeps its place between them.
+		expect(wikimedia.json[0]?.options?.ticket).toBe(wikimedia.json[1]?.options?.ticket);
 	});
 });
 

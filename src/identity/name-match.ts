@@ -12,6 +12,7 @@ import {
 	messageOfError,
 	partialResult,
 	partialSignal,
+	searchReadOf,
 	type IdentityContext,
 } from './context';
 import { readEntityDetails } from './entity-details';
@@ -73,9 +74,9 @@ async function findNameMatchedQid(
 	const wanted = foldName(name);
 	if (wanted === '') return null;
 	const found = await context.wikidata.searchEntities(name, {
+		...searchReadOf(read),
 		language: context.labelLanguages[0] ?? 'en',
 		limit: NAME_SEARCH_LIMIT,
-		priority: read.priority,
 	});
 	const candidates: string[] = [];
 	for (const candidate of found) {

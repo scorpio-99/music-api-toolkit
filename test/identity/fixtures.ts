@@ -10,7 +10,11 @@ import {
 	type IdentityBridge,
 	type IdentityBridgeConfig,
 } from '../../src/identity/index';
-import type { MusicBrainzArtistUrlRelation, MusicBrainzClient } from '../../src/musicbrainz/index';
+import type {
+	MusicBrainzArtistUrlRelation,
+	MusicBrainzClient,
+	MusicBrainzReadOptions,
+} from '../../src/musicbrainz/index';
 import { createWikidataClient, type WikidataTtlConfig } from '../../src/wikidata/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import type { FakeResponseInit } from '../core/helpers';
@@ -104,6 +108,8 @@ export interface FakeMusicBrainz extends MusicBrainzClient {
 	lookups: string[][];
 	/** The artist id of every relations read, in order. */
 	relationReads: string[];
+	/** The options of every lookup and relations read, in order. */
+	readOptions: (MusicBrainzReadOptions | undefined)[];
 	/** What a URL lookup answers; throw to make it fail. Default: no artist. */
 	onLookup: (urls: readonly string[]) => string[];
 	/** What a relations read answers. Default: no relations. */
@@ -115,14 +121,17 @@ export function fakeMusicBrainz(): FakeMusicBrainz {
 	const client: FakeMusicBrainz = {
 		lookups: [],
 		relationReads: [],
+		readOptions: [],
 		onLookup: () => [],
 		onRelations: () => [],
-		findArtistIdsByUrls: async (urls) => {
+		findArtistIdsByUrls: async (urls, options) => {
 			client.lookups.push([...urls]);
+			client.readOptions.push(options);
 			return client.onLookup(urls);
 		},
-		getArtistUrlRelations: async (mbid) => {
+		getArtistUrlRelations: async (mbid, options) => {
 			client.relationReads.push(mbid);
+			client.readOptions.push(options);
 			return client.onRelations(mbid);
 		},
 	};
@@ -167,6 +176,9 @@ export interface World {
 	sent: string[];
 	/** The decoded parameters of every Wikidata request sent, in order. */
 	params: URLSearchParams[];
+	/** Every read the bridge asked of the Wikidata client (method and options), in order,
+	 *  also those its cache answered. */
+	wikidataReads: { method: string; options: unknown }[];
 	warnings: string[];
 	/** How many requests of a kind (prefix) were sent. */
 	count(prefix: string): number;
@@ -217,10 +229,22 @@ export function createWorld(routes: Routes, options: WorldOptions = {}): World {
 			return fakeResponse(next ?? { status: 500, body: { unrouted: kind } });
 		},
 	});
-	const wikidata = createWikidataClient({
+	const wikidataReads: { method: string; options: unknown }[] = [];
+	const client = createWikidataClient({
 		wikimedia,
 		cache: options.wikidataCache === false ? false : cache,
 		ttl: options.wikidataTtl,
+	});
+	// Every method takes its options last.
+	const wikidata = new Proxy(client, {
+		get(target, property, receiver) {
+			const value: unknown = Reflect.get(target, property, receiver);
+			if (typeof value !== 'function') return value;
+			return (...args: unknown[]) => {
+				wikidataReads.push({ method: String(property), options: args[args.length - 1] });
+				return (value as (...given: unknown[]) => unknown)(...args);
+			};
+		},
 	});
 	const bridge = createIdentityBridge({
 		wikidata,
@@ -237,6 +261,7 @@ export function createWorld(routes: Routes, options: WorldOptions = {}): World {
 		musicbrainz,
 		sent,
 		params,
+		wikidataReads,
 		warnings,
 		count: (prefix) => sent.filter((kind) => kind.startsWith(prefix)).length,
 		writtenKeys: (prefix) => cache.written.filter((key) => key.startsWith(prefix)),

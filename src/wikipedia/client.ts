@@ -240,9 +240,11 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 	}
 
 	const biographyTtlMs = positive('ttl.biographyMs', ttl?.biographyMs ?? 7 * DAY_MS);
+	const maxStaleMs = nonNegative('ttl.maxStaleMs', ttl?.maxStaleMs ?? 30 * DAY_MS);
 	const context: WikipediaContext = {
 		wikimedia,
-		cache: resolveCache(config.cache),
+		// The default cache keeps a copy as long as a stale answer may use it, and no longer.
+		cache: resolveCache(config.cache, WIKIPEDIA_PROVIDER, { maxStaleMs }),
 		logger: safeLogger(config.logger),
 		languages,
 		biography: {
@@ -273,7 +275,7 @@ export function createWikipediaClient(config: WikipediaClientConfig): WikipediaC
 			biographyMissMs: positive('ttl.biographyMissMs', ttl?.biographyMissMs ?? biographyTtlMs),
 			pageviewsMonthlyMs: positive('ttl.pageviewsMonthlyMs', ttl?.pageviewsMonthlyMs ?? 7 * DAY_MS),
 			pageviewsDailyMs: positive('ttl.pageviewsDailyMs', ttl?.pageviewsDailyMs ?? DAY_MS),
-			maxStaleMs: nonNegative('ttl.maxStaleMs', ttl?.maxStaleMs ?? 30 * DAY_MS),
+			maxStaleMs,
 		},
 		staleOnError: resolveStaleOnError(config.staleOnError, 'never', WIKIPEDIA_PROVIDER),
 		onStale: config.onStale,

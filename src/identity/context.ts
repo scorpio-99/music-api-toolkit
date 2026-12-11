@@ -1,5 +1,13 @@
-import { MusicApiError, deepFreeze, type Cache, type Logger, type StaleOnError } from '../core/index';
-import type { MusicBrainzClient } from '../musicbrainz/index';
+import {
+	MusicApiError,
+	createQueueTicket,
+	deepFreeze,
+	isQueueTicket,
+	type Cache,
+	type Logger,
+	type StaleOnError,
+} from '../core/index';
+import type { MusicBrainzClient, MusicBrainzReadOptions } from '../musicbrainz/index';
 import type { WikidataClient, WikidataReadOptions } from '../wikidata/index';
 import type { IdentityArtistLinks, IdentityArtistLinksResult, IdentityReadOptions } from './types';
 
@@ -66,9 +74,50 @@ export function partialSignal(links: IdentityArtistLinks, reason: unknown): Part
 	return new PartialLinksSignal('identity: an optional read failed', { links, reason });
 }
 
-/** What of a call's options every read below it carries: the priority and the refresh. */
+/**
+ * What of a call's options every read below it carries: the priority, the refresh, the queue
+ * bound and ONE ticket for the whole call (the caller's, else a new one), so the call's
+ * follow-up requests keep its place in every queue instead of going to the back behind calls
+ * that started after it. Taken once per public call, before anything is queued; a wrong ticket
+ * or bound throws here, also for a call the caches would answer.
+ */
 export function readOptionsOf(options: IdentityReadOptions | undefined): WikidataReadOptions {
-	return { priority: options?.priority, refresh: options?.refresh === true };
+	const ticket = options?.ticket;
+	if (ticket !== undefined && !isQueueTicket(ticket)) {
+		throw new TypeError('identity: `ticket` must be a ticket from `createQueueTicket`.');
+	}
+	const maxQueueMs = options?.maxQueueMs;
+	if (
+		maxQueueMs !== undefined &&
+		maxQueueMs !== false &&
+		!(typeof maxQueueMs === 'number' && maxQueueMs > 0)
+	) {
+		throw new RangeError(
+			`identity: \`maxQueueMs\` must be a positive number or false, got ${String(maxQueueMs)}.`,
+		);
+	}
+	const read: WikidataReadOptions = {
+		priority: options?.priority,
+		refresh: options?.refresh === true,
+		ticket: ticket ?? createQueueTicket(),
+	};
+	if (maxQueueMs !== undefined) read.maxQueueMs = maxQueueMs;
+	return read;
+}
+
+/** The same call's place for a MusicBrainz lookup (which has no `refresh`). */
+export function musicBrainzReadOf(read: WikidataReadOptions): MusicBrainzReadOptions {
+	const lookup: MusicBrainzReadOptions = { priority: read.priority, ticket: read.ticket };
+	if (read.maxQueueMs !== undefined) lookup.maxQueueMs = read.maxQueueMs;
+	return lookup;
+}
+
+/** The same call's place for the Apple id search and the name search, which never refresh
+ *  (see their callers). */
+export function searchReadOf(read: WikidataReadOptions): WikidataReadOptions {
+	const search: WikidataReadOptions = { priority: read.priority, ticket: read.ticket };
+	if (read.maxQueueMs !== undefined) search.maxQueueMs = read.maxQueueMs;
+	return search;
 }
 
 const URL_HOST_PATTERN = /^https?:\/\/([^/?#]+)/i;

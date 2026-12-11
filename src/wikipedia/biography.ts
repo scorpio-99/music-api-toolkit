@@ -2,7 +2,7 @@ import { wrapWithStaleOnError } from '../core/index';
 import { wikipediaEditionSubdomain } from '../wikidata/index';
 import { editionOf, normalizeTitle, wikipediaArticleUrl } from './article';
 import { mergeWikipediaCleanupRules } from './cleanup-presets';
-import type { WikipediaContext } from './context';
+import { callReadOf, type WikipediaCallRead, type WikipediaContext } from './context';
 import { WikipediaResponseError } from './errors';
 import { cleanWikipediaBiographyExtract } from './extract-cleanup';
 import { extractKey } from './keys';
@@ -50,7 +50,7 @@ function flagged(page: ExtractPage, flag: 'missing' | 'invalid'): boolean {
 async function fetchExtract(
 	context: WikipediaContext,
 	article: WikipediaArticle,
-	options: WikipediaReadOptions | undefined,
+	call: WikipediaCallRead,
 ): Promise<ExtractRecord> {
 	const { maxChars, introOnly } = context.biography;
 	// HTML, never `explaintext` (see the clean-up). One title per request: a whole-article
@@ -70,9 +70,7 @@ async function fetchExtract(
 	if (introOnly) params.exintro = '1';
 
 	const host = `${article.lang}.wikipedia.org`;
-	const data = await context.wikimedia.action<ExtractResponse | null>(host, params, {
-		priority: options?.priority,
-	});
+	const data = await context.wikimedia.action<ExtractResponse | null>(host, params, call.request);
 
 	// An answer without a page entry says nothing about the article. Read as "no biography"
 	// it would be cached and blank the text for the whole TTL.
@@ -120,16 +118,16 @@ async function fetchExtract(
 function readExtract(
 	context: WikipediaContext,
 	article: WikipediaArticle,
-	options: WikipediaReadOptions | undefined,
+	call: WikipediaCallRead,
 ): Promise<ExtractRecord> {
 	const { ttl, biography } = context;
 	return wrapWithStaleOnError<ExtractRecord>(
 		context.cache,
 		extractKey(article.lang, article.title, biography.maxChars, biography.introOnly),
 		ttl.biographyMs,
-		() => fetchExtract(context, article, options),
+		() => fetchExtract(context, article, call),
 		{
-			refresh: options?.refresh === true,
+			refresh: call.refresh,
 			ttlFor: (record) =>
 				record === null || record.html === '' ? ttl.biographyMissMs : ttl.biographyMs,
 			// By default a failed read rejects, with or without `refresh`: an old text handed
@@ -250,11 +248,14 @@ export async function getBiography(
 		introOnly,
 	} = context.biography;
 	let best: WikipediaBiography | null = null;
+	const candidates = candidatesOf(context, request);
+	// One ticket for every language the call tries: it keeps its place between them.
+	const call = callReadOf(options);
 
-	for (const { article, requestedTitle } of candidatesOf(context, request)) {
+	for (const { article, requestedTitle } of candidates) {
 		// A failure here rejects the whole call. Going on to the next language instead would
 		// make the answer depend on which request happened to fail.
-		const record = await readExtract(context, article, options);
+		const record = await readExtract(context, article, call);
 		if (record === null) continue;
 
 		const canonical: WikipediaArticle = { lang: article.lang, title: record.title };
