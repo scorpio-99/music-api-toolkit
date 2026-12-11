@@ -366,3 +366,17 @@ describe('rate limiter', () => {
 		expect(granted).toBe(true);
 	});
 });
+
+describe('rate limiter figures that are no duration', () => {
+	it('refuses a windowMs or minSpacingMs that is NaN or infinite', () => {
+		for (const options of [
+			{ maxPerWindow: 5, windowMs: Number.NaN },
+			{ maxPerWindow: 5, windowMs: Number.POSITIVE_INFINITY },
+			{ minSpacingMs: Number.NaN },
+			{ minSpacingMs: Number.POSITIVE_INFINITY },
+			{ minSpacingMs: '100' as never },
+		]) {
+			expect(() => createRateLimiter(options)).toThrow(ConfigError);
+		}
+	});
+});

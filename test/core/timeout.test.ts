@@ -139,3 +139,36 @@ describe('timeout', () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 });
+
+describe('timeout arguments that are no duration', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('withTimeout rejects a budget of NaN, 0, a negative or a non-number with RangeError, without running the work', async () => {
+		for (const budget of [Number.NaN, 0, -5, '100', undefined]) {
+			const run = vi.fn(async () => 'ran');
+			await expect(withTimeout(budget as never, run, { provider: 'p' })).rejects.toThrow(RangeError);
+			expect(run).not.toHaveBeenCalled();
+		}
+		await expect(withTimeout(Number.NaN, async () => 1, { provider: 'p' })).rejects.toThrow(
+			'p: `timeoutMs` must be a positive number, got NaN.',
+		);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it('sleep treats NaN and a negative delay as no delay', async () => {
+		for (const ms of [Number.NaN, -1_000]) {
+			let done = false;
+			const sleeping = sleep(ms).then(() => {
+				done = true;
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			await sleeping;
+			expect(done).toBe(true);
+		}
+	});
+});

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, createMemoryCache, neverStale, resolveCache } from '../../src/core/index';
+import {
+	ConfigError,
+	DEFAULT_MEMORY_CACHE_MAX_BYTES,
+	createMemoryCache,
+	neverStale,
+	resolveCache,
+} from '../../src/core/index';
 import { deferred } from './helpers';
 
 const MINUTE = 60_000;
@@ -823,5 +829,83 @@ describe('memory cache', () => {
 		expect(() => resolveCache({} as never)).toThrow(/^`cache` must be a cache/);
 		const custom = { wrap: async () => undefined, peek: async () => null, clear: () => undefined };
 		expect(resolveCache(custom as never, 'example')).toBe(custom);
+	});
+});
+
+describe('memory cache bounds (size and age)', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** A value whose JSON text is `chars` long. */
+	function sized(chars: number): string {
+		return 'x'.repeat(chars - 2);
+	}
+
+	it('the default byte bound is 16 MiB', () => {
+		expect(DEFAULT_MEMORY_CACHE_MAX_BYTES).toBe(16 * 1024 * 1024);
+	});
+
+	it('evicts the least recently used entries once the values weigh more than maxBytes', async () => {
+		const cache = createMemoryCache({ maxBytes: 30 });
+		await cache.wrap('a', DAY, async () => sized(10));
+		await cache.wrap('b', DAY, async () => sized(10));
+		await cache.wrap('c', DAY, async () => sized(10));
+		// A hit is a use: `a` is now the most recent.
+		await cache.wrap('a', DAY, async () => 'refetched');
+		await cache.wrap('d', DAY, async () => sized(10));
+		expect(await cache.peek('b')).toBeNull();
+		expect((await cache.peek('a'))?.value).toBe(sized(10));
+		expect(await cache.peek('c')).not.toBeNull();
+		expect(await cache.peek('d')).not.toBeNull();
+	});
+
+	it('a value larger than maxBytes, or one without JSON text, is answered but not stored, and drops the older copy', async () => {
+		const cache = createMemoryCache({ maxBytes: 30 });
+		await cache.wrap('k', DAY, async () => sized(10));
+		await cache.wrap('small', DAY, async () => sized(10));
+		expect(await cache.wrap('k', DAY, async () => sized(31), { refresh: true })).toBe(sized(31));
+		expect(await cache.peek('k')).toBeNull();
+		// Nothing else was evicted to make room for it.
+		expect(await cache.peek('small')).not.toBeNull();
+		const cyclic: Record<string, unknown> = {};
+		cyclic.self = cyclic;
+		await expect(cache.wrap('cyclic', DAY, async () => cyclic)).resolves.toBe(cyclic);
+		expect(await cache.peek('cyclic')).toBeNull();
+		expect(await cache.wrap('big', DAY, async () => 10n as never)).toBe(10n);
+		expect(await cache.peek('big')).toBeNull();
+	});
+
+	it('drops entries past their stale horizon, so they never crowd out live ones', async () => {
+		const cache = createMemoryCache({ maxBytes: 30, maxStaleMs: HOUR });
+		await cache.wrap('live1', DAY, async () => sized(10));
+		await cache.wrap('live2', DAY, async () => sized(10));
+		await cache.wrap('dead', MINUTE, async () => sized(10));
+		vi.advanceTimersByTime(2 * HOUR);
+		await cache.wrap('live3', DAY, async () => sized(10));
+		// Without the sweep the full cache would have evicted `live1`, the least recently used.
+		expect(await cache.peek('live1')).not.toBeNull();
+		expect(await cache.peek('live3')).not.toBeNull();
+		expect(await cache.peek('dead')).toBeNull();
+	});
+
+	it('refuses a byte bound that is not a non-negative integer', () => {
+		for (const maxBytes of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '10', null]) {
+			expect(() => createMemoryCache({ maxBytes: maxBytes as never })).toThrow(ConfigError);
+		}
+		expect(() => createMemoryCache({ maxBytes: 0 })).not.toThrow();
+	});
+
+	it('resolveCache creates the default cache with the module defaults', async () => {
+		const cache = resolveCache(undefined, 'example', { maxStaleMs: HOUR });
+		await cache.wrap('k', MINUTE, async () => 'v');
+		vi.advanceTimersByTime(MINUTE + HOUR + 1);
+		// Past the module's horizon: not even `peek` answers it.
+		expect(await cache.peek('k')).toBeNull();
+		expect(() => resolveCache(undefined, 'example', { maxBytes: -1 })).toThrow(ConfigError);
 	});
 });

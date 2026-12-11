@@ -25,16 +25,34 @@ describe('the statement search answer', () => {
 		});
 	});
 
-	it('counts 0 without the page prop or with an unusable one', async () => {
+	it('reports the count as unknown (null) without the page prop or with an unusable one', async () => {
+		// Absent is "not known", not "no articles": a caller deciding on articles reads the sitelinks.
 		expect(await statementSearch(searchHit('Q9000001').body)).toEqual({
 			qid: 'Q9000001',
-			sitelinkCount: 0,
+			sitelinkCount: null,
 		});
-		expect(
-			await statementSearch({
-				query: { pages: { '1': { title: 'Q9000001', pageprops: { 'wb-sitelinks': 'x' } } } },
-			}),
-		).toEqual({ qid: 'Q9000001', sitelinkCount: 0 });
+		for (const raw of ['x', '-3', '1.5', '', null, { n: 1 }, '9'.repeat(20)]) {
+			expect(
+				await statementSearch({
+					query: { pages: { '1': { title: 'Q9000001', pageprops: { 'wb-sitelinks': raw } } } },
+				}),
+			).toEqual({ qid: 'Q9000001', sitelinkCount: null });
+		}
+	});
+
+	it('reads a count of 0 as 0, and a count sent as a number or with spaces as that count', async () => {
+		for (const [raw, count] of [
+			['0', 0],
+			[0, 0],
+			[' 7 ', 7],
+			[12, 12],
+		] as const) {
+			expect(
+				await statementSearch({
+					query: { pages: { '1': { title: 'Q9000001', pageprops: { 'wb-sitelinks': raw } } } },
+				}),
+			).toEqual({ qid: 'Q9000001', sitelinkCount: count });
+		}
 	});
 
 	it('takes the first page whose title is an item id', async () => {
@@ -270,6 +288,22 @@ describe('searchEntities', () => {
 		).toBeInstanceOf(WikidataResponseError);
 		const empty = createHarness(() => ({ body: { search: [] } }));
 		expect(await empty.wikidata.searchEntities('Example Artist', { language: 'en' })).toEqual([]);
+	});
+
+	it('shares one request between identical searches in flight, and answers frozen candidates', async () => {
+		const harness = createHarness(() => ({ body: { search: [{ id: 'Q9000001', label: 'Example' }] } }));
+		const [one, two, other] = await Promise.all([
+			harness.wikidata.searchEntities('Example', { language: 'en' }),
+			harness.wikidata.searchEntities(' Example ', { language: 'en' }),
+			harness.wikidata.searchEntities('Example', { language: 'de' }),
+		]);
+		expect(harness.requests).toHaveLength(2);
+		expect(one).toBe(two);
+		expect(other).not.toBe(one);
+		expect(Object.isFrozen(one)).toBe(true);
+		expect(Object.isFrozen(one[0])).toBe(true);
+		expect(Object.isFrozen(one[0]?.aliases)).toBe(true);
+		expect(Object.isFrozen(await harness.wikidata.searchEntities('  ', { language: 'en' }))).toBe(true);
 	});
 
 	it('is not cached', async () => {

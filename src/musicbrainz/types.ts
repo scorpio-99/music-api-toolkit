@@ -1,10 +1,12 @@
-import type { FetchLike, Logger, UserAgentParts } from '../core/index';
+import type { FetchLike, Logger, QueueTicket, StallBreakerOptions, UserAgentParts } from '../core/index';
 
 /** `high`: a read a person is waiting on. `normal`: bulk and fan-out reads (the default).
  *  `low`: background work that may wait behind everything else. The client sends ONE request
- *  at a time; when it is free, the next turn goes to the oldest waiter of the highest
- *  priority, first come first served within one. The request in flight is never pre-empted,
- *  and a `low` call can wait for as long as higher ones keep arriving. */
+ *  at a time; when it is free, the next turn goes to a waiter of the highest priority, within
+ *  one to the call that came first (see `ticket`), then first come first served. The request
+ *  in flight is never pre-empted. A priority that has waiters and has seen others served ahead
+ *  of it for 10 seconds (core's `DEFAULT_AGING_MS`) gets the next turn, so a `low` call is
+ *  passed over for at most that long plus the turns already handed out. */
 export type MusicBrainzRequestPriority = 'high' | 'normal' | 'low';
 
 export interface MusicBrainzClientConfig {
@@ -27,10 +29,22 @@ export interface MusicBrainzClientConfig {
 	 *  (the rate limiter's margin against coarse clocks and early timers), so the floor of
 	 *  1 000 is safe to configure. */
 	minIntervalMs?: number;
-	/** Budget of one request, headers and body. Default 6 000 ms; a positive number. The
-	 *  service answers fast or, in a bad hour, not at all, and a stalled request holds every
-	 *  call behind it. */
+	/** Budget of one request, headers and body, from the moment it is sent. Default 6 000 ms; a
+	 *  positive number. The service answers fast or, in a bad hour, not at all, and a stalled
+	 *  request holds every call behind it. The time a lookup waits for its turn is not part of
+	 *  it: that is `maxQueueMs`. */
 	timeoutMs?: number;
+	/** The longest a lookup waits for its turn (the one-a-second spacing, the request before
+	 *  it, a pause) before it is sent. One that has not been sent by then is taken out of the
+	 *  queue and rejects with `TimeoutError` (`queued: true`) without a request. Default
+	 *  `false`: no bound. A positive number, or `false`. Each lookup may set its own. */
+	maxQueueMs?: number | false;
+	/** After `failures` requests in a row timed out or lost their connection, every lookup is
+	 *  refused for `cooldownMs` with `StalledError`, without a request (core's
+	 *  `createStallBreaker`). Default `{ failures: 2, cooldownMs: 10 000 }`; `false` switches it
+	 *  off. Without it, ten lookups queued behind a service that accepts and never answers fail
+	 *  one timeout apart, a minute after the first. */
+	stallBreaker?: StallBreakerOptions | false;
 	/**
 	 * How long a caller waits for a pause the service asked for (`Retry-After` on a 503 or 429).
 	 * Default 10 000 ms; a non-negative number, `0` never waits. Up to this, the next request is
@@ -44,13 +58,22 @@ export interface MusicBrainzClientConfig {
 }
 
 /** What a single lookup may set. There is no `refresh` and no `ttl`: this client stores
- *  nothing, every call is a request. */
+ *  nothing, every call is a request. A lookup identical to one in flight (the same URL) joins
+ *  it and shares its answer: the options of the lookup that started it apply. */
 export interface MusicBrainzReadOptions {
 	/** Default `normal`. Any other value than the three rejects with `TypeError`. */
 	priority?: MusicBrainzRequestPriority;
 	/** Overrides the client's `timeoutMs` for this request. Default: the client's; a positive
 	 *  number (`RangeError` otherwise). */
 	timeoutMs?: number;
+	/** The logical call this lookup belongs to (core's `createQueueTicket`): within its
+	 *  priority it is served in the order of the call, so a call that makes several lookups
+	 *  (and requests to other clients) one after the other keeps its place. Default: none.
+	 *  Anything but a ticket rejects with `TypeError`. */
+	ticket?: QueueTicket;
+	/** Overrides the client's `maxQueueMs` for this lookup: a positive number, or `false` for no
+	 *  bound (`RangeError` otherwise). */
+	maxQueueMs?: number | false;
 }
 
 /** A URL relation of an artist: only the relation type and the target URL, which are part of

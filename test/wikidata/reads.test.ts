@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HttpError, createMemoryCache, type Cache } from '../../src/core/index';
+import { HttpError, createMemoryCache, createQueueTicket, type Cache } from '../../src/core/index';
 import { createWikidataClient, type WikidataClient } from '../../src/wikidata/index';
 import type { WikimediaClient, WikimediaReadOptions } from '../../src/wikimedia/index';
 import type { FakeResponseInit } from '../core/helpers';
@@ -246,6 +246,26 @@ describe('the request priority', () => {
 			'wbsearchentities:',
 		]);
 		for (const entry of seen) expect(entry.options?.priority).toBe(priority);
+	});
+
+	it('passes the call ticket and the queue bound to every request of every read', async () => {
+		const { wikimedia, seen } = recordingWikimedia();
+		const wikidata = createWikidataClient({ wikimedia });
+		const ticket = createQueueTicket();
+		const options = { ticket, maxQueueMs: 4_000 } as const;
+
+		await wikidata.findEntityByExternalId('P2850', APPLE_ID, options);
+		await wikidata.getClaims(QID, 'P434', options);
+		await wikidata.getSitelinks([QID], { languages: ['en'], ...options });
+		await wikidata.getLabels([QID], { languages: ['en'], ...options });
+		await wikidata.getGenres(QID, { languages: ['en'], ...options });
+		await wikidata.searchEntities('Example', { language: 'en', ...options });
+
+		expect(seen).toHaveLength(7);
+		for (const entry of seen) {
+			expect(entry.options?.ticket).toBe(ticket);
+			expect(entry.options?.maxQueueMs).toBe(4_000);
+		}
 	});
 
 	it('is left to the gate when a read names none', async () => {

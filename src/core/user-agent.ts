@@ -27,8 +27,23 @@ const LIBRARY_PRODUCTS: ReadonlySet<string> = new Set([
 	'cfnetwork',
 	'darwin',
 ]);
-const CONTACT_URL = /^https?:\/\/[^\s/?#@]+\.[^\s/?#@]+(?:[/?#]\S*)?$/i;
-const CONTACT_EMAIL = /^[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>()]+$/;
+/** The patterns take the host or domain whole and leave the dot inside it to `hasInnerDot`: a
+ *  pattern that splits it around a dot (`[^…]+\.[^…]+`) tries every dot of a long run, the
+ *  square of its length. */
+const CONTACT_URL = /^https?:\/\/([^\s/?#@]+)(?:[/?#]\S*)?$/i;
+const CONTACT_EMAIL = /^[^\s@<>()]+@([^\s@<>()]+)$/;
+
+/** A dot with at least one character on each side. */
+function hasInnerDot(text: string): boolean {
+	return text.slice(1, -1).includes('.');
+}
+
+function isContact(contact: string): boolean {
+	const host = CONTACT_URL.exec(contact)?.[1];
+	if (host !== undefined && hasInnerDot(host)) return true;
+	const domain = CONTACT_EMAIL.exec(contact)?.[1];
+	return domain !== undefined && hasInnerDot(domain);
+}
 
 function fail(problem: string, provider: string | undefined): never {
 	throw new ConfigError(
@@ -96,7 +111,7 @@ export function assertUserAgent(value: string, provider?: string): string {
 	}
 	const contact = (comment[1] ?? '').trim();
 	if (contact === '') fail('the contact is empty', provider);
-	if (!CONTACT_URL.test(contact) && !CONTACT_EMAIL.test(contact)) {
+	if (!isContact(contact)) {
 		fail('the contact is neither an http(s) URL nor an e-mail address', provider);
 	}
 	return text;

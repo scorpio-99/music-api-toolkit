@@ -35,8 +35,9 @@ const MIN_SECRET_LENGTH = 4;
  *  whitespace, quote or angle bracket. The scheme is read up to 32 characters back from its
  *  colon: unbounded, a long run of letters without one costs the square of its length. */
 const URL_IN_TEXT = /(?:[a-z][a-z0-9+.-]{0,31}:[\\/]*|[\\/]{2})[^\s"'<>`]+/gi;
-/** A query string on its own (a relative URL in a message). */
-const QUERY_IN_TEXT = /\?[^\s"'<>`=&]+=[^\s"'<>`]*/g;
+/** A query string on its own (a relative URL in a message). The name excludes `?` as well: with
+ *  it, every `?` of a long run would scan to the end of the run, the square of its length. */
+const QUERY_IN_TEXT = /\?[^\s"'<>`=&?]+=[^\s"'<>`]*/g;
 
 function decoded(text: string): string {
 	try {

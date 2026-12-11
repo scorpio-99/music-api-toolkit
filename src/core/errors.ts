@@ -41,16 +41,42 @@ export class ConfigError extends MusicApiError {
 
 export interface TimeoutErrorOptions extends MusicApiErrorOptions {
 	timeoutMs: number;
+	/** The request was never sent: it was still waiting for its turn. Default `false`. */
+	queued?: boolean;
 }
 
-/** No complete answer (headers AND body) within `timeoutMs`. */
+/** No complete answer (headers AND body) within `timeoutMs`, or, with `queued: true`, a
+ *  request that was not sent within its `maxQueueMs`: the host was never asked. */
 export class TimeoutError extends MusicApiError {
 	readonly timeoutMs: number;
+	/** `true` for a request that was not sent: it spent its bound waiting for its turn. A
+	 *  queued timeout says nothing about the host. */
+	readonly queued: boolean;
 
 	constructor(message: string, options: TimeoutErrorOptions) {
 		super(message, options);
 		this.name = 'TimeoutError';
 		this.timeoutMs = options.timeoutMs;
+		this.queued = options.queued === true;
+	}
+}
+
+export interface StalledErrorOptions extends MusicApiErrorOptions {
+	/** What is left of the cool-down, in ms. */
+	retryAfterMs: number;
+}
+
+/** The request was not sent: the requests before it on the same lane timed out or lost their
+ *  connection one after the other, and the client refuses at once for a cool-down instead of
+ *  making each caller wait out a timeout of its own (see `createStallBreaker`). `cause` is
+ *  the last of those failures. A later call after `retryAfterMs` is sent again. */
+export class StalledError extends MusicApiError {
+	readonly retryAfterMs: number;
+
+	constructor(message: string, options: StalledErrorOptions) {
+		super(message, options);
+		this.name = 'StalledError';
+		this.retryAfterMs = options.retryAfterMs;
 	}
 }
 

@@ -1,77 +1,162 @@
 import { createClock, remainingMs, type Countdown } from './clock';
 import { ConfigError } from './errors';
-import { sleep } from './timeout';
+import { resolvePlace, type QueuePlace } from './queue';
+import { MAX_TIMER_MS } from './timeout';
+import { armDeadline, createWaitQueue, resolveAgingMs } from './wait-queue';
 
 export interface Semaphore {
-	/** Runs `task` once a slot is free and releases the slot when it settles. Waiters are
-	 *  served by ascending `priority` (default 0), first come first served within one. */
-	run<T>(task: () => Promise<T>, priority?: number): Promise<T>;
-	/** Holds back, for `ms` from now (the longer of this and a pause already in force), every
-	 *  task that gets its slot from now on. Running tasks are not touched, and neither is a task
-	 *  that already holds a slot and is waiting out an earlier pause. A change of the system
-	 *  clock never makes the pause longer than `ms`. */
+	/**
+	 * Runs `task` once a slot is free and releases the slot when it settles. Waiters are served
+	 * by ascending priority (`place`, or its `priority`; default 0); within one priority by the
+	 * call their `ticket` belongs to (the call this semaphore saw first goes first), then first
+	 * come first served. A priority passed over for `agingMs` gets the next slot (see
+	 * `SemaphoreOptions`).
+	 *
+	 * A slot freed by a task that carried a ticket is handed on one macrotask later, not at
+	 * once: the call that just got its answer sends its next request within the same
+	 * macrotask, and that request is then in line in time to take the slot.
+	 *
+	 * With a `deadline`, a task that has not got its slot when the deadline is spent is taken
+	 * out of the queue and rejects with the deadline's `TimeoutError`, without running.
+	 */
+	run<T>(task: () => Promise<T>, place?: number | QueuePlace): Promise<T>;
+	/** No slot is handed out for `ms` from now (the longer of this and a pause already in
+	 *  force); a task that arrives meanwhile queues even when a slot is free. Running tasks are
+	 *  not touched. Measured on a monotonic clock: a change of the system clock never makes the
+	 *  pause longer than `ms`. */
 	pause(ms: number): void;
 }
 
+export interface SemaphoreOptions {
+	/** A priority that has waiters and has seen others get a slot ahead of it for this long
+	 *  gets the next free slot, whatever waits above it. Default `DEFAULT_AGING_MS` (10 000 ms);
+	 *  a positive number, or `false` for strict priority (a task of a lower priority then waits
+	 *  for as long as higher ones keep arriving). */
+	agingMs?: number | false;
+}
+
 interface Waiter {
-	priority: number;
 	start(): void;
+}
+
+/** Runs `callback` once the microtasks queued so far have run: `setImmediate` where the runtime
+ *  has it (Node, React Native), else a zero timer (browsers, where it takes a few ms). */
+function nextMacrotask(callback: () => void): void {
+	const immediate = (globalThis as { setImmediate?: (callback: () => void) => unknown }).setImmediate;
+	if (typeof immediate === 'function') immediate(callback);
+	else setTimeout(callback, 0);
 }
 
 /** At most `concurrency` tasks at once. `createSemaphore(1)` is the serial gate. Put it around
  *  the single request, not around a caller's loop: one logical lookup may fan out several. */
-export function createSemaphore(concurrency: number): Semaphore {
+export function createSemaphore(concurrency: number, options?: SemaphoreOptions): Semaphore {
 	if (!Number.isInteger(concurrency) || concurrency < 1) {
 		throw new ConfigError(`\`concurrency\` must be a positive integer, got ${String(concurrency)}.`);
 	}
+	if (options !== undefined && (typeof options !== 'object' || options === null)) {
+		throw new ConfigError('the semaphore options must be an object.');
+	}
+	const agingMs = resolveAgingMs(options?.agingMs, '');
 
 	const clock = createClock();
 	let active = 0;
 	let paused: Countdown | undefined;
-	/** Sorted by priority, arrival order within one. */
-	const queue: Waiter[] = [];
+	const queue = createWaitQueue<Waiter>(agingMs);
+	/** Armed for the end of a pause while tasks wait. */
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	/** Set while a slot is held back one macrotask for a ticketed call's next request. */
+	let handover = false;
 
-	function release(): void {
-		// The slot goes to the next waiter directly and `active` stays as it is: counting down
-		// and up again would let a newcomer take the slot ahead of the queue.
-		const next = queue.shift();
-		if (next) next.start();
-		else active--;
+	function stopTimer(): void {
+		if (timer === undefined) return;
+		clearTimeout(timer);
+		timer = undefined;
 	}
 
-	async function execute<T>(task: () => Promise<T>): Promise<T> {
-		try {
-			// Waited out while HOLDING the slot, which is what keeps the queue behind it waiting
-			// too. The pause in force when the task got its slot, not a later one: a pause set
-			// during this wait is for the tasks that follow. Measured again after each sleep,
-			// because a timer may fire a moment early.
-			const pause = paused;
-			for (
-				let wait = remainingMs(pause, clock.now());
-				wait > 0;
-				wait = remainingMs(pause, clock.now())
-			) {
-				await sleep(Math.ceil(wait));
+	// Slots are handed out here only, in queue order: a newcomer that found a slot free while
+	// others wait would otherwise overtake them.
+	function pump(): void {
+		if (handover || timer !== undefined) return;
+		while (active < concurrency && queue.size > 0) {
+			const now = clock.now();
+			const wait = remainingMs(paused, now);
+			if (wait > 0) {
+				// Measured afresh on every wake: a timer cut to the platform's longest, or one that
+				// fires a moment early, only leads to another one.
+				timer = setTimeout(
+					() => {
+						timer = undefined;
+						pump();
+					},
+					Math.min(Math.ceil(wait), MAX_TIMER_MS),
+				);
+				return;
 			}
-			return await task();
-		} finally {
-			release();
+			const next = queue.shift(now) as Waiter;
+			active++;
+			next.start();
 		}
 	}
 
-	function run<T>(task: () => Promise<T>, priority = 0): Promise<T> {
+	function release(ticketed: boolean): void {
+		active--;
+		if (ticketed && queue.size > 0 && !handover) {
+			handover = true;
+			nextMacrotask(() => {
+				handover = false;
+				pump();
+			});
+			return;
+		}
+		pump();
+	}
+
+	async function execute<T>(task: () => Promise<T>, ticketed: boolean): Promise<T> {
+		try {
+			return await task();
+		} finally {
+			release(ticketed);
+		}
+	}
+
+	function run<T>(task: () => Promise<T>, place?: number | QueuePlace): Promise<T> {
+		const { priority, ticket, deadline } = resolvePlace(place);
+		const ticketed = ticket !== undefined;
 		return new Promise<T>((resolve, reject) => {
-			function start(): void {
-				execute(task).then(resolve, reject);
-			}
-			if (active < concurrency) {
-				active++;
-				start();
+			if (deadline !== undefined && !(deadline.remainingMs() > 0)) {
+				reject(deadline.error());
 				return;
 			}
-			let index = queue.length;
-			while (index > 0 && (queue[index - 1] as Waiter).priority > priority) index--;
-			queue.splice(index, 0, { priority, start });
+			if (
+				active < concurrency &&
+				queue.size === 0 &&
+				!handover &&
+				!(remainingMs(paused, clock.now()) > 0)
+			) {
+				queue.see(ticket);
+				active++;
+				execute(task, ticketed).then(resolve, reject);
+				return;
+			}
+			let disarm: (() => void) | undefined;
+			const entry = queue.push(
+				{
+					start() {
+						disarm?.();
+						execute(task, ticketed).then(resolve, reject);
+					},
+				},
+				priority,
+				ticket,
+			);
+			if (deadline !== undefined) {
+				disarm = armDeadline(queue, entry, deadline, () => {
+					reject(deadline.error());
+					// No timer outlives the last waiter.
+					if (queue.size === 0) stopTimer();
+				});
+			}
+			pump();
 		});
 	}
 
@@ -79,6 +164,9 @@ export function createSemaphore(concurrency: number): Semaphore {
 		if (!(ms > 0)) return;
 		const now = clock.now();
 		if (ms > remainingMs(paused, now)) paused = { at: now, ms };
+		// Re-armed for the new mark, so one timer of the right length is pending.
+		stopTimer();
+		pump();
 	}
 
 	return { run, pause };

@@ -1,6 +1,5 @@
 import { deepFreeze, type StaleAnswerEvent } from '../core/index';
-import type { WikimediaRequestPriority } from '../wikimedia/index';
-import { WIKIDATA_HOST, cachedRead, reportStale, type WikidataContext } from './context';
+import { WIKIDATA_HOST, cachedRead, reportStale, requestOptions, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { editionOfSiteId, siteIdOfEdition } from './editions';
 import { assertLanguage, assertQid, isWikidataQid } from './ids';
@@ -62,7 +61,9 @@ function entitiesByAskedId(data: unknown): Map<string, EntityRecord> {
  * asked for (all of them on a refresh), in chunks of 50, and every answered id is stored
  * under its own key. `readChunk` returns a value for EVERY id of its chunk or throws; a throw
  * stores nothing and rejects the call, also for the ids a stored copy past its lifetime exists
- * for.
+ * for. A fresh entry is read through the cache as well (not taken from the `peek` that found
+ * it): `peek` is not a use, and an entry read only through batches would otherwise leave the
+ * cache first, in the order it was stored.
  *
  * The stale answers of the single ids are reported once the WHOLE call resolves: a call that
  * rejects reports none, because its caller never received those answers.
@@ -85,22 +86,31 @@ async function readPerItem<V>(
 						reported.push(event);
 					},
 				};
-	let lacking: string[] = [];
+	const lacking: string[] = [];
+	const fresh: string[] = [];
 	if (options?.refresh === true) {
-		lacking = [...ids];
+		lacking.push(...ids);
 	} else {
-		await Promise.all(
-			ids.map(async (id) => {
-				const stored = await context.cache.peek<V>(keyOf(id));
-				if (stored !== null && stored.ageMs < context.ttlMs) result[id] = deepFreeze(stored.value);
-				else lacking.push(id);
-			}),
-		);
-		// `peek` answers in any order; the requests keep the caller's.
-		lacking.sort((a, b) => ids.indexOf(a) - ids.indexOf(b));
+		// One pass in the caller's order: the requests keep it.
+		const stored = await Promise.all(ids.map((id) => context.cache.peek<V>(keyOf(id))));
+		ids.forEach((id, index) => {
+			const copy = stored[index];
+			if (copy !== null && copy !== undefined && copy.ageMs < context.ttlMs) fresh.push(id);
+			else lacking.push(id);
+		});
 	}
 
 	const reads: Promise<void>[] = [];
+	for (const id of fresh) {
+		// Answered from the cache; an entry that expired since the peek is asked for alone.
+		reads.push(
+			cachedRead<V>(batch, keyOf(id), async () => (await readChunk([id])).get(id) as V, options).then(
+				(value) => {
+					result[id] = value;
+				},
+			),
+		);
+	}
 	for (const chunk of chunksOf(lacking, ENTITY_BATCH_SIZE)) {
 		// Sent by the first id whose entry really has to be fetched: when every id of the
 		// chunk joins a read another caller already has in flight, no request goes out.
@@ -159,7 +169,7 @@ export async function getSitelinks(
 	}
 	const siteSet = sites === null ? null : new Set(sites);
 	const editions = sites === null ? 'all' : sites.join(',');
-	const priority: WikimediaRequestPriority | undefined = options.priority;
+	const request = requestOptions(options);
 
 	return readPerItem(
 		context,
@@ -174,7 +184,7 @@ export async function getSitelinks(
 			};
 			if (sites !== null) params.sitefilter = sites.join('|');
 			const byId = entitiesByAskedId(
-				await context.wikimedia.action<unknown>(WIKIDATA_HOST, params, { priority }),
+				await context.wikimedia.action<unknown>(WIKIDATA_HOST, params, request),
 			);
 			const answers = new Map<string, WikidataEntitySitelinks | null>();
 			for (const qid of chunk) {
@@ -202,7 +212,7 @@ export async function getLabels(
 	}
 	for (const language of options.languages) assertLanguage(language);
 	const order = [...new Set<string>([...(options.languages as readonly string[]), MULTILINGUAL])];
-	const priority: WikimediaRequestPriority | undefined = options.priority;
+	const request = requestOptions(options);
 
 	return readPerItem(
 		context,
@@ -219,7 +229,7 @@ export async function getLabels(
 						props: 'labels',
 						languages: order.join('|'),
 					},
-					{ priority },
+					request,
 				),
 			);
 			const answers = new Map<string, string | null>();

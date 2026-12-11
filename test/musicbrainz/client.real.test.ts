@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FetchLike } from '../../src/core/index';
 import { createMusicBrainzClient } from '../../src/musicbrainz/index';
 import { fakeResponse } from '../core/helpers';
-import { MBID_A, MBID_B, TEST_USER_AGENT, mbArtist } from './helpers';
+import { MBID_A, MBID_B, MBID_C, TEST_USER_AGENT, mbArtist } from './helpers';
 
 // REAL timers: "one request a second" is a promise about real time, and a driven clock cannot
 // show a gap that ends a millisecond early.
@@ -24,7 +24,7 @@ describe('pacing on real timers', () => {
 					fetch: ownFetch,
 					minIntervalMs: 1_000,
 				});
-				await Promise.all([MBID_A, MBID_B, MBID_A].map((mbid) => client.getArtistUrlRelations(mbid)));
+				await Promise.all([MBID_A, MBID_B, MBID_C].map((mbid) => client.getArtistUrlRelations(mbid)));
 				expect(own).toHaveLength(3);
 				for (let index = 1; index < own.length; index++) {
 					expect((own[index]?.mono ?? 0) - (own[index - 1]?.mono ?? 0)).toBeGreaterThan(1_000);

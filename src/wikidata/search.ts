@@ -1,6 +1,6 @@
-import { sleep } from '../core/index';
-import { WikimediaApiError, type WikimediaRequestPriority } from '../wikimedia/index';
-import { WIKIDATA_HOST, cachedRead, type WikidataContext } from './context';
+import { deepFreeze, sleep } from '../core/index';
+import { WikimediaApiError } from '../wikimedia/index';
+import { WIKIDATA_HOST, cachedRead, requestOptions, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { assertExternalIdValue, assertLanguage, assertProperty, isWikidataQid } from './ids';
 import { externalIdKey } from './keys';
@@ -25,11 +25,12 @@ const MAX_SEARCH_LIMIT = 50;
 async function searchRead<T>(
 	context: WikidataContext,
 	params: Record<string, string>,
-	priority: WikimediaRequestPriority | undefined,
+	options: WikidataReadOptions | undefined,
 ): Promise<T> {
+	const request = requestOptions(options);
 	for (let attempt = 0; ; attempt++) {
 		try {
-			return await context.wikimedia.action<T>(WIKIDATA_HOST, params, { priority });
+			return await context.wikimedia.action<T>(WIKIDATA_HOST, params, request);
 		} catch (error) {
 			const busy = error instanceof WikimediaApiError && error.code === SEARCH_BUSY_CODE;
 			if (!busy || attempt >= SEARCH_BUSY_RETRIES) throw error;
@@ -49,7 +50,8 @@ interface StatementSearchPage {
 
 /**
  * Reads a generator-search answer: the first page whose title is an item id, with its
- * sitelink count (0 when the page prop is absent). `null` when no item carries the
+ * sitelink count — `null` when the page prop is absent or no count, which is "not known", not
+ * "none" (an item without the prop may well have articles). `null` when no item carries the
  * statement — but only for a FINISHED answer (`batchcomplete` present, no `warnings`).
  * Anything else without a hit throws: a search that was cut short is no statement, and
  * cached it would be a miss for the whole lifetime of the entry.
@@ -72,8 +74,16 @@ function parseStatementSearch(data: unknown): WikidataExternalIdMatch | null {
 		}
 		return null;
 	}
-	const count = Number(page.pageprops?.['wb-sitelinks'] ?? 0);
-	return { qid: page.title as string, sitelinkCount: Number.isFinite(count) && count > 0 ? count : 0 };
+	const raw = page.pageprops?.['wb-sitelinks'];
+	// The prop comes as a string of digits; anything else is no count.
+	const count =
+		typeof raw === 'number' || (typeof raw === 'string' && /^\d{1,15}$/.test(raw.trim()))
+			? Number(raw)
+			: NaN;
+	return {
+		qid: page.title as string,
+		sitelinkCount: Number.isSafeInteger(count) && count >= 0 ? count : null,
+	};
 }
 
 export async function findEntityByExternalId(
@@ -101,7 +111,7 @@ export async function findEntityByExternalId(
 					prop: 'pageprops',
 					ppprop: 'wb-sitelinks',
 				},
-				options?.priority,
+				options,
 			);
 			return parseStatementSearch(data);
 		},
@@ -157,18 +167,32 @@ export async function searchEntities(
 	}
 	const search = text.trim();
 	// The API answers an empty search with an error body; nothing matches it anyway.
-	if (search === '') return [];
-	const data = await searchRead<unknown>(
-		context,
-		{
-			action: 'wbsearchentities',
-			search,
-			language: options.language,
-			uselang: options.language,
-			type: 'item',
-			limit: String(limit),
-		},
-		options.priority,
-	);
-	return parseEntitySearch(data);
+	if (search === '') return deepFreeze([]);
+	const key = JSON.stringify([search, options.language, limit]);
+	const running = context.searches.get(key);
+	// Joined callers share one answer: it is frozen, like every result of this module.
+	if (running !== undefined) return (await running) as WikidataEntitySearchCandidate[];
+	const flight = (async () =>
+		deepFreeze(
+			parseEntitySearch(
+				await searchRead<unknown>(
+					context,
+					{
+						action: 'wbsearchentities',
+						search,
+						language: options.language,
+						uselang: options.language,
+						type: 'item',
+						limit: String(limit),
+					},
+					options,
+				),
+			),
+		))();
+	context.searches.set(key, flight);
+	try {
+		return await flight;
+	} finally {
+		if (context.searches.get(key) === flight) context.searches.delete(key);
+	}
 }

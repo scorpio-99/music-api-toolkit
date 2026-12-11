@@ -4,11 +4,16 @@ import {
 	RateLimitError,
 	TimeoutError,
 	assertUserAgent,
+	createClock,
+	createQueueDeadline,
 	createUserAgent,
+	elapsedMs,
+	isQueueTicket,
 	requestJson,
 	resolveFetch,
 	safeLogger,
 	type JsonResponse,
+	type QueueDeadline,
 	type UserAgentParts,
 } from '../core/index';
 import {
@@ -37,6 +42,11 @@ function assertRequestTimeout(value: number): void {
 			`${WIKIMEDIA_PROVIDER}: \`timeoutMs\` must be a positive number, got ${String(value)}.`,
 		);
 	}
+}
+
+/** A queue bound: a positive number, or `false` for none. */
+function isQueueBound(value: unknown): value is number | false {
+	return value === false || (typeof value === 'number' && value > 0 && !Number.isNaN(value));
 }
 
 function configError(message: string): ConfigError {
@@ -84,6 +94,8 @@ const CONFIG_FIELDS = [
 	'maxCooldownWaitMs',
 	'maxCooldownMs',
 	'slowRequest',
+	'maxQueueMs',
+	'stallBreaker',
 ];
 const LIMIT_FIELDS = [
 	'actionConcurrency',
@@ -121,6 +133,13 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		throw configError(`\`timeoutMs\` must be a positive number, got ${String(defaultTimeoutMs)}.`);
 	}
 
+	const defaultMaxQueueMs = orDefault<number | false>('maxQueueMs', config.maxQueueMs, false);
+	if (!isQueueBound(defaultMaxQueueMs)) {
+		throw configError(
+			`\`maxQueueMs\` must be a positive number or false, got ${String(defaultMaxQueueMs)}.`,
+		);
+	}
+
 	const limits = optionalObject('limits', config.limits, LIMIT_FIELDS);
 	const retry = optionalObject('retry', config.retry, RETRY_FIELDS);
 	const slowRequest =
@@ -150,7 +169,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 
 	const gate = createWikimediaGate({
 		actionConcurrency: orDefault('limits.actionConcurrency', limits?.actionConcurrency, 1),
-		restConcurrency: orDefault('limits.restConcurrency', limits?.restConcurrency, 3),
+		restConcurrency: orDefault('limits.restConcurrency', limits?.restConcurrency, 2),
 		metricsConcurrency: orDefault('limits.metricsConcurrency', limits?.metricsConcurrency, 1),
 		minIntervalMs: orDefault('limits.minIntervalMs', limits?.minIntervalMs, 250),
 		requestsPerSecond: orDefault('limits.requestsPerSecond', limits?.requestsPerSecond, 4),
@@ -160,7 +179,9 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		retryMaxDelayMs: orDefault('retry.maxDelayMs', retry?.maxDelayMs, 60_000),
 		maxCooldownWaitMs: orDefault('maxCooldownWaitMs', config.maxCooldownWaitMs, 10_000),
 		maxCooldownMs: orDefault('maxCooldownMs', config.maxCooldownMs, 300_000),
+		stallBreaker: orDefault('stallBreaker', config.stallBreaker, undefined),
 	});
+	const clock = createClock();
 
 	// Both names carry it: a browser drops `User-Agent` from a request without a word, and
 	// `Api-User-Agent` is the name Wikimedia reads in its place. Nothing conditional
@@ -173,7 +194,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 	};
 
 	async function send(target: WikimediaTarget, timeoutMs: number): Promise<JsonResponse> {
-		const startedAt = Date.now();
+		const startedAt = clock.now();
 		try {
 			return await requestJson(fetch, {
 				provider: WIKIMEDIA_PROVIDER,
@@ -196,7 +217,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 			// after the threshold is the slowest kind, and the rule is about what the request
 			// cost the server, not about whether an answer arrived.
 			if (target.lane === 'action' && slowThresholdMs !== undefined && slowPauseMs > 0) {
-				const tookMs = Date.now() - startedAt;
+				const tookMs = elapsedMs(startedAt, clock.now());
 				if (tookMs > slowThresholdMs) {
 					gate.pauseLane('action', slowPauseMs);
 					logger.debug(
@@ -228,6 +249,26 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		if (!PRIORITIES.has(priority)) {
 			throw new TypeError(`${WIKIMEDIA_PROVIDER}: \`priority\` must be "high", "normal" or "low".`);
 		}
+		const ticket = options?.ticket;
+		if (ticket !== undefined && !isQueueTicket(ticket)) {
+			throw new TypeError(
+				`${WIKIMEDIA_PROVIDER}: \`ticket\` must be a ticket from \`createQueueTicket\`.`,
+			);
+		}
+		const maxQueueMs = options?.maxQueueMs === undefined ? defaultMaxQueueMs : options.maxQueueMs;
+		if (!isQueueBound(maxQueueMs)) {
+			throw new RangeError(
+				`${WIKIMEDIA_PROVIDER}: \`maxQueueMs\` must be a positive number or false, got ${String(maxQueueMs)}.`,
+			);
+		}
+		// Started when the request is asked for: every wait on the way to the wire counts.
+		const deadline: QueueDeadline | undefined =
+			maxQueueMs === false
+				? undefined
+				: createQueueDeadline(maxQueueMs, {
+						provider: WIKIMEDIA_PROVIDER,
+						subject: `request to ${target.host}`,
+					});
 
 		function refuse(remainingMs: number): Error {
 			return new RateLimitError(
@@ -246,7 +287,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		// its deadline): a response whose body is still arriving is still a connection.
 		return gate.run(
 			target.lane,
-			priority,
+			{ priority, ticket, deadline },
 			async () => {
 				const response = await send(target, timeoutMs);
 				const verdict = classifyWikimediaResponse(target, response);
