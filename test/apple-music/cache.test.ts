@@ -374,7 +374,8 @@ describe('apple-music cache: requests in flight', () => {
 		await flush();
 		const high = client.getArtist('9001', { priority: 'high' });
 		await flush();
-		held.calls[0]?.respond(fakeResponse({ status: 503 }));
+		// A 500 backs off this request alone (a 429 or 503 would pause every request).
+		held.calls[0]?.respond(fakeResponse({ status: 500 }));
 		await flush();
 		// While the artist request sleeps, the slot is taken and a normal request queues.
 		const blocker = client.getAlbum('1');

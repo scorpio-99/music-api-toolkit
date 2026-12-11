@@ -416,7 +416,12 @@ describe('apple-music transport: failures', () => {
 		expect(rateLimit.message).toBe('apple-music: HTTP 429 on /search/suggestions');
 		expect(rateLimit.url).not.toContain('private');
 		const lines = JSON.stringify([...logger.warn.mock.calls, ...logger.debug.mock.calls]);
-		expect(logger.warn).toHaveBeenCalledTimes(2);
+		// The 400, the two pauses the 503 and the 429 started, the final 429.
+		expect(logger.warn).toHaveBeenCalledTimes(4);
+		expect(logger.warn).toHaveBeenCalledWith(
+			'apple-music: throttled, every request of the client paused',
+			expect.objectContaining({ path: '/search/suggestions' }),
+		);
 		expect(logger.debug).toHaveBeenCalledWith('apple-music: retrying', expect.anything());
 		expect(lines).toContain('/search');
 		expect(lines).not.toContain('private');
