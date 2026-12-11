@@ -1,10 +1,14 @@
-import { deepFreeze, sleep } from '../core/index';
-import { WikimediaApiError } from '../wikimedia/index';
-import { WIKIDATA_HOST, cachedRead, requestOptions, type WikidataContext } from './context';
-import { WikidataResponseError } from './errors';
+import { deepFreeze, sleep } from '../core/internal';
+import { isWikimediaApiError } from '../wikimedia/index';
+import { WIKIDATA_HOST, cachedRead, malformedAnswer, requestOptions, type WikidataContext } from './context';
 import { assertExternalIdValue, assertLanguage, assertProperty, isWikidataQid } from './ids';
 import { externalIdKey } from './keys';
-import type { WikidataEntitySearchCandidate, WikidataExternalIdMatch, WikidataReadOptions } from './types';
+import type {
+	WikidataEntitySearchCandidate,
+	WikidataEntitySearchOptions,
+	WikidataExternalIdMatch,
+	WikidataReadOptions,
+} from './types';
 
 /** The search backend's "busy right now, not broken". */
 const SEARCH_BUSY_CODE = 'cirrussearch-too-busy-error';
@@ -32,7 +36,7 @@ async function searchRead<T>(
 		try {
 			return await context.wikimedia.action<T>(WIKIDATA_HOST, params, request);
 		} catch (error) {
-			const busy = error instanceof WikimediaApiError && error.code === SEARCH_BUSY_CODE;
+			const busy = isWikimediaApiError(error, SEARCH_BUSY_CODE);
 			if (!busy || attempt >= SEARCH_BUSY_RETRIES) throw error;
 			context.logger.debug('wikidata: search backend busy, asking again', { attempt: attempt + 1 });
 			await sleep(
@@ -70,7 +74,7 @@ function parseStatementSearch(data: unknown): WikidataExternalIdMatch | null {
 			!('batchcomplete' in body) ||
 			(body.warnings !== undefined && body.warnings !== null)
 		) {
-			throw new WikidataResponseError('wikidata: the statement search gave no finished answer');
+			throw malformedAnswer('the statement search gave no finished answer');
 		}
 		return null;
 	}
@@ -96,6 +100,7 @@ export async function findEntityByExternalId(
 	assertExternalIdValue(value);
 	return cachedRead(
 		context,
+		'external-id',
 		externalIdKey(property, value),
 		async () => {
 			// A generator search with the page prop: item id and sitelink count in one answer
@@ -135,7 +140,7 @@ function textOrNull(value: unknown): string | null {
 function parseEntitySearch(data: unknown): WikidataEntitySearchCandidate[] {
 	const search = (data as { search?: unknown } | null)?.search;
 	if (!Array.isArray(search)) {
-		throw new WikidataResponseError('wikidata: the entity search answered without a result list');
+		throw malformedAnswer('the entity search answered without a result list');
 	}
 	const candidates: WikidataEntitySearchCandidate[] = [];
 	for (const entry of search as (EntitySearchEntry | null)[]) {
@@ -156,8 +161,8 @@ function parseEntitySearch(data: unknown): WikidataEntitySearchCandidate[] {
 export async function searchEntities(
 	context: WikidataContext,
 	text: string,
-	options: WikidataReadOptions & { language: string; limit?: number },
-): Promise<WikidataEntitySearchCandidate[]> {
+	options: WikidataEntitySearchOptions,
+): Promise<readonly WikidataEntitySearchCandidate[]> {
 	if (typeof text !== 'string') throw new TypeError('wikidata: the search text must be a string.');
 	assertLanguage(options?.language);
 	// `null` is not "left out": only a missing value takes the default.
@@ -171,7 +176,7 @@ export async function searchEntities(
 	const key = JSON.stringify([search, options.language, limit]);
 	const running = context.searches.get(key);
 	// Joined callers share one answer: it is frozen, like every result of this module.
-	if (running !== undefined) return (await running) as WikidataEntitySearchCandidate[];
+	if (running !== undefined) return running;
 	const flight = (async () =>
 		deepFreeze(
 			parseEntitySearch(

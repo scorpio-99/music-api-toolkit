@@ -1,4 +1,4 @@
-import type { Cache, Logger, QueueTicket, StaleAnswerEvent, StaleOnError } from '../core/index';
+import type { Cache, Logger, QueueTicket, StaleAnswerEvent, StaleOnError } from '../core/internal';
 import type { WikimediaClient } from '../wikimedia/index';
 
 /** One article in one language edition. */

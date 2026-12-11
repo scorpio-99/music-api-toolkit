@@ -1,5 +1,5 @@
 import { createClock, remainingMs, type Countdown } from './clock';
-import { ConfigError, NetworkError, StalledError, TimeoutError } from './errors';
+import { ConfigError, isNetworkError, isTimeoutError, StalledError } from './errors';
 
 /** The defaults of `createStallBreaker`. */
 export const DEFAULT_STALL_FAILURES = 2;
@@ -10,18 +10,18 @@ export interface StallBreakerOptions {
 	 *  out (`TimeoutError` without `queued`) or lost its connection (`NetworkError`); any other
 	 *  outcome (an answer of any status, a body that does not parse) closes the count. Default
 	 *  `DEFAULT_STALL_FAILURES` (2); a positive integer. */
-	failures?: number;
+	failures?: number | undefined;
 	/** How long an open breaker refuses, in ms. Default `DEFAULT_STALL_COOLDOWN_MS` (10 000);
 	 *  a positive number. Afterwards requests are sent again, and the first one that stalls
 	 *  opens the breaker again at once. */
-	cooldownMs?: number;
+	cooldownMs?: number | undefined;
 }
 
 export interface StallBreakerContext {
 	/** The module's short name: carried by the errors and prefixing their messages. */
-	provider?: string;
+	provider?: string | undefined;
 	/** What stalled, for the message (a host, a lane). Default `'the host'`. */
-	subject?: string;
+	subject?: string | undefined;
 }
 
 /**
@@ -48,8 +48,8 @@ export interface StallBreaker {
 /** `true` for a failure that says the host did not answer: a request timeout or a lost
  *  connection. A request that timed out while queued was never sent and says nothing. */
 export function isStallError(error: unknown): boolean {
-	if (error instanceof TimeoutError) return !error.queued;
-	return error instanceof NetworkError;
+	if (isTimeoutError(error)) return !error.queued;
+	return isNetworkError(error);
 }
 
 function configError(context: StallBreakerContext | undefined, message: string): ConfigError {

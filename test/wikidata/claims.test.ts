@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createMemoryCache } from '../../src/core/index';
+import { ParseError, createMemoryCache } from '../../src/core/internal';
 import {
-	WikidataResponseError,
 	bestWikidataClaim,
 	wikidataItemIdOf,
 	wikidataStringOf,
@@ -20,7 +19,7 @@ function claim(value: unknown, rank: WikidataClaim['rank'] = 'normal'): Wikidata
 }
 
 /** What `getClaims` makes of a raw statement list, read through the client. */
-function rankedClaims(statements: unknown): Promise<WikidataClaim[]> {
+function rankedClaims(statements: unknown): Promise<readonly WikidataClaim[]> {
 	const body = { claims: statements === undefined ? {} : { P434: statements } };
 	return createHarness(() => ({ body })).wikidata.getClaims('Q9000001', 'P434');
 }
@@ -146,9 +145,7 @@ describe('getClaims', () => {
 		expect(await rejectionOf(harness.wikidata.getClaims('Q9000001', 'P571'))).toBeInstanceOf(
 			WikimediaApiError,
 		);
-		expect(await rejectionOf(harness.wikidata.getClaims('Q9000001', 'P571'))).toBeInstanceOf(
-			WikidataResponseError,
-		);
+		expect(await rejectionOf(harness.wikidata.getClaims('Q9000001', 'P571'))).toBeInstanceOf(ParseError);
 		expect(await cache.peek(claimsKey('Q9000001', 'P571'))).toBeNull();
 		expect(harness.requests).toHaveLength(2);
 	});

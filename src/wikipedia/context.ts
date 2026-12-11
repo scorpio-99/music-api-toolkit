@@ -5,7 +5,7 @@ import {
 	type Logger,
 	type StaleAnswerEvent,
 	type StaleOnError,
-} from '../core/index';
+} from '../core/internal';
 import type { WikimediaClient, WikimediaReadOptions } from '../wikimedia/index';
 import type {
 	WikipediaBiographyCleanupRules,

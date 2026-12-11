@@ -1,4 +1,4 @@
-import { MusicApiError, RateLimitError } from '../core/index';
+import { MusicApiError, RateLimitError } from '../core/internal';
 import type { TicketmasterEvent } from './model';
 
 export const TICKETMASTER_PROVIDER = 'ticketmaster';

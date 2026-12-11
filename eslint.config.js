@@ -2,7 +2,9 @@ import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-	{ ignores: ['dist/', 'coverage/', 'node_modules/', '**/*.d.ts'] },
+	// The consumer fixture imports the built package and is compiled against it, strict, by
+	// `scripts/typecheck-dist.mjs`; outside the TypeScript project it has no types to lint with.
+	{ ignores: ['dist/', 'coverage/', 'node_modules/', '**/*.d.ts', 'scripts/fixtures/'] },
 	eslint.configs.recommended,
 	...tseslint.configs.recommendedTypeChecked,
 	{

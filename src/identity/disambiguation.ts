@@ -1,4 +1,4 @@
-import { mapWithConcurrency } from '../core/index';
+import { mapWithConcurrency } from '../core/internal';
 import type { WikidataExternalIdMatch } from '../wikidata/index';
 import type { IdentitySameNameCandidate, IdentitySameNameOptions } from './types';
 

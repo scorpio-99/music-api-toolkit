@@ -6,7 +6,7 @@ import type {
 	StaleAnswerEvent,
 	StaleOnError,
 	StallBreakerOptions,
-} from '../core/index';
+} from '../core/internal';
 import type { AppleMusicArtistViewName } from './types';
 
 /** The queue lane of a request. A background crawl (`low`) never waits ahead of something a

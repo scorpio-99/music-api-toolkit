@@ -1,4 +1,4 @@
-import { MusicApiError, type MusicApiErrorOptions } from '../core/index';
+import { MusicApiError, type MusicApiErrorOptions } from '../core/internal';
 
 /** The module's short name on its errors. */
 export const WIKIPEDIA_PROVIDER = 'wikipedia';

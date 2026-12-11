@@ -1,10 +1,14 @@
 import {
-	ConfigError,
 	DEFAULT_RATE_MARGIN_MS,
+	configFailure,
+	type Fail,
 	createRateLimiter,
 	createSemaphore,
 	createStallBreaker,
 	createThrottle,
+	nonNegativeNumber,
+	positiveInteger,
+	shownValue,
 	type QueueDeadline,
 	type QueuePlace,
 	type QueueTicket,
@@ -12,9 +16,9 @@ import {
 	type Semaphore,
 	type StallBreaker,
 	type StallBreakerOptions,
-} from '../core/index';
+	type ThrottleOptions,
+} from '../core/internal';
 import type { WikimediaLane } from './classify';
-import type { WikimediaRequestPriority } from './types';
 
 interface WikimediaGateSettings {
 	actionConcurrency: number;
@@ -25,17 +29,16 @@ interface WikimediaGateSettings {
 	requestsPerSecond: number | false;
 	requestsPerMinute: number | false;
 	maxConcurrent: number | false;
-	retryBaseDelayMs: number;
-	retryMaxDelayMs: number;
-	maxCooldownWaitMs: number;
-	maxCooldownMs: number;
+	/** The pause after a throttle answer; core's defaults where left out. */
+	throttle: ThrottleOptions | undefined;
 	/** One breaker per lane with these options; `false`: none. */
 	stallBreaker: StallBreakerOptions | false | undefined;
 }
 
 /** Where one request stands: its priority, the call it belongs to and its queue bound. */
 interface WikimediaGatePlace {
-	priority: WikimediaRequestPriority;
+	/** The queue rank of the request's priority (core's `priorityRank`). */
+	priority: number;
 	ticket: QueueTicket | undefined;
 	deadline: QueueDeadline | undefined;
 }
@@ -55,7 +58,7 @@ interface WikimediaGate {
 		refuse: (remainingMs: number) => Error,
 	): Promise<T>;
 	/** A throttle answer: pauses every lane. Returns the pause this answer asked for, in ms:
-	 *  `retryAfterMs` or the back-off step, never more than `maxCooldownMs`. */
+	 *  `retryAfterMs` or the back-off step, never more than `throttle.maxPauseMs`. */
 	throttled(retryAfterMs: number | undefined): number;
 	/** An answer that is not a throttle: the next unnamed pause starts at the base again. */
 	answered(): void;
@@ -80,37 +83,12 @@ const PROVIDER = 'wikimedia';
 const SECOND_MS = 1_000;
 const MINUTE_MS = 60_000;
 
-const RANK_BY_PRIORITY: Readonly<Record<WikimediaRequestPriority, number>> = {
-	high: 0,
-	normal: 1,
-	low: 2,
-};
-
-function assertDuration(name: string, value: number): void {
-	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-		throw new ConfigError(
-			`${PROVIDER}: \`${name}\` must be a non-negative number, got ${String(value)}.`,
-			{ provider: PROVIDER },
-		);
-	}
-}
-
-function assertCount(name: string, value: number): void {
-	if (!Number.isInteger(value) || value < 1) {
-		throw new ConfigError(`${PROVIDER}: \`${name}\` must be a positive integer, got ${String(value)}.`, {
-			provider: PROVIDER,
-		});
-	}
-}
+const fail: Fail = configFailure(PROVIDER);
 
 /** A budget: a positive integer, or `false` for none. */
 function assertBudget(name: string, value: number | false): void {
-	if (value === false) return;
-	if (!Number.isInteger(value) || value < 1) {
-		throw new ConfigError(
-			`${PROVIDER}: \`${name}\` must be a positive integer or false, got ${String(value)}.`,
-			{ provider: PROVIDER },
-		);
+	if (value !== false && (typeof value !== 'number' || !Number.isInteger(value) || value < 1)) {
+		fail(`\`${name}\` must be a positive integer or false, got ${shownValue(value)}.`);
 	}
 }
 
@@ -121,34 +99,17 @@ function assertBudget(name: string, value: number | false): void {
  * configured for.
  */
 export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaGate {
-	assertCount('limits.actionConcurrency', settings.actionConcurrency);
-	assertCount('limits.restConcurrency', settings.restConcurrency);
-	assertCount('limits.metricsConcurrency', settings.metricsConcurrency);
+	positiveInteger(fail, 'limits.actionConcurrency', settings.actionConcurrency);
+	positiveInteger(fail, 'limits.restConcurrency', settings.restConcurrency);
+	positiveInteger(fail, 'limits.metricsConcurrency', settings.metricsConcurrency);
 	assertBudget('limits.requestsPerSecond', settings.requestsPerSecond);
 	assertBudget('limits.requestsPerMinute', settings.requestsPerMinute);
 	assertBudget('limits.maxConcurrent', settings.maxConcurrent);
-	assertDuration('limits.minIntervalMs', settings.minIntervalMs);
-	assertDuration('retry.baseDelayMs', settings.retryBaseDelayMs);
-	assertDuration('retry.maxDelayMs', settings.retryMaxDelayMs);
-	assertDuration('maxCooldownWaitMs', settings.maxCooldownWaitMs);
-	assertDuration('maxCooldownMs', settings.maxCooldownMs);
-	// Every pause is cut to this bound: at 0 a throttle answer would start none at all, and the
-	// next request would go straight to a server that has just declined.
-	if (settings.maxCooldownMs === 0) {
-		throw new ConfigError(`${PROVIDER}: \`maxCooldownMs\` must be a positive number, got 0.`, {
-			provider: PROVIDER,
-		});
-	}
+	nonNegativeNumber(fail, 'limits.minIntervalMs', settings.minIntervalMs);
 
-	const throttle = createThrottle(
-		{
-			baseDelayMs: settings.retryBaseDelayMs,
-			maxDelayMs: settings.retryMaxDelayMs,
-			maxPauseMs: settings.maxCooldownMs,
-			maxWaitMs: settings.maxCooldownWaitMs,
-		},
-		{ provider: PROVIDER },
-	);
+	// `maxPauseMs` must be positive: every pause is cut to it, and at 0 a throttle answer would
+	// start none at all, sending the next request straight to a server that has just declined.
+	const throttle = createThrottle(settings.throttle, { provider: PROVIDER, field: 'throttle' });
 
 	function createLane(concurrency: number, name: WikimediaLane): LaneState {
 		return {
@@ -156,7 +117,7 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 			dispatch: createSemaphore(1),
 			pacer:
 				settings.minIntervalMs > 0
-					? createRateLimiter({ minSpacingMs: settings.minIntervalMs })
+					? createRateLimiter({ minIntervalMs: settings.minIntervalMs })
 					: undefined,
 			breaker: createStallBreaker(settings.stallBreaker, {
 				provider: PROVIDER,
@@ -233,7 +194,7 @@ export function createWikimediaGate(settings: WikimediaGateSettings): WikimediaG
 	): Promise<T> {
 		const state = lanes[lane];
 		const place: QueuePlace = {
-			priority: RANK_BY_PRIORITY[request.priority],
+			priority: request.priority,
 			ticket: request.ticket,
 			deadline: request.deadline,
 		};

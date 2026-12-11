@@ -12,7 +12,7 @@ import {
 	resolveStaleOnError,
 	silentLogger,
 	type Throttle,
-} from '../core/index';
+} from '../core/internal';
 import { createAlbumMethods, type AlbumMethods } from './albums';
 import { createArtistMethods, type ArtistMethods } from './artists';
 import { createChartsMethods, type ChartsMethods } from './charts';

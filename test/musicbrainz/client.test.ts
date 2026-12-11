@@ -402,7 +402,7 @@ describe('declined requests', () => {
 		const client = createMusicBrainzClient({
 			userAgent: TEST_USER_AGENT,
 			fetch,
-			maxCooldownWaitMs: 60_000,
+			throttle: { maxWaitMs: 60_000 },
 		});
 		await rejectionOf(client.getArtistUrlRelations(MBID_A));
 		const next = settle(client.getArtistUrlRelations(MBID_B));
@@ -411,10 +411,10 @@ describe('declined requests', () => {
 		await vi.advanceTimersByTimeAsync(1);
 		expect((await next).ok).toBe(true);
 
-		for (const maxCooldownWaitMs of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+		for (const maxWaitMs of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
 			let error: unknown;
 			try {
-				createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch, maxCooldownWaitMs });
+				createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch, throttle: { maxWaitMs } });
 			} catch (caught) {
 				error = caught;
 			}
@@ -566,14 +566,22 @@ describe('wording and refusals', () => {
 		expect(configMessage({ ...base, timeoutMs: 0 })).toBe(
 			'musicbrainz: `timeoutMs` must be a positive number, got 0.',
 		);
-		expect(configMessage({ ...base, maxCooldownWaitMs: -1 })).toBe(
-			'musicbrainz: `maxCooldownWaitMs` must be a non-negative number, got -1.',
+		expect(configMessage({ ...base, throttle: { maxWaitMs: -1 } })).toBe(
+			'musicbrainz: `throttle.maxWaitMs` must be a non-negative number, got -1.',
+		);
+		expect(configMessage({ ...base, throttle: { maxPauseMs: 0 } })).toBe(
+			'musicbrainz: `throttle.maxPauseMs` must be a positive number, got 0.',
+		);
+		// Without a `Retry-After` the next request waits for its spacing: there is no
+		// doubling pause to configure.
+		expect(configMessage({ ...base, throttle: { baseDelayMs: 1 } })).toContain(
+			'unknown option `throttle.baseDelayMs`',
 		);
 	});
 
 	it('refuses an option it does not read instead of ignoring it', () => {
 		expect(configMessage({ userAgent: TEST_USER_AGENT, fetch, minInterval: 2_000 })).toBe(
-			'musicbrainz: unknown option `minInterval`; the options are userAgent, fetch, logger, minIntervalMs, timeoutMs, maxCooldownWaitMs, maxQueueMs, stallBreaker.',
+			'musicbrainz: unknown option `minInterval`; the options are userAgent, fetch, logger, minIntervalMs, timeoutMs, throttle, maxQueueMs, stallBreaker.',
 		);
 		expect(configMessage({ userAgent: TEST_USER_AGENT, fetch, retry: { attempts: 2 } })).toContain(
 			'unknown option `retry`',
@@ -660,7 +668,12 @@ describe('configuration refusals that name the module', () => {
 
 	it('refuses null for a configuration value instead of taking its default', () => {
 		const { fetch } = recordingFetch(() => ({ body: {} }));
-		for (const config of [{ minIntervalMs: null }, { timeoutMs: null }, { maxCooldownWaitMs: null }]) {
+		for (const config of [
+			{ minIntervalMs: null },
+			{ timeoutMs: null },
+			{ throttle: null },
+			{ throttle: { maxWaitMs: null } },
+		]) {
 			expect(
 				() => createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch, ...(config as object) }),
 				JSON.stringify(config),

@@ -4,7 +4,7 @@ import { ConfigError } from './errors';
 export interface MemoryCacheOptions {
 	/** Entry cap; the least recently used entry goes first. Default 500. With 0 nothing is ever
 	 *  stored and only the in-flight de-duplication remains. */
-	maxEntries?: number;
+	maxEntries?: number | undefined;
 	/**
 	 * Size cap over all entries, in characters of the values' JSON text (about bytes for ASCII
 	 * data; the objects themselves take two to three times as much of the heap). The least
@@ -14,7 +14,7 @@ export interface MemoryCacheOptions {
 	 * the key's older copies are dropped with it. Each value is measured once, when it is
 	 * stored (`JSON.stringify`); a value that cannot be serialised is answered and not stored.
 	 */
-	maxBytes?: number;
+	maxBytes?: number | undefined;
 	/** Oldest kept copy that may still answer a failed fetch, measured from the moment it was
 	 *  stored — the same age `staleIfError` and `peek` report. What a key gets past its expiry
 	 *  is therefore `maxStaleMs` minus its TTL, and a value at or below the longest TTL in use
@@ -30,7 +30,7 @@ export interface MemoryCacheOptions {
 	 *  inside its TTL) can answer nothing any more and is dropped. Such entries are swept at
 	 *  most once a minute, on a read or write of the cache: no timer runs for it, so an idle
 	 *  cache keeps them until its next use. */
-	maxStaleMs?: number;
+	maxStaleMs?: number | undefined;
 }
 
 /** The default size cap of `createMemoryCache`: 16 MiB of JSON text. */

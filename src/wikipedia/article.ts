@@ -1,4 +1,4 @@
-import { wikipediaEditionSubdomain } from '../wikidata/index';
+import { wikipediaEditionSubdomain } from '../wikimedia/index';
 import type { WikipediaArticle } from './types';
 
 const LANG_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;

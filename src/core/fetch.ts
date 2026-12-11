@@ -15,13 +15,10 @@ export interface FetchResponseLike {
 }
 
 /**
- * The part of an abort signal the library relies on, and the type a hand-written fetch can
- * expect when the project has no platform types at all.
- *
- * The global `AbortSignal` is never named in a public signature: `src/` is compiled with
- * neither the DOM lib nor Node's types, and the declarations that stand in for them
- * (`platform.d.ts`) are not published. A bare `AbortSignal` in the built `.d.ts` files is
- * therefore TS2304 for a consumer who has neither lib and does not set `skipLibCheck`.
+ * The part of an abort signal the library relies on: the signal a hand-written fetch receives
+ * (`FetchInitLike.signal`) in a project that declares no platform `AbortSignal` (neither the
+ * DOM lib nor Node's or React Native's types). Where one is declared, the signal has that type
+ * instead (`PlatformAbortSignal`).
  */
 export interface AbortSignalLike {
 	readonly aborted: boolean;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, createMemoryCache } from '../../src/core/index';
-import { WikidataResponseError, createWikidataClient, isWikidataQid } from '../../src/wikidata/index';
-import { editionOfSiteId, siteIdOfEdition } from '../../src/wikidata/editions';
+import { ConfigError, ParseError, createMemoryCache } from '../../src/core/internal';
+import { createWikidataClient, isWikidataQid } from '../../src/wikidata/index';
+import { editionOfSiteId, siteIdOfEdition } from '../../src/wikimedia/editions';
 import { labelKey, sitelinksKey } from '../../src/wikidata/keys';
 import { createHarness, entities, errorBody, labelsOf, rejectionOf, sitelinksOf } from './helpers';
 
@@ -134,11 +134,11 @@ describe('getSitelinks', () => {
 
 		expect(
 			await rejectionOf(harness.wikidata.getSitelinks(['Q9000001'], { languages: ['en'] })),
-		).toBeInstanceOf(WikidataResponseError);
+		).toBeInstanceOf(ParseError);
 		await rejectionOf(harness.wikidata.getSitelinks(['Q9000001'], { languages: ['en'] }));
 		expect(
 			await rejectionOf(harness.wikidata.getSitelinks(['Q9000001'], { languages: ['en'] })),
-		).toBeInstanceOf(WikidataResponseError);
+		).toBeInstanceOf(ParseError);
 		expect(await cache.peek(sitelinksKey('enwiki', 'Q9000001'))).toBeNull();
 		expect(harness.requests).toHaveLength(3);
 	});
@@ -245,7 +245,7 @@ describe('getLabels', () => {
 		const harness = createHarness(() => entities({ Q9000001: labelsOf({ en: 'example music' }) }));
 		expect(
 			await rejectionOf(harness.wikidata.getLabels(['Q9000001', 'Q9000002'], { languages: ['en'] })),
-		).toBeInstanceOf(WikidataResponseError);
+		).toBeInstanceOf(ParseError);
 	});
 });
 
@@ -254,12 +254,25 @@ describe('createWikidataClient', () => {
 		expect(() => createWikidataClient({} as never)).toThrow(ConfigError);
 		const harness = createHarness(() => ({ body: {} }));
 		expect(harness.wikidata).toBeDefined();
-		expect(() =>
-			createWikidataClient({
-				wikimedia: { action: async () => ({}) as never, getJson: async () => null },
-				ttl: { readsMs: 0 },
-			}),
-		).toThrow(ConfigError);
+		const wikimedia = { action: async () => ({}) as never, getJson: async () => null };
+		for (const readsMs of [-1, Number.NaN, Number.POSITIVE_INFINITY, null, '7']) {
+			expect(() => createWikidataClient({ wikimedia, ttl: { readsMs: readsMs as never } })).toThrow(
+				ConfigError,
+			);
+		}
+		expect(() => createWikidataClient({ wikimedia, ttl: { readsMs: 0, maxStaleMs: 0 } })).not.toThrow();
+		expect(() => createWikidataClient({ wikimedia, ttl: { readsMs: undefined } })).not.toThrow();
+	});
+
+	it('fetches every read and stores nothing with ttl.readsMs 0', async () => {
+		const harness = createHarness(answerAll, { ttl: { readsMs: 0 } });
+		const read = () => harness.wikidata.getSitelinks(['Q9000001'], { languages: ['en'] });
+		await expect(read()).resolves.toEqual({
+			Q9000001: { qid: 'Q9000001', titles: { en: 'Title of Q9000001' } },
+		});
+		await read();
+		expect(harness.requests).toHaveLength(2);
+		expect(await harness.cache.peek(sitelinksKey('enwiki', 'Q9000001'))).toBeNull();
 	});
 });
 
@@ -312,5 +325,22 @@ describe('per-id reads and the cache', () => {
 		expect(harness.requests).toHaveLength(40);
 		// Loose: a slow machine must not fail it; a quadratic step over 2 000 ids would show.
 		expect(performance.now() - started).toBeLessThan(5_000);
+	});
+});
+
+describe('edition and language codes', () => {
+	it('take the one edition-code form, at most 20 characters', async () => {
+		const harness = createHarness(answerAll);
+		const twenty = `a${'-b'.repeat(9)}c`;
+		expect(twenty).toHaveLength(20);
+		await expect(
+			harness.wikidata.getLabels(['Q9000001'], { languages: [twenty] }),
+		).resolves.toBeDefined();
+		for (const language of [`${twenty}d`, 'EN', 'en_GB', '-en', '']) {
+			expect(
+				await rejectionOf(harness.wikidata.getLabels(['Q9000001'], { languages: [language] })),
+				language,
+			).toBeInstanceOf(TypeError);
+		}
 	});
 });

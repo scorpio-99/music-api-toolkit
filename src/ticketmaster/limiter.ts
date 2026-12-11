@@ -1,5 +1,17 @@
-import { RateLimitError, createClock, createRateLimiter, createThrottle, remainingMs } from '../core/index';
-import type { Countdown, QueueDeadline, QueueTicket, ThrottleOptions, ThrottleRefusal } from '../core/index';
+import {
+	RateLimitError,
+	createClock,
+	createRateLimiter,
+	createThrottle,
+	remainingMs,
+} from '../core/internal';
+import type {
+	Countdown,
+	QueueDeadline,
+	QueueTicket,
+	ThrottleOptions,
+	ThrottleRefusal,
+} from '../core/internal';
 import { TICKETMASTER_PROVIDER, TicketmasterQuotaError } from './errors';
 import type { TicketmasterRequestPriority } from './model';
 
@@ -91,7 +103,7 @@ export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): 
 	const limiter = createRateLimiter({
 		maxPerWindow: options.maxPerSecond,
 		windowMs: 1000,
-		minSpacingMs: options.minSpacingMs,
+		minIntervalMs: options.minSpacingMs,
 	});
 	// The pause holds EVERY lane: a back-off of the throttled request alone lets every other
 	// queued request walk straight into the same rejection, each one counted.

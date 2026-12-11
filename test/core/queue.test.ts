@@ -10,7 +10,7 @@ import {
 	isQueueTicket,
 	type QueueTicket,
 	type Semaphore,
-} from '../../src/core/index';
+} from '../../src/core/internal';
 
 async function tick(ms = 0): Promise<void> {
 	await vi.advanceTimersByTimeAsync(ms);
@@ -139,7 +139,7 @@ describe('call-scoped order (tickets)', () => {
 	});
 
 	it('the rate limiter orders by call as well', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 100, marginMs: 0 });
+		const limiter = createRateLimiter({ minIntervalMs: 100, marginMs: 0 });
 		const log: string[] = [];
 		const a = createQueueTicket();
 		const b = createQueueTicket();
@@ -164,7 +164,7 @@ describe('call-scoped order (tickets)', () => {
 		expect(() => semaphore.run(async () => 1, { ticket: {} as QueueTicket })).toThrow(TypeError);
 		expect(() => semaphore.run(async () => 1, { priority: Number.NaN })).toThrow(RangeError);
 		expect(() => semaphore.run(async () => 1, 'high' as never)).toThrow(TypeError);
-		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		const limiter = createRateLimiter({ minIntervalMs: 10 });
 		expect(() => limiter.acquire(Number.NaN)).toThrow(RangeError);
 	});
 });
@@ -226,7 +226,7 @@ describe('aging: the bound on being passed over', () => {
 	});
 
 	it('the rate limiter ages as well, after the configured time', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 100, marginMs: 0, agingMs: 1_000 });
+		const limiter = createRateLimiter({ minIntervalMs: 100, marginMs: 0, agingMs: 1_000 });
 		await limiter.acquire(0);
 		let lowAt = -1;
 		const low = limiter.acquire(2).then(() => {
@@ -244,7 +244,7 @@ describe('aging: the bound on being passed over', () => {
 	it('refuses an agingMs that is not a positive number or false', () => {
 		for (const agingMs of [0, -1, Number.NaN, '10', null]) {
 			expect(() => createSemaphore(1, { agingMs: agingMs as never })).toThrow(ConfigError);
-			expect(() => createRateLimiter({ minSpacingMs: 1, agingMs: agingMs as never })).toThrow(
+			expect(() => createRateLimiter({ minIntervalMs: 1, agingMs: agingMs as never })).toThrow(
 				ConfigError,
 			);
 		}
@@ -306,7 +306,7 @@ describe('queue deadlines', () => {
 	});
 
 	it('a rate limiter waiter is taken out of the queue at its deadline, and the timer with it', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 5_000, marginMs: 0 });
+		const limiter = createRateLimiter({ minIntervalMs: 5_000, marginMs: 0 });
 		await limiter.acquire();
 		const late = limiter
 			.acquire({ deadline: createQueueDeadline(1_000) })

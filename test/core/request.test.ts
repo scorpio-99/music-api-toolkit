@@ -12,7 +12,7 @@ import {
 	toHttpError,
 	ConfigError,
 	type FetchLike,
-} from '../../src/core/index';
+} from '../../src/core/internal';
 import { fakeResponse, heldFetch } from './helpers';
 
 const SECRET_URL = 'https://api.example.org/v2/events.json?apikey=secret&keyword=x';

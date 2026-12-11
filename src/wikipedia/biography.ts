@@ -1,5 +1,5 @@
-import { wrapWithStaleOnError } from '../core/index';
-import { wikipediaEditionSubdomain } from '../wikidata/index';
+import { wrapWithStaleOnError } from '../core/internal';
+import { wikipediaEditionSubdomain } from '../wikimedia/index';
 import { editionOf, normalizeTitle, wikipediaArticleUrl } from './article';
 import { mergeWikipediaCleanupRules } from './cleanup-presets';
 import { callReadOf, type WikipediaCallRead, type WikipediaContext } from './context';
@@ -133,6 +133,8 @@ function readExtract(
 			// By default a failed read rejects, with or without `refresh`: an old text handed
 			// out in place of the failure could not be told from a current one.
 			staleOnError: context.staleOnError,
+			provider: 'wikipedia',
+			kind: 'biography',
 			maxStaleMs: ttl.maxStaleMs,
 			isMiss: (record) => record === null || record.html === '',
 			onStale: context.onStale,

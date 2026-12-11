@@ -6,7 +6,7 @@ import {
 	RateLimitError,
 	createRateLimiter,
 	type RateLimiter,
-} from '../../src/core/index';
+} from '../../src/core/internal';
 
 /** The margin every spacing and window carries by default. */
 const M = DEFAULT_RATE_MARGIN_MS;
@@ -30,7 +30,7 @@ describe('rate limiter', () => {
 	});
 
 	it('keeps the minimum gap between dispatches', async () => {
-		const limiter = createRateLimiter({ maxPerWindow: 5, windowMs: 1000, minSpacingMs: 250 });
+		const limiter = createRateLimiter({ maxPerWindow: 5, windowMs: 1000, minIntervalMs: 250 });
 		const granted = acquireAll(limiter, 6);
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(granted).toHaveLength(6);
@@ -75,23 +75,23 @@ describe('rate limiter', () => {
 	});
 
 	it('marginMs is configurable: 0 is the bare arithmetic, a negative or non-finite one is refused', async () => {
-		const bare = createRateLimiter({ maxPerWindow: 1, windowMs: 1000, minSpacingMs: 100, marginMs: 0 });
+		const bare = createRateLimiter({ maxPerWindow: 1, windowMs: 1000, minIntervalMs: 100, marginMs: 0 });
 		const granted = acquireAll(bare, 2);
 		await vi.advanceTimersByTimeAsync(999);
 		expect(granted).toHaveLength(1);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(granted.map((at) => at - 1_000_000)).toEqual([0, 1000]);
 
-		const wide = createRateLimiter({ minSpacingMs: 100, marginMs: 40 });
+		const wide = createRateLimiter({ minIntervalMs: 100, marginMs: 40 });
 		const spaced = acquireAll(wide, 2);
 		await vi.advanceTimersByTimeAsync(139);
 		expect(spaced).toHaveLength(1);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(spaced).toHaveLength(2);
 
-		expect(() => createRateLimiter({ minSpacingMs: 100, marginMs: -1 })).toThrow(ConfigError);
-		expect(() => createRateLimiter({ minSpacingMs: 100, marginMs: Number.NaN })).toThrow(ConfigError);
-		expect(() => createRateLimiter({ minSpacingMs: 100, marginMs: Infinity })).toThrow(ConfigError);
+		expect(() => createRateLimiter({ minIntervalMs: 100, marginMs: -1 })).toThrow(ConfigError);
+		expect(() => createRateLimiter({ minIntervalMs: 100, marginMs: Number.NaN })).toThrow(ConfigError);
+		expect(() => createRateLimiter({ minIntervalMs: 100, marginMs: Infinity })).toThrow(ConfigError);
 	});
 
 	it('a timer that fires early is not believed: the turn waits for the clock', async () => {
@@ -110,7 +110,7 @@ describe('rate limiter', () => {
 	});
 
 	it('spacing only: one per interval however many callers wait', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 1100 });
+		const limiter = createRateLimiter({ minIntervalMs: 1100 });
 		const granted = acquireAll(limiter, 3);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(granted).toHaveLength(1);
@@ -132,14 +132,14 @@ describe('rate limiter', () => {
 	});
 
 	it('the first acquire on an idle limiter resolves without a timer', async () => {
-		const limiter = createRateLimiter({ maxPerWindow: 5, minSpacingMs: 250 });
+		const limiter = createRateLimiter({ maxPerWindow: 5, minIntervalMs: 250 });
 		const result = limiter.acquire();
 		expect(vi.getTimerCount()).toBe(0);
 		await expect(result).resolves.toBeUndefined();
 	});
 
 	it('lower priority number is served first, FIFO within', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 100 });
+		const limiter = createRateLimiter({ minIntervalMs: 100 });
 		const order: string[] = [];
 		const queue = (name: string, priority?: number) =>
 			void limiter.acquire(priority).then(() => order.push(name));
@@ -154,7 +154,7 @@ describe('rate limiter', () => {
 	});
 
 	it('pause holds every priority, then dispatch resumes', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 100 });
+		const limiter = createRateLimiter({ minIntervalMs: 100 });
 		limiter.pause(2000);
 		// A shorter pause does not cut a longer one short.
 		limiter.pause(10);
@@ -186,7 +186,7 @@ describe('rate limiter', () => {
 	});
 
 	it('block rejects waiters already queued', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 1000 });
+		const limiter = createRateLimiter({ minIntervalMs: 1000 });
 		const spent = new Error('day budget spent');
 		await limiter.acquire();
 		const outcomes = [limiter.acquire(), limiter.acquire(1)].map((waiter) =>
@@ -212,7 +212,7 @@ describe('rate limiter', () => {
 	});
 
 	it('no timer is pending while the queue is empty', async () => {
-		const limiter = createRateLimiter({ maxPerWindow: 2, windowMs: 1000, minSpacingMs: 100 });
+		const limiter = createRateLimiter({ maxPerWindow: 2, windowMs: 1000, minIntervalMs: 100 });
 		const granted = acquireAll(limiter, 5);
 		expect(vi.getTimerCount()).toBe(1);
 		await vi.advanceTimersByTimeAsync(10_000);
@@ -233,7 +233,7 @@ describe('rate limiter', () => {
 		expect(setTimer).toHaveBeenCalledTimes(1);
 
 		// A pause set while a turn is pending re-arms the one timer for the new mark.
-		const spaced = createRateLimiter({ minSpacingMs: 100 });
+		const spaced = createRateLimiter({ minIntervalMs: 100 });
 		const turns = acquireAll(spaced, 2);
 		spaced.pause(3000);
 		expect(vi.getTimerCount()).toBe(1);
@@ -241,19 +241,19 @@ describe('rate limiter', () => {
 		expect(turns).toEqual([1_005_000, 1_008_000]);
 	});
 
-	it('neither maxPerWindow nor minSpacingMs throws ConfigError', () => {
+	it('neither maxPerWindow nor minIntervalMs throws ConfigError', () => {
 		expect(() => createRateLimiter({})).toThrow(ConfigError);
 		expect(() => createRateLimiter({ windowMs: 1000 })).toThrow(ConfigError);
-		expect(() => createRateLimiter({ minSpacingMs: 0 })).toThrow(ConfigError);
+		expect(() => createRateLimiter({ minIntervalMs: 0 })).toThrow(ConfigError);
 		expect(() => createRateLimiter({ maxPerWindow: 0 })).toThrow(ConfigError);
 		expect(() => createRateLimiter({ maxPerWindow: 2.5 })).toThrow(ConfigError);
 		expect(() => createRateLimiter({ maxPerWindow: 5, windowMs: 0 })).toThrow(ConfigError);
-		expect(() => createRateLimiter({ minSpacingMs: -1 })).toThrow(ConfigError);
+		expect(() => createRateLimiter({ minIntervalMs: -1 })).toThrow(ConfigError);
 	});
 
 	it('two limiters are independent', async () => {
-		const one = createRateLimiter({ minSpacingMs: 1000 });
-		const two = createRateLimiter({ minSpacingMs: 1000 });
+		const one = createRateLimiter({ minIntervalMs: 1000 });
+		const two = createRateLimiter({ minIntervalMs: 1000 });
 		one.pause(60_000);
 		one.block(Date.now() + 60_000, new Error('spent'));
 		const granted = acquireAll(two, 1);
@@ -262,7 +262,7 @@ describe('rate limiter', () => {
 		expect(two.blockedUntil()).toBe(0);
 	});
 	it('a system clock set back does not stall spacing', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 100 });
+		const limiter = createRateLimiter({ minIntervalMs: 100 });
 		await limiter.acquire();
 		vi.setSystemTime(Date.now() - 3_600_000);
 		let granted = false;
@@ -288,7 +288,7 @@ describe('rate limiter', () => {
 	});
 
 	it('a system clock set back does not extend a pause or a block', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		const limiter = createRateLimiter({ minIntervalMs: 10 });
 		limiter.pause(1000);
 		limiter.block(
 			Date.now() + 5000,
@@ -313,7 +313,7 @@ describe('rate limiter', () => {
 	});
 
 	it('a system clock set forward ends a block: time spent asleep counts', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		const limiter = createRateLimiter({ minIntervalMs: 10 });
 		limiter.block(Date.now() + 3_600_000, new Error('quota'));
 		vi.setSystemTime(Date.now() + 3_600_000);
 		expect(limiter.blockedUntil()).toBe(0);
@@ -324,7 +324,7 @@ describe('rate limiter', () => {
 		// Put back before the fake timers are uninstalled, which restore the real object.
 		vi.stubGlobal('performance', undefined);
 		try {
-			const limiter = createRateLimiter({ minSpacingMs: 100 });
+			const limiter = createRateLimiter({ minIntervalMs: 100 });
 			await limiter.acquire();
 			vi.setSystemTime(Date.now() - 3_600_000);
 			let granted = false;
@@ -337,7 +337,7 @@ describe('rate limiter', () => {
 	});
 
 	it('a later, shorter block does not cut a longer one short', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		const limiter = createRateLimiter({ minIntervalMs: 10 });
 		const day = new Error('day quota');
 		const fallback = new Error('fallback');
 		limiter.block(Date.now() + 3_600_000, day);
@@ -351,7 +351,7 @@ describe('rate limiter', () => {
 	});
 
 	it('a pause longer than the longest platform timer sleeps on one timer instead of spinning', async () => {
-		const limiter = createRateLimiter({ minSpacingMs: 10 });
+		const limiter = createRateLimiter({ minIntervalMs: 10 });
 		const thirtyDays = 30 * 24 * 3_600_000;
 		limiter.pause(thirtyDays);
 		const armed = vi.spyOn(globalThis, 'setTimeout');
@@ -368,13 +368,13 @@ describe('rate limiter', () => {
 });
 
 describe('rate limiter figures that are no duration', () => {
-	it('refuses a windowMs or minSpacingMs that is NaN or infinite', () => {
+	it('refuses a windowMs or minIntervalMs that is NaN or infinite', () => {
 		for (const options of [
 			{ maxPerWindow: 5, windowMs: Number.NaN },
 			{ maxPerWindow: 5, windowMs: Number.POSITIVE_INFINITY },
-			{ minSpacingMs: Number.NaN },
-			{ minSpacingMs: Number.POSITIVE_INFINITY },
-			{ minSpacingMs: '100' as never },
+			{ minIntervalMs: Number.NaN },
+			{ minIntervalMs: Number.POSITIVE_INFINITY },
+			{ minIntervalMs: '100' as never },
 		]) {
 			expect(() => createRateLimiter(options)).toThrow(ConfigError);
 		}

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createMemoryCache } from '../../src/core/index';
-import { WikidataResponseError } from '../../src/wikidata/index';
+import { ParseError, createMemoryCache } from '../../src/core/internal';
 import { externalIdKey } from '../../src/wikidata/keys';
 import { WikimediaApiError } from '../../src/wikimedia/index';
 import { createHarness, errorBody, rejectionOf, searchHit, searchNone } from './helpers';
@@ -78,7 +77,7 @@ describe('the statement search answer', () => {
 		],
 		['an unfinished continuation', { continue: { gsroffset: 1 } }],
 	])('rejects for %s', async (_name, body) => {
-		expect(await rejectionOf(statementSearch(body))).toBeInstanceOf(WikidataResponseError);
+		expect(await rejectionOf(statementSearch(body))).toBeInstanceOf(ParseError);
 	});
 });
 
@@ -203,7 +202,7 @@ describe('findEntityByExternalId', () => {
 		await rejectionOf(harness.wikidata.findEntityByExternalId('P2850', APPLE_ID));
 		expect(await cache.peek(key)).toBeNull();
 		expect(await rejectionOf(harness.wikidata.findEntityByExternalId('P2850', APPLE_ID))).toBeInstanceOf(
-			WikidataResponseError,
+			ParseError,
 		);
 		expect(await cache.peek(key)).toBeNull();
 
@@ -285,7 +284,7 @@ describe('searchEntities', () => {
 		const harness = createHarness(() => ({ body: { success: 1 } }));
 		expect(
 			await rejectionOf(harness.wikidata.searchEntities('Example Artist', { language: 'en' })),
-		).toBeInstanceOf(WikidataResponseError);
+		).toBeInstanceOf(ParseError);
 		const empty = createHarness(() => ({ body: { search: [] } }));
 		expect(await empty.wikidata.searchEntities('Example Artist', { language: 'en' })).toEqual([]);
 	});

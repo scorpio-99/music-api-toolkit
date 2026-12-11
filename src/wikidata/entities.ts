@@ -1,10 +1,22 @@
-import { deepFreeze, type StaleAnswerEvent } from '../core/index';
-import { WIKIDATA_HOST, cachedRead, reportStale, requestOptions, type WikidataContext } from './context';
-import { WikidataResponseError } from './errors';
-import { editionOfSiteId, siteIdOfEdition } from './editions';
+import { chunksOf, deepFreeze, type StaleAnswerEvent } from '../core/internal';
+import { editionOfSiteId, siteIdOfEdition } from '../wikimedia/internal';
+import {
+	WIKIDATA_HOST,
+	cachedRead,
+	malformedAnswer,
+	reportStale,
+	requestOptions,
+	type WikidataContext,
+	type WikidataReadKind,
+} from './context';
 import { assertLanguage, assertQid, isWikidataQid } from './ids';
 import { labelKey, sitelinksKey } from './keys';
-import type { WikidataEntitySitelinks, WikidataReadOptions } from './types';
+import type {
+	WikidataEntitySitelinks,
+	WikidataLabelsOptions,
+	WikidataReadOptions,
+	WikidataSitelinksOptions,
+} from './types';
 
 /** The most ids `wbgetentities` takes from an anonymous client in one call. */
 const ENTITY_BATCH_SIZE = 50;
@@ -30,12 +42,6 @@ function uniqueQids(qids: readonly string[]): string[] {
 	return [...unique];
 }
 
-function chunksOf(ids: readonly string[], size: number): string[][] {
-	const chunks: string[][] = [];
-	for (let start = 0; start < ids.length; start += size) chunks.push(ids.slice(start, start + size));
-	return chunks;
-}
-
 /**
  * The entities of one `wbgetentities` answer by the id they were ASKED under. Per Wikibase
  * documentation a redirected (merged) item is answered under its target's id and names the
@@ -44,7 +50,7 @@ function chunksOf(ids: readonly string[], size: number): string[][] {
 function entitiesByAskedId(data: unknown): Map<string, EntityRecord> {
 	const entities = (data as { entities?: unknown } | null)?.entities;
 	if (typeof entities !== 'object' || entities === null) {
-		throw new WikidataResponseError('wikidata: the entity read answered without entities');
+		throw malformedAnswer('the entity read answered without entities');
 	}
 	const byId = new Map<string, EntityRecord>();
 	for (const [key, entity] of Object.entries(entities as Record<string, EntityRecord | null>)) {
@@ -70,6 +76,7 @@ function entitiesByAskedId(data: unknown): Map<string, EntityRecord> {
  */
 async function readPerItem<V>(
 	context: WikidataContext,
+	kind: WikidataReadKind,
 	ids: readonly string[],
 	keyOf: (id: string) => string,
 	options: WikidataReadOptions | undefined,
@@ -104,11 +111,15 @@ async function readPerItem<V>(
 	for (const id of fresh) {
 		// Answered from the cache; an entry that expired since the peek is asked for alone.
 		reads.push(
-			cachedRead<V>(batch, keyOf(id), async () => (await readChunk([id])).get(id) as V, options).then(
-				(value) => {
-					result[id] = value;
-				},
-			),
+			cachedRead<V>(
+				batch,
+				kind,
+				keyOf(id),
+				async () => (await readChunk([id])).get(id) as V,
+				options,
+			).then((value) => {
+				result[id] = value;
+			}),
 		);
 	}
 	for (const chunk of chunksOf(lacking, ENTITY_BATCH_SIZE)) {
@@ -121,7 +132,7 @@ async function readPerItem<V>(
 		}
 		for (const id of chunk) {
 			reads.push(
-				cachedRead<V>(batch, keyOf(id), async () => (await load()).get(id) as V, options).then(
+				cachedRead<V>(batch, kind, keyOf(id), async () => (await load()).get(id) as V, options).then(
 					(value) => {
 						result[id] = value;
 					},
@@ -153,8 +164,8 @@ function parseSitelinks(
 export async function getSitelinks(
 	context: WikidataContext,
 	qids: readonly string[],
-	options: WikidataReadOptions & { languages: readonly string[] | 'all' },
-): Promise<Record<string, WikidataEntitySitelinks | null>> {
+	options: WikidataSitelinksOptions,
+): Promise<Readonly<Record<string, WikidataEntitySitelinks | null>>> {
 	const ids = uniqueQids(qids);
 	const languages = options?.languages;
 	let sites: string[] | null = null;
@@ -173,6 +184,7 @@ export async function getSitelinks(
 
 	return readPerItem(
 		context,
+		'sitelinks',
 		ids,
 		(qid) => sitelinksKey(editions, qid),
 		options,
@@ -192,7 +204,7 @@ export async function getSitelinks(
 				// A real answer mentions every asked item, a deleted one as `missing`. Without
 				// the item the body is no statement about its articles.
 				if (entity === undefined) {
-					throw new WikidataResponseError(`wikidata: the sitelinks answer does not mention ${qid}`);
+					throw malformedAnswer(`the sitelinks answer does not mention ${qid}`);
 				}
 				answers.set(qid, 'missing' in entity ? null : parseSitelinks(entity, qid, siteSet));
 			}
@@ -204,8 +216,8 @@ export async function getSitelinks(
 export async function getLabels(
 	context: WikidataContext,
 	qids: readonly string[],
-	options: WikidataReadOptions & { languages: readonly string[] },
-): Promise<Record<string, string | null>> {
+	options: WikidataLabelsOptions,
+): Promise<Readonly<Record<string, string | null>>> {
 	const ids = uniqueQids(qids);
 	if (!Array.isArray(options?.languages) || options.languages.length === 0) {
 		throw new TypeError('wikidata: `languages` must be a non-empty array of language codes.');
@@ -216,6 +228,7 @@ export async function getLabels(
 
 	return readPerItem(
 		context,
+		'labels',
 		ids,
 		(qid) => labelKey(order, qid),
 		options,
@@ -236,7 +249,7 @@ export async function getLabels(
 			for (const qid of chunk) {
 				const entity = byId.get(qid);
 				if (entity === undefined) {
-					throw new WikidataResponseError(`wikidata: the labels answer does not mention ${qid}`);
+					throw malformedAnswer(`the labels answer does not mention ${qid}`);
 				}
 				let label: string | null = null;
 				for (const language of order) {

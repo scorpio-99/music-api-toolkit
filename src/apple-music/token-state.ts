@@ -1,4 +1,4 @@
-import { ConfigError, TimeoutError, withTimeout, type Logger } from '../core/index';
+import { ConfigError, TimeoutError, withTimeout, type Logger } from '../core/internal';
 import { ignoreRejection } from './callbacks';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 import type { AppleMusicTokenRequest, AppleMusicUnauthorizedEvent } from './options';

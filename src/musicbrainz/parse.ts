@@ -1,11 +1,11 @@
+import { isUuid } from '../core/internal';
 import type { MusicBrainzArtistUrlRelation } from './types';
 
-const MBID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WIKIDATA_ITEM_URL = /^https?:\/\/(?:www\.)?wikidata\.org\/(?:wiki|entity)\/(Q[1-9]\d*)$/;
 
 /** A MusicBrainz id: a UUID, in either letter case. */
 export function isMusicBrainzId(value: unknown): value is string {
-	return typeof value === 'string' && MBID_PATTERN.test(value);
+	return isUuid(value);
 }
 
 interface UrlLookupEntry {

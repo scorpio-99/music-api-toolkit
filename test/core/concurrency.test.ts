@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mapWithConcurrency } from '../../src/core/index';
+import { mapWithConcurrency } from '../../src/core/internal';
 import { deferred, flush, type Deferred } from './helpers';
 
 describe('mapWithConcurrency', () => {

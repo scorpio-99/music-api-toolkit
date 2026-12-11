@@ -76,11 +76,12 @@ function secretsOf(url: string): string[] {
 }
 
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 /** The UTF-8 bytes of `text`. Written out: `TextEncoder` is not a global on every runtime the
  *  library runs on. An unpaired surrogate is encoded as it stands, which no decoder accepts
  *  and which therefore matches nothing. */
-function utf8(text: string): number[] {
+export function utf8Bytes(text: string): number[] {
 	const bytes: number[] = [];
 	for (const character of text) {
 		const code = character.codePointAt(0) as number;
@@ -100,22 +101,36 @@ function utf8(text: string): number[] {
 	return bytes;
 }
 
-/** `text` in base64, standard alphabet, without padding. */
-function base64(text: string): string {
-	const bytes = utf8(text);
+/** `bytes` in base64, standard alphabet, without padding. */
+export function base64Encode(bytes: ArrayLike<number>): string {
+	return base64FromBytes(bytes, BASE64);
+}
+
+/** `bytes` in the URL-safe base64 alphabet (`-`, `_`) without padding: how a JWT segment is
+ *  written. */
+export function base64UrlEncode(bytes: ArrayLike<number>): string {
+	return base64FromBytes(bytes, BASE64_URL);
+}
+
+function base64FromBytes(bytes: ArrayLike<number>, alphabet: string): string {
 	let result = '';
 	for (let index = 0; index < bytes.length; index += 3) {
 		const first = bytes[index] as number;
-		const second = bytes[index + 1];
-		const third = bytes[index + 2];
-		result += BASE64.charAt(first >> 2);
-		result += BASE64.charAt(((first & 3) << 4) | ((second ?? 0) >> 4));
+		const second = index + 1 < bytes.length ? (bytes[index + 1] as number) : undefined;
+		const third = index + 2 < bytes.length ? (bytes[index + 2] as number) : undefined;
+		result += alphabet.charAt(first >> 2);
+		result += alphabet.charAt(((first & 3) << 4) | ((second ?? 0) >> 4));
 		if (second === undefined) break;
-		result += BASE64.charAt(((second & 15) << 2) | ((third ?? 0) >> 6));
+		result += alphabet.charAt(((second & 15) << 2) | ((third ?? 0) >> 6));
 		if (third === undefined) break;
-		result += BASE64.charAt(third & 63);
+		result += alphabet.charAt(third & 63);
 	}
 	return result;
+}
+
+/** `text` in base64, standard alphabet, without padding. */
+function base64(text: string): string {
+	return base64Encode(utf8Bytes(text));
 }
 
 function encoded(text: string): string {

@@ -1,21 +1,30 @@
 import {
-	ConfigError,
 	DEFAULT_TIMEOUT_MS,
 	RateLimitError,
 	TimeoutError,
-	assertUserAgent,
+	assertKnownFields,
+	configFailure,
+	type Fail,
 	createClock,
 	createQueueDeadline,
-	createUserAgent,
 	elapsedMs,
 	isQueueTicket,
+	isTimeoutError,
+	nonNegativeNumber,
+	optionalObject,
+	orDefault,
+	positiveNumber,
+	priorityRank,
+	queryString,
+	queueBound,
 	requestJson,
 	resolveFetch,
+	resolveUserAgent,
 	safeLogger,
+	shownValue,
 	type JsonResponse,
 	type QueueDeadline,
-	type UserAgentParts,
-} from '../core/index';
+} from '../core/internal';
 import {
 	WIKIMEDIA_PROVIDER,
 	classifyWikimediaResponse,
@@ -26,62 +35,11 @@ import {
 import { createWikimediaGate } from './gate';
 import type { WikimediaClient, WikimediaClientConfig, WikimediaReadOptions } from './types';
 
-function resolveUserAgent(userAgent: string | UserAgentParts): string {
-	if (typeof userAgent === 'object' && userAgent !== null) {
-		return createUserAgent(userAgent, WIKIMEDIA_PROVIDER);
-	}
-	return assertUserAgent(userAgent, WIKIMEDIA_PROVIDER);
-}
+const fail: Fail = configFailure(WIKIMEDIA_PROVIDER);
 
-const PRIORITIES: ReadonlySet<unknown> = new Set(['high', 'normal', 'low']);
-
-/** A per-request value: a call argument, so a wrong one is a `RangeError`. */
-function assertRequestTimeout(value: number): void {
-	if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-		throw new RangeError(
-			`${WIKIMEDIA_PROVIDER}: \`timeoutMs\` must be a positive number, got ${String(value)}.`,
-		);
-	}
-}
-
-/** A queue bound: a positive number, or `false` for none. */
-function isQueueBound(value: unknown): value is number | false {
-	return value === false || (typeof value === 'number' && value > 0 && !Number.isNaN(value));
-}
-
-function configError(message: string): ConfigError {
-	return new ConfigError(`${WIKIMEDIA_PROVIDER}: ${message}`, { provider: WIKIMEDIA_PROVIDER });
-}
-
-/** An option under a name the client does not read is a mistake the caller cannot see: the
- *  default would apply without a word. */
-function assertKnownFields(where: string, value: object, known: readonly string[]): void {
-	for (const field of Object.keys(value)) {
-		if (!known.includes(field)) {
-			throw configError(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
-		}
-	}
-}
-
-/** `value`, or `fallback` when it is left out. `null` is not "left out": it is refused, so a
- *  value that went missing on its way into the configuration does not pass as the default. */
-function orDefault<T>(name: string, value: T | null | undefined, fallback: T): T {
-	if (value === null) throw configError(`\`${name}\` must not be null; leave it out for the default.`);
-	return value === undefined ? fallback : value;
-}
-
-/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
-function optionalObject<T extends object>(
-	name: string,
-	value: T | undefined,
-	known: readonly string[],
-): T | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-		throw configError(`\`${name}\` must be an object, got ${value === null ? 'null' : typeof value}.`);
-	}
-	assertKnownFields(`${name}.`, value, known);
-	return value;
+/** A call argument: a wrong one is a `RangeError`. */
+function rangeFailure(message: string): never {
+	throw new RangeError(`${WIKIMEDIA_PROVIDER}: ${message}`);
 }
 
 const CONFIG_FIELDS = [
@@ -90,9 +48,7 @@ const CONFIG_FIELDS = [
 	'logger',
 	'timeoutMs',
 	'limits',
-	'retry',
-	'maxCooldownWaitMs',
-	'maxCooldownMs',
+	'throttle',
 	'slowRequest',
 	'maxQueueMs',
 	'stallBreaker',
@@ -106,14 +62,7 @@ const LIMIT_FIELDS = [
 	'requestsPerMinute',
 	'maxConcurrent',
 ];
-const RETRY_FIELDS = ['baseDelayMs', 'maxDelayMs'];
 const SLOW_REQUEST_FIELDS = ['thresholdMs', 'pauseMs'];
-
-function queryString(params: Record<string, string>): string {
-	return Object.entries(params)
-		.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`)
-		.join('&');
-}
 
 /**
  * The one client for every Wikimedia host. Create ONE per process and hand it to every module
@@ -122,64 +71,56 @@ function queryString(params: Record<string, string>): string {
  */
 export function createWikimediaClient(config: WikimediaClientConfig): WikimediaClient {
 	if (typeof config !== 'object' || config === null) {
-		throw configError('the configuration must be an object with a `userAgent`.');
+		fail('the configuration must be an object with a `userAgent`.');
 	}
-	assertKnownFields('', config, CONFIG_FIELDS);
-	const userAgent = resolveUserAgent(config.userAgent);
+	assertKnownFields(fail, '', config, CONFIG_FIELDS);
+	const userAgent = resolveUserAgent(config.userAgent, WIKIMEDIA_PROVIDER);
 	const fetch = resolveFetch(config.fetch, WIKIMEDIA_PROVIDER);
 	const logger = safeLogger(config.logger);
-	const defaultTimeoutMs = orDefault('timeoutMs', config.timeoutMs, DEFAULT_TIMEOUT_MS);
-	if (typeof defaultTimeoutMs !== 'number' || !Number.isFinite(defaultTimeoutMs) || defaultTimeoutMs <= 0) {
-		throw configError(`\`timeoutMs\` must be a positive number, got ${String(defaultTimeoutMs)}.`);
-	}
+	const defaultTimeoutMs = positiveNumber(
+		fail,
+		'timeoutMs',
+		orDefault(fail, 'timeoutMs', config.timeoutMs, DEFAULT_TIMEOUT_MS),
+	);
+	const defaultMaxQueueMs = queueBound(
+		fail,
+		'maxQueueMs',
+		orDefault(fail, 'maxQueueMs', config.maxQueueMs, false),
+	);
 
-	const defaultMaxQueueMs = orDefault<number | false>('maxQueueMs', config.maxQueueMs, false);
-	if (!isQueueBound(defaultMaxQueueMs)) {
-		throw configError(
-			`\`maxQueueMs\` must be a positive number or false, got ${String(defaultMaxQueueMs)}.`,
-		);
-	}
-
-	const limits = optionalObject('limits', config.limits, LIMIT_FIELDS);
-	const retry = optionalObject('retry', config.retry, RETRY_FIELDS);
+	const limits = optionalObject(fail, 'limits', config.limits, LIMIT_FIELDS);
 	const slowRequest =
 		config.slowRequest === false
 			? false
-			: optionalObject('slowRequest', config.slowRequest, SLOW_REQUEST_FIELDS);
+			: optionalObject(fail, 'slowRequest', config.slowRequest, SLOW_REQUEST_FIELDS);
 
 	const slowThresholdMs =
 		slowRequest === false
 			? undefined
-			: orDefault('slowRequest.thresholdMs', slowRequest?.thresholdMs, 1_000);
+			: nonNegativeNumber(
+					fail,
+					'slowRequest.thresholdMs',
+					orDefault(fail, 'slowRequest.thresholdMs', slowRequest?.thresholdMs, 1_000),
+				);
 	const slowPauseMs =
-		slowRequest === false ? 0 : orDefault('slowRequest.pauseMs', slowRequest?.pauseMs, 5_000);
-	if (
-		slowThresholdMs !== undefined &&
-		(typeof slowThresholdMs !== 'number' || !Number.isFinite(slowThresholdMs) || slowThresholdMs < 0)
-	) {
-		throw configError(
-			`\`slowRequest.thresholdMs\` must be a non-negative number, got ${String(slowThresholdMs)}.`,
-		);
-	}
-	if (typeof slowPauseMs !== 'number' || !Number.isFinite(slowPauseMs) || slowPauseMs < 0) {
-		throw configError(
-			`\`slowRequest.pauseMs\` must be a non-negative number, got ${String(slowPauseMs)}.`,
-		);
-	}
+		slowRequest === false
+			? 0
+			: nonNegativeNumber(
+					fail,
+					'slowRequest.pauseMs',
+					orDefault(fail, 'slowRequest.pauseMs', slowRequest?.pauseMs, 5_000),
+				);
 
 	const gate = createWikimediaGate({
-		actionConcurrency: orDefault('limits.actionConcurrency', limits?.actionConcurrency, 1),
-		restConcurrency: orDefault('limits.restConcurrency', limits?.restConcurrency, 2),
-		metricsConcurrency: orDefault('limits.metricsConcurrency', limits?.metricsConcurrency, 1),
-		minIntervalMs: orDefault('limits.minIntervalMs', limits?.minIntervalMs, 250),
-		requestsPerSecond: orDefault('limits.requestsPerSecond', limits?.requestsPerSecond, 4),
-		requestsPerMinute: orDefault('limits.requestsPerMinute', limits?.requestsPerMinute, 180),
-		maxConcurrent: orDefault('limits.maxConcurrent', limits?.maxConcurrent, false),
-		retryBaseDelayMs: orDefault('retry.baseDelayMs', retry?.baseDelayMs, 5_000),
-		retryMaxDelayMs: orDefault('retry.maxDelayMs', retry?.maxDelayMs, 60_000),
-		maxCooldownWaitMs: orDefault('maxCooldownWaitMs', config.maxCooldownWaitMs, 10_000),
-		maxCooldownMs: orDefault('maxCooldownMs', config.maxCooldownMs, 300_000),
-		stallBreaker: orDefault('stallBreaker', config.stallBreaker, undefined),
+		actionConcurrency: orDefault(fail, 'limits.actionConcurrency', limits?.actionConcurrency, 1),
+		restConcurrency: orDefault(fail, 'limits.restConcurrency', limits?.restConcurrency, 2),
+		metricsConcurrency: orDefault(fail, 'limits.metricsConcurrency', limits?.metricsConcurrency, 1),
+		minIntervalMs: orDefault(fail, 'limits.minIntervalMs', limits?.minIntervalMs, 250),
+		requestsPerSecond: orDefault(fail, 'limits.requestsPerSecond', limits?.requestsPerSecond, 4),
+		requestsPerMinute: orDefault(fail, 'limits.requestsPerMinute', limits?.requestsPerMinute, 180),
+		maxConcurrent: orDefault(fail, 'limits.maxConcurrent', limits?.maxConcurrent, false),
+		throttle: orDefault(fail, 'throttle', config.throttle, undefined),
+		stallBreaker: orDefault(fail, 'stallBreaker', config.stallBreaker, undefined),
 	});
 	const clock = createClock();
 
@@ -205,7 +146,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		} catch (error) {
 			// The transport's timeout message names no host, and the host is what tells a
 			// throttled Wikidata from a hanging REST endpoint in a log.
-			if (error instanceof TimeoutError) {
+			if (isTimeoutError(error)) {
 				throw new TimeoutError(
 					`${WIKIMEDIA_PROVIDER}: no complete answer from ${target.host} within ${timeoutMs} ms`,
 					{ provider: WIKIMEDIA_PROVIDER, timeoutMs, cause: error },
@@ -243,24 +184,23 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 			throw new TypeError(`${WIKIMEDIA_PROVIDER}: the options of a request must be an object.`);
 		}
 		// `null` is not "left out": only a missing value takes the default.
-		const timeoutMs = options?.timeoutMs === undefined ? defaultTimeoutMs : options.timeoutMs;
-		assertRequestTimeout(timeoutMs);
-		const priority = options?.priority === undefined ? 'normal' : options.priority;
-		if (!PRIORITIES.has(priority)) {
-			throw new TypeError(`${WIKIMEDIA_PROVIDER}: \`priority\` must be "high", "normal" or "low".`);
-		}
+		const timeoutMs = positiveNumber(
+			rangeFailure,
+			'timeoutMs',
+			options?.timeoutMs === undefined ? defaultTimeoutMs : options.timeoutMs,
+		);
+		const priority = priorityRank(options?.priority, WIKIMEDIA_PROVIDER);
 		const ticket = options?.ticket;
 		if (ticket !== undefined && !isQueueTicket(ticket)) {
 			throw new TypeError(
 				`${WIKIMEDIA_PROVIDER}: \`ticket\` must be a ticket from \`createQueueTicket\`.`,
 			);
 		}
-		const maxQueueMs = options?.maxQueueMs === undefined ? defaultMaxQueueMs : options.maxQueueMs;
-		if (!isQueueBound(maxQueueMs)) {
-			throw new RangeError(
-				`${WIKIMEDIA_PROVIDER}: \`maxQueueMs\` must be a positive number or false, got ${String(maxQueueMs)}.`,
-			);
-		}
+		const maxQueueMs = queueBound(
+			rangeFailure,
+			'maxQueueMs',
+			options?.maxQueueMs === undefined ? defaultMaxQueueMs : options.maxQueueMs,
+		);
 		// Started when the request is asked for: every wait on the way to the wire counts.
 		const deadline: QueueDeadline | undefined =
 			maxQueueMs === false
@@ -309,7 +249,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		);
 	}
 
-	async function getJson<T>(url: string, options?: WikimediaReadOptions): Promise<T | null> {
+	async function getJson<T = unknown>(url: string, options?: WikimediaReadOptions): Promise<T | null> {
 		const target = parseWikimediaUrl(url);
 		if (target === null) {
 			throw new TypeError(
@@ -319,9 +259,9 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		return (await request(target, options, false)) as T | null;
 	}
 
-	async function action<T>(
+	async function action<T = unknown>(
 		host: string,
-		params: Record<string, string>,
+		params: Readonly<Record<string, string>>,
 		options?: WikimediaReadOptions,
 	): Promise<T> {
 		if (typeof host !== 'string' || !isWikimediaHost(host)) {
@@ -337,7 +277,7 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		for (const [name, value] of Object.entries(params)) {
 			if (typeof value !== 'string') {
 				throw new TypeError(
-					`${WIKIMEDIA_PROVIDER}: the parameter \`${name}\` must be a string, got ${value === null ? 'null' : typeof value}.`,
+					`${WIKIMEDIA_PROVIDER}: the parameter \`${name}\` must be a string, got ${shownValue(value)}.`,
 				);
 			}
 		}

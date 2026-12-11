@@ -1,5 +1,6 @@
-import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/index';
-import { isWikidataQid, wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../wikidata/index';
+import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/internal';
+import { isWikidataQid } from '../wikidata/index';
+import { wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../wikimedia/index';
 import { DEFAULT_IDENTITY_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
 import { getArticleTitles } from './articles';
 import { APPLE_ARTIST_ID_PROPERTY, readOptionsOf, type IdentityContext } from './context';

@@ -7,7 +7,7 @@ import {
 	TimeoutError,
 	createStallBreaker,
 	isStallError,
-} from '../../src/core/index';
+} from '../../src/core/internal';
 
 const stall = (): Promise<never> => Promise.reject(new TimeoutError('slow', { timeoutMs: 5 }));
 const lost = (): Promise<never> => Promise.reject(new NetworkError('reset'));

@@ -1,4 +1,4 @@
-import { ConfigError } from '../core/index';
+import { ConfigError } from '../core/internal';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 
 /** The longest lifetime (`exp − iat`) of a developer token, about six months; per Apple

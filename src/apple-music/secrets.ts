@@ -1,4 +1,4 @@
-import { redactText, type Logger } from '../core/index';
+import { redactText, type Logger } from '../core/internal';
 import { ignoreRejection } from './callbacks';
 
 /** Tokens remembered at most. A client holds one at a time; the older ones are kept because an

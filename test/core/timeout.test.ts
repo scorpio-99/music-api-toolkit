@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_TIMEOUT_MS, MAX_TIMER_MS, TimeoutError, sleep, withTimeout } from '../../src/core/index';
+import { DEFAULT_TIMEOUT_MS, MAX_TIMER_MS, TimeoutError, sleep, withTimeout } from '../../src/core/internal';
 import { deferred } from './helpers';
 
 describe('timeout', () => {

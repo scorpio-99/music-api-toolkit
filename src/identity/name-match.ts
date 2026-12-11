@@ -1,4 +1,4 @@
-import { deepFreeze, foldName, neverStale } from '../core/index';
+import { deepFreeze, foldName, neverStale } from '../core/internal';
 import { isMusicBrainzId } from '../musicbrainz/index';
 import { isWikidataQid, wikidataStringOf, type WikidataReadOptions } from '../wikidata/index';
 import {

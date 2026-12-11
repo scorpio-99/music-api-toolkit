@@ -1,4 +1,4 @@
-import { redactUrl, type Logger } from '../core/index';
+import { redactUrl, type Logger } from '../core/internal';
 import { APPLE_MUSIC_DEFAULT_TRACK_PAGES, APPLE_MUSIC_MAX_PAGES } from './options';
 import type { AppleMusicCollectOptions, AppleMusicReadOptions, AppleMusicTracksOptions } from './options';
 import { withCallTicket, type Query, type Transport } from './transport';

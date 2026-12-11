@@ -23,13 +23,13 @@ export interface Clock {
  * accumulated instead, which still never runs backwards.
  */
 export function createClock(): Clock {
-	const source = typeof performance !== 'undefined' && typeof performance.now === 'function';
+	const hasMonotonic = typeof performance !== 'undefined' && typeof performance.now === 'function';
 	let lastWall = Date.now();
 	let accumulated = 0;
 	return {
 		now(): Instant {
 			const wall = Date.now();
-			if (source) return { wall, mono: (performance as { now(): number }).now() };
+			if (hasMonotonic) return { wall, mono: (performance as { now(): number }).now() };
 			if (wall > lastWall) accumulated += wall - lastWall;
 			lastWall = wall;
 			return { wall, mono: accumulated };

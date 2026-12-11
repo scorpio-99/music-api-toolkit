@@ -1,4 +1,5 @@
 import { createClock, remainingMs, type Countdown } from './clock';
+import { assertKnownFields, configFailure } from './config';
 import { ConfigError } from './errors';
 import { resolvePlace, type QueuePlace } from './queue';
 import { MAX_TIMER_MS } from './timeout';
@@ -32,7 +33,7 @@ export interface SemaphoreOptions {
 	 *  gets the next free slot, whatever waits above it. Default `DEFAULT_AGING_MS` (10 000 ms);
 	 *  a positive number, or `false` for strict priority (a task of a lower priority then waits
 	 *  for as long as higher ones keep arriving). */
-	agingMs?: number | false;
+	agingMs?: number | false | undefined;
 }
 
 interface Waiter {
@@ -53,8 +54,11 @@ export function createSemaphore(concurrency: number, options?: SemaphoreOptions)
 	if (!Number.isInteger(concurrency) || concurrency < 1) {
 		throw new ConfigError(`\`concurrency\` must be a positive integer, got ${String(concurrency)}.`);
 	}
-	if (options !== undefined && (typeof options !== 'object' || options === null)) {
-		throw new ConfigError('the semaphore options must be an object.');
+	if (options !== undefined) {
+		if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+			throw new ConfigError('the semaphore options must be an object.');
+		}
+		assertKnownFields(configFailure(), '', options, ['agingMs']);
 	}
 	const agingMs = resolveAgingMs(options?.agingMs, '');
 

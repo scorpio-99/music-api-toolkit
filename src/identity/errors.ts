@@ -1,4 +1,4 @@
-import { MusicApiError, type MusicApiErrorOptions } from '../core/index';
+import { MusicApiError, type MusicApiErrorOptions } from '../core/internal';
 
 export interface IdentityResponseErrorOptions extends MusicApiErrorOptions {
 	/** The host whose answer it was, for a log line. */

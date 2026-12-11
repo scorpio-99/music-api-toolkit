@@ -1,6 +1,5 @@
-import { WikimediaApiError } from '../wikimedia/index';
-import { WIKIDATA_HOST, requestOptions, cachedRead, type WikidataContext } from './context';
-import { WikidataResponseError } from './errors';
+import { isWikimediaApiError } from '../wikimedia/index';
+import { WIKIDATA_HOST, cachedRead, malformedAnswer, requestOptions, type WikidataContext } from './context';
 import { assertProperty, assertQid, isWikidataQid } from './ids';
 import { claimsKey } from './keys';
 import type { WikidataClaim, WikidataReadOptions } from './types';
@@ -80,11 +79,12 @@ export async function getClaims(
 	qid: string,
 	property: string,
 	options?: WikidataReadOptions,
-): Promise<WikidataClaim[]> {
+): Promise<readonly WikidataClaim[]> {
 	assertQid(qid);
 	assertProperty(property);
-	return cachedRead(
+	return cachedRead<readonly WikidataClaim[]>(
 		context,
+		'claims',
 		claimsKey(qid, property),
 		async () => {
 			let data: unknown;
@@ -97,12 +97,12 @@ export async function getClaims(
 				);
 			} catch (error) {
 				// The one error body that IS a statement about the item: it does not exist.
-				if (error instanceof WikimediaApiError && error.code === NO_SUCH_ENTITY) return [];
+				if (isWikimediaApiError(error, NO_SUCH_ENTITY)) return [];
 				throw error;
 			}
 			const claims = (data as { claims?: unknown } | null)?.claims;
 			if (typeof claims !== 'object' || claims === null) {
-				throw new WikidataResponseError(`wikidata: the claims answer for ${qid} carries no claims`);
+				throw malformedAnswer(`the claims answer for ${qid} carries no claims`);
 			}
 			return rankedClaims((claims as Record<string, unknown>)[property]);
 		},

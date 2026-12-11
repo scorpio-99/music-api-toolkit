@@ -8,7 +8,7 @@ import {
 	wrapWithStaleOnError,
 	type StaleAnswerEvent,
 	type StaleOnErrorWrapOptions,
-} from '../../src/core/index';
+} from '../../src/core/internal';
 
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.parse('2030-01-01T00:00:00Z');
@@ -78,6 +78,8 @@ describe('wrapWithStaleOnError', () => {
 		): Promise<T> {
 			return wrapWithStaleOnError(cache, 'k', HOUR, fetcher, {
 				maxStaleMs: 24 * HOUR,
+				provider: 'test',
+				kind: 'thing',
 				onStale: (event) => events.push(event),
 				...options,
 			});
@@ -109,8 +111,12 @@ describe('wrapWithStaleOnError', () => {
 		// The refresh joined the plain read's request; under 'reads' its failure surfaces.
 		await expect(refresh).rejects.toBe(failure);
 		await expect(second).resolves.toEqual(['x']);
-		expect(events).toEqual([{ key: 'k', ageMs: 2 * HOUR, error: failure }]);
-		expect(otherEvents).toEqual([{ key: 'k', ageMs: 2 * HOUR, error: failure }]);
+		expect(events).toEqual([
+			{ provider: 'test', kind: 'thing', key: 'k', ageMs: 2 * HOUR, error: failure },
+		]);
+		expect(otherEvents).toEqual([
+			{ provider: 'test', kind: 'thing', key: 'k', ageMs: 2 * HOUR, error: failure },
+		]);
 	});
 
 	it('a plain read that joins a failing refresh is still answered from the copy', async () => {
@@ -132,7 +138,9 @@ describe('wrapWithStaleOnError', () => {
 		const { read, events } = await seeded(['x']);
 		vi.setSystemTime(NOW + 2 * HOUR);
 		await expect(read(down, { staleOnError: 'reads' })).resolves.toEqual(['x']);
-		expect(events).toEqual([{ key: 'k', ageMs: 2 * HOUR, error: failure }]);
+		expect(events).toEqual([
+			{ provider: 'test', kind: 'thing', key: 'k', ageMs: 2 * HOUR, error: failure },
+		]);
 		await expect(read(down, { staleOnError: 'reads', refresh: true })).rejects.toBe(failure);
 		expect(events).toHaveLength(1);
 	});
@@ -230,7 +238,7 @@ describe('wrapWithStaleOnError', () => {
 
 	it('passes the other wrap options through', async () => {
 		const cache = createMemoryCache();
-		const options = { staleOnError: 'reads', maxStaleMs: HOUR } as const;
+		const options = { staleOnError: 'reads', maxStaleMs: HOUR, provider: 'test', kind: 'thing' } as const;
 		await wrapWithStaleOnError(cache, 'short', HOUR, async () => 'v', { ...options, ttlFor: () => 1000 });
 		vi.setSystemTime(NOW + 1001);
 		const fetcher = vi.fn(async () => 'w');

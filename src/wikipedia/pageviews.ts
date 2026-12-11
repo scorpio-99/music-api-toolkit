@@ -1,4 +1,4 @@
-import { deepFreeze, wrapWithStaleOnError } from '../core/index';
+import { deepFreeze, wrapWithStaleOnError } from '../core/internal';
 import { articleId, normalizeArticle, pageviewTitleSegment } from './article';
 import { callReadOf, type WikipediaCallRead, type WikipediaContext } from './context';
 import { WikipediaResponseError } from './errors';
@@ -158,6 +158,8 @@ async function readSeries(
 			refresh: call.refresh,
 			staleOnError: context.staleOnError,
 			maxStaleMs: context.ttl.maxStaleMs,
+			provider: 'wikipedia',
+			kind: 'pageviews',
 			// "No data for this title" is no evidence once the source cannot be asked.
 			isMiss: (stored) => stored.points.length === 0,
 			onStale: context.onStale,
@@ -194,6 +196,8 @@ function readTotal(
 			refresh: call.refresh,
 			staleOnError: context.staleOnError,
 			maxStaleMs: context.ttl.maxStaleMs,
+			provider: 'wikipedia',
+			kind: 'pageview-total',
 			isMiss: (stored) => stored === 0,
 			onStale: context.onStale,
 		},

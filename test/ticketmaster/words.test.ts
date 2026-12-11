@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foldName } from '../../src/core/index';
+import { foldName } from '../../src/core/internal';
 import {
 	TICKETMASTER_TRIBUTE_PATTERN,
 	collapseTicketmasterUpsells,

@@ -1,4 +1,4 @@
-import { foldName } from '../core/index';
+import { foldName } from '../core/internal';
 import { wordIndexOf } from './words';
 import type { TicketmasterGenreLabels } from './model';
 

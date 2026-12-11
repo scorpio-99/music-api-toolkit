@@ -210,9 +210,9 @@ describe('headers', () => {
 				createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, limits: { requestsPerSecond } }),
 			).toThrow(ConfigError);
 		}
-		expect(() => createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, maxCooldownMs: -1 })).toThrow(
-			ConfigError,
-		);
+		expect(() =>
+			createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, throttle: { maxPauseMs: -1 } }),
+		).toThrow(ConfigError);
 	});
 
 	it('names the module on a configuration error', () => {
@@ -355,23 +355,30 @@ describe('configuration: what is refused instead of ignored', () => {
 		}
 	});
 
-	it('refuses an option it does not read, at the top and inside limits, retry and slowRequest', () => {
+	it('refuses an option it does not read, at the top and inside limits, throttle and slowRequest', () => {
 		const base = { userAgent: TEST_USER_AGENT, fetch };
 		expect(messageOf({ ...base, backoff: { baseMs: 1, maxMs: 1 } })).toBe(
-			'wikimedia: unknown option `backoff`; the options are userAgent, fetch, logger, timeoutMs, limits, retry, maxCooldownWaitMs, maxCooldownMs, slowRequest, maxQueueMs, stallBreaker.',
+			'wikimedia: unknown option `backoff`; the options are userAgent, fetch, logger, timeoutMs, limits, throttle, slowRequest, maxQueueMs, stallBreaker.',
 		);
 		expect(messageOf({ ...base, limits: { requestPerSecond: 2 } })).toContain(
 			'unknown option `limits.requestPerSecond`',
 		);
-		expect(messageOf({ ...base, retry: { baseMs: 1 } })).toContain('unknown option `retry.baseMs`');
-		expect(messageOf({ ...base, retry: { attempts: 3 } })).toContain('unknown option `retry.attempts`');
+		expect(messageOf({ ...base, retry: { baseDelayMs: 1 } })).toContain('unknown option `retry`');
+		expect(messageOf({ ...base, maxCooldownMs: 1 })).toContain('unknown option `maxCooldownMs`');
+		expect(messageOf({ ...base, throttle: { baseMs: 1 } })).toContain('unknown option `throttle.baseMs`');
+		expect(messageOf({ ...base, throttle: { attempts: 3 } })).toContain(
+			'unknown option `throttle.attempts`',
+		);
 		expect(messageOf({ ...base, slowRequest: { threshold: 1 } })).toContain(
 			'unknown option `slowRequest.threshold`',
 		);
-		expect(messageOf({ ...base, limits: 5 })).toBe('wikimedia: `limits` must be an object, got number.');
-		expect(messageOf({ ...base, retry: null })).toBe('wikimedia: `retry` must be an object, got null.');
+		expect(messageOf({ ...base, limits: 5 })).toBe('wikimedia: `limits` must be an object, got 5.');
+		expect(messageOf({ ...base, throttle: null })).toBe(
+			'wikimedia: `throttle` must not be null; leave it out for the default.',
+		);
+		expect(messageOf({ ...base, throttle: 5 })).toBe('wikimedia: `throttle` must be an object.');
 		expect(messageOf({ ...base, slowRequest: true })).toBe(
-			'wikimedia: `slowRequest` must be an object, got boolean.',
+			'wikimedia: `slowRequest` must be an object, got true.',
 		);
 	});
 
@@ -381,7 +388,7 @@ describe('configuration: what is refused instead of ignored', () => {
 			'wikimedia: `timeoutMs` must be a positive number, got 0.',
 		);
 		expect(messageOf({ ...base, timeoutMs: '5' })).toBe(
-			'wikimedia: `timeoutMs` must be a positive number, got 5.',
+			'wikimedia: `timeoutMs` must be a positive number, got string.',
 		);
 		expect(messageOf({ ...base, limits: { requestsPerSecond: 0 } })).toBe(
 			'wikimedia: `limits.requestsPerSecond` must be a positive integer or false, got 0.',
@@ -389,11 +396,11 @@ describe('configuration: what is refused instead of ignored', () => {
 		expect(messageOf({ ...base, limits: { minIntervalMs: -1 } })).toBe(
 			'wikimedia: `limits.minIntervalMs` must be a non-negative number, got -1.',
 		);
-		expect(messageOf({ ...base, retry: { baseDelayMs: -1 } })).toBe(
-			'wikimedia: `retry.baseDelayMs` must be a non-negative number, got -1.',
+		expect(messageOf({ ...base, throttle: { baseDelayMs: -1 } })).toBe(
+			'wikimedia: `throttle.baseDelayMs` must be a non-negative number, got -1.',
 		);
-		expect(messageOf({ ...base, retry: { maxDelayMs: Number.NaN } })).toBe(
-			'wikimedia: `retry.maxDelayMs` must be a non-negative number, got NaN.',
+		expect(messageOf({ ...base, throttle: { maxDelayMs: Number.NaN } })).toBe(
+			'wikimedia: `throttle.maxDelayMs` must be a non-negative number, got NaN.',
 		);
 		expect(messageOf({ ...base, slowRequest: { thresholdMs: -1 } })).toBe(
 			'wikimedia: `slowRequest.thresholdMs` must be a non-negative number, got -1.',
@@ -403,22 +410,22 @@ describe('configuration: what is refused instead of ignored', () => {
 		);
 	});
 
-	it('refuses maxCooldownMs 0, which would switch every pause off', () => {
-		expect(messageOf({ userAgent: TEST_USER_AGENT, fetch, maxCooldownMs: 0 })).toBe(
-			'wikimedia: `maxCooldownMs` must be a positive number, got 0.',
+	it('refuses throttle.maxPauseMs 0, which would switch every pause off', () => {
+		expect(messageOf({ userAgent: TEST_USER_AGENT, fetch, throttle: { maxPauseMs: 0 } })).toBe(
+			'wikimedia: `throttle.maxPauseMs` must be a positive number, got 0.',
 		);
 		expect(() =>
-			createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, maxCooldownMs: 1 }),
+			createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, throttle: { maxPauseMs: 1 } }),
 		).not.toThrow();
 		// The tolerated WAIT may be 0: it only decides between waiting and failing fast.
 		expect(() =>
-			createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, maxCooldownWaitMs: 0 }),
+			createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, throttle: { maxWaitMs: 0 } }),
 		).not.toThrow();
 	});
 });
 
-describe('retry: the pause after a throttle answer that names no Retry-After', () => {
-	it('starts at retry.baseDelayMs and doubles up to retry.maxDelayMs', async () => {
+describe('throttle: the pause after a throttle answer that names no Retry-After', () => {
+	it('starts at throttle.baseDelayMs and doubles up to throttle.maxDelayMs', async () => {
 		vi.setSystemTime(0);
 		const recorded = recordingFetch((_url, index) => (index < 2 ? { status: 503 } : { body: {} }));
 		const client = createWikimediaClient({
@@ -426,7 +433,7 @@ describe('retry: the pause after a throttle answer that names no Retry-After', (
 			fetch: recorded.fetch,
 			slowRequest: false,
 			limits: { minIntervalMs: 0, requestsPerSecond: 1_000 },
-			retry: { baseDelayMs: 2_000, maxDelayMs: 3_000 },
+			throttle: { baseDelayMs: 2_000, maxDelayMs: 3_000 },
 		});
 		await rejectionOf(client.getJson(REST_URL));
 		const second = settle(client.getJson(REST_URL));
@@ -569,11 +576,9 @@ describe('invalid input that used to pass', () => {
 		const fetch = recordingFetch().fetch;
 		for (const config of [
 			{ timeoutMs: null },
-			{ maxCooldownWaitMs: null },
-			{ maxCooldownMs: null },
+			{ throttle: null },
 			{ limits: { requestsPerSecond: null } },
 			{ limits: { actionConcurrency: null } },
-			{ retry: { baseDelayMs: null } },
 			{ slowRequest: { thresholdMs: null } },
 		]) {
 			let error: unknown;

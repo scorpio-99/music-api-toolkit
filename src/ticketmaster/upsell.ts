@@ -1,4 +1,4 @@
-import { foldName } from '../core/index';
+import { foldName } from '../core/internal';
 import { eventLocalDay } from './dates';
 import type { TicketmasterCollapseUpsellOptions, TicketmasterEvent, TicketmasterEventPackage } from './model';
 import { hasWordCharacter, patternMatches, wordIndexOf } from './words';

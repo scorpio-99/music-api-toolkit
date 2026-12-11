@@ -1,72 +1,57 @@
-import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/index';
+import {
+	DAY_MS,
+	assertKnownFields,
+	configFailure,
+	type Fail,
+	nonNegativeNumber,
+	optionalObject,
+	orDefault,
+	resolveCache,
+	resolveStaleOnError,
+	safeLogger,
+} from '../core/internal';
 import { getClaims } from './claims';
-import type { WikidataContext } from './context';
+import { WIKIDATA_PROVIDER, type WikidataContext } from './context';
 import { getLabels, getSitelinks } from './entities';
 import { getGenres } from './genres';
 import { findEntityByExternalId, searchEntities } from './search';
 import type { WikidataClient, WikidataClientConfig } from './types';
 
-const DEFAULT_READS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-const DEFAULT_MAX_STALE_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_READS_TTL_MS = 7 * DAY_MS;
+const DEFAULT_MAX_STALE_MS = 30 * DAY_MS;
 
 const CONFIG_FIELDS: readonly string[] = ['wikimedia', 'cache', 'logger', 'ttl', 'staleOnError', 'onStale'];
 const TTL_FIELDS: readonly string[] = ['readsMs', 'maxStaleMs'];
 
-function fail(message: string): never {
-	throw new ConfigError(`wikidata: ${message}`, { provider: 'wikidata' });
-}
-
-/** An option under a name the client does not read is a mistake the caller cannot see: the
- *  default would apply without a word. */
-function assertKnownFields(where: string, value: object, known: readonly string[]): void {
-	for (const field of Object.keys(value)) {
-		if (!known.includes(field)) {
-			fail(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
-		}
-	}
-}
-
-/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
-function optionalObject<T extends object>(
-	name: string,
-	value: T | undefined,
-	known: readonly string[],
-): T | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-		fail(`\`${name}\` must be an object.`);
-	}
-	assertKnownFields(`${name}.`, value, known);
-	return value;
-}
+const fail: Fail = configFailure(WIKIDATA_PROVIDER);
 
 /** The Wikidata readers over one shared Wikimedia client and one cache. */
 export function createWikidataClient(config: WikidataClientConfig): WikidataClient {
-	const wikimedia = config?.wikimedia;
+	const wikimedia = (config as Partial<WikidataClientConfig> | null | undefined)?.wikimedia;
 	if (typeof wikimedia?.action !== 'function') {
 		fail('`wikimedia` is required: pass the client from `createWikimediaClient`.');
 	}
-	assertKnownFields('', config, CONFIG_FIELDS);
-	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
-	// `null` is not "left out": only a missing value takes the default.
-	const ttlMs = ttl?.readsMs === undefined ? DEFAULT_READS_TTL_MS : ttl.readsMs;
-	if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs <= 0) {
-		fail(`\`ttl.readsMs\` must be a positive number, got ${String(ttlMs)}.`);
-	}
-	const maxStaleMs = ttl?.maxStaleMs === undefined ? DEFAULT_MAX_STALE_MS : ttl.maxStaleMs;
-	if (typeof maxStaleMs !== 'number' || !Number.isFinite(maxStaleMs) || maxStaleMs < 0) {
-		fail(`\`ttl.maxStaleMs\` must be a non-negative number, got ${String(maxStaleMs)}.`);
-	}
+	assertKnownFields(fail, '', config, CONFIG_FIELDS);
+	const ttl = optionalObject(fail, 'ttl', config.ttl, TTL_FIELDS);
+	const ttlMs = nonNegativeNumber(
+		fail,
+		'ttl.readsMs',
+		orDefault(fail, 'ttl.readsMs', ttl?.readsMs, DEFAULT_READS_TTL_MS),
+	);
+	const maxStaleMs = nonNegativeNumber(
+		fail,
+		'ttl.maxStaleMs',
+		orDefault(fail, 'ttl.maxStaleMs', ttl?.maxStaleMs, DEFAULT_MAX_STALE_MS),
+	);
 	if (config.onStale !== undefined && typeof config.onStale !== 'function') {
 		fail('`onStale` must be a function.');
 	}
 	const context: WikidataContext = {
 		wikimedia,
-		cache: resolveCache(config.cache, 'wikidata'),
+		cache: resolveCache(config.cache, WIKIDATA_PROVIDER),
 		logger: safeLogger(config.logger),
 		ttlMs,
-		staleOnError: resolveStaleOnError(config.staleOnError, 'never', 'wikidata'),
+		staleOnError: resolveStaleOnError(config.staleOnError, 'never', WIKIDATA_PROVIDER),
 		maxStaleMs,
 		onStale: config.onStale,
 		searches: new Map(),

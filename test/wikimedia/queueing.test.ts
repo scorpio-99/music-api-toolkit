@@ -75,7 +75,7 @@ describe('a pause that grows while a request waits it out', () => {
 		const client = createWikimediaClient({
 			userAgent: TEST_USER_AGENT,
 			fetch: recorded.fetch,
-			maxCooldownWaitMs: 20_000,
+			throttle: { maxWaitMs: 20_000 },
 			limits: {
 				minIntervalMs: 0,
 				requestsPerSecond: false,

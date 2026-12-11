@@ -1,5 +1,5 @@
-import { HttpError, deepFreeze, neverStale, staleOnErrorCovers } from '../core/index';
-import type { Cache, StaleOnError } from '../core/index';
+import { HttpError, deepFreeze, neverStale, staleOnErrorCovers } from '../core/internal';
+import type { Cache, StaleOnError } from '../core/internal';
 import { createLru } from './lru';
 import type { TicketmasterStaleEvent, TicketmasterStaleKind } from './model';
 import { TICKETMASTER_KEY_PREFIX } from './params';

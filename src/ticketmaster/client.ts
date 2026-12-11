@@ -4,7 +4,7 @@ import {
 	deepFreeze,
 	resolveCache,
 	resolveFetch,
-} from '../core/index';
+} from '../core/internal';
 import { assertReadOptions } from './arguments';
 import { createTicketmasterArtistApi } from './artist-match';
 import { notifyCaller } from './callback';
