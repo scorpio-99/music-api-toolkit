@@ -30,9 +30,13 @@ const APPLE_ARTIST_ID_PATTERN = /^\d+$/;
 
 /**
  * The Apple Music artist id as a string of digits. Anything else throws `TypeError`: the id
- * is interpolated into a search query and into URLs, so only digits may pass.
+ * is interpolated into a search query and into URLs, so only digits may pass. A number must
+ * be a safe integer: above 2^53 it has already lost digits, so pass such ids as strings.
  */
 export function assertAppleArtistId(value: unknown): string {
+	if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+		throw new TypeError('identity: an Apple Music artist id above 2^53 must be passed as a string.');
+	}
 	const id = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
 	if (!APPLE_ARTIST_ID_PATTERN.test(id)) {
 		throw new TypeError('identity: an Apple Music artist id consists of digits only.');
@@ -41,7 +45,8 @@ export function assertAppleArtistId(value: unknown): string {
 }
 
 /** Every URL form an artist may be stored under: one per storefront, plus the legacy iTunes
- *  form. One batched lookup covers them all in a single turn. */
+ *  form. One batched lookup covers them all in a single turn. UNVERIFIED: that MusicBrainz
+ *  still holds legacy iTunes URLs in their `us` form only, whatever the storefront list. */
 export function appleArtistUrls(appleArtistId: string, storefronts: readonly string[]): string[] {
 	return [
 		...storefronts.map((storefront) => `https://music.apple.com/${storefront}/artist/${appleArtistId}`),

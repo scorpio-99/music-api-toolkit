@@ -52,17 +52,25 @@ export type WikipediaBiographyRequest =
 	/** Exactly one article, no fallback. */
 	| WikipediaArticle;
 
-/** Text patterns no markup identifies. All words are matched case-insensitively as whole
- *  words; they are data, never regular expressions. */
+/** Text patterns no markup identifies. Every entry is matched as a whole word (a side that is
+ *  not a letter or digit, like the dot of "geb.", needs no boundary) and in Unicode NFC; the
+ *  entries are data, never regular expressions. Each list is an array (`TypeError` /
+ *  `ConfigError` otherwise). */
 export interface WikipediaBiographyCleanupRules {
 	/** Words that mark a pronunciation aid, in an element's `title` attribute and in a
-	 *  parenthesised label left behind ("(German pronunciation:)"). e.g. ["pronunciation"]. */
+	 *  parenthesised label left behind ("(German pronunciation:)"). Case-insensitive. e.g.
+	 *  ["pronunciation"]. */
 	pronunciationWords?: readonly string[];
-	/** A parenthetical containing one of these words is removed whole ("(born 4 April 1998)").
-	 *  e.g. ["born"]. */
+	/** A parenthetical containing one of these words ANYWHERE is removed whole.
+	 *  Case-insensitive. Fit for words that occur in nothing else: "born" here would also
+	 *  remove "(Born to Shine, 2011)"; a clause that opens with a word belongs in
+	 *  `parentheticalPrefixes`. */
 	parentheticalWords?: readonly string[];
-	/** A parenthetical STARTING with one of these strings is removed whole. e.g. ["*"] for the
-	 *  German birth-date convention "(* 4. April 1998 in …)". */
+	/** A parenthetical whose text, or one of whose `;`-separated parts, STARTS with one of these
+	 *  is removed whole: "(born 4 April 1998)", "(Jane Doe; born 1998)", and ["*"] for the
+	 *  German birth-date convention "(* 4. April 1998 in …)". Matched as written, case
+	 *  included: such a clause follows the edition's style in a fixed case, and a capitalised
+	 *  word at the start of a parenthetical is usually a title ("(Born to Shine, 2011)"). */
 	parentheticalPrefixes?: readonly string[];
 	/** Runs last, on the finished plain text, before the length guards. Must be pure. */
 	transform?: (text: string, article: WikipediaArticle) => string;
@@ -77,20 +85,25 @@ export interface WikipediaBiographyOptions {
 	 *  one-sentence stub while the body holds the biography. */
 	introOnly?: boolean;
 	/** A cleaned text shorter than this is no biography (stub, shell page). Default 40, below
-	 *  the length of one informative sentence. A non-negative number; an empty text is none
-	 *  whatever the value, 0 included. */
+	 *  the length of one informative sentence in a Latin-script edition; counted in UTF-16
+	 *  units, so a complete one-sentence lead in Chinese or Japanese can fall under it: lower
+	 *  it for those editions. A non-negative number; an empty text is none whatever the value,
+	 *  0 included. */
 	minLength?: number;
 	/** A cleaned text at least this long ends the language walk. Shorter ones are kept as
 	 *  candidates and the walk continues; the longest candidate wins. Default 120, about
-	 *  two sentences. A non-negative number. */
+	 *  two sentences of a Latin-script edition (several in Chinese or Japanese). A
+	 *  non-negative number. */
 	preferredLength?: number;
 	/** When the text does not end on a sentence terminator it is cut back to the last one,
 	 *  unless that would leave fewer than this many characters. Default 122, so a text
 	 *  never falls below `preferredLength` by the cut. A non-negative number. */
 	minLengthAfterSentenceTrim?: number;
-	/** Characters that end a sentence. Default [".", "!", "?", "。", "！", "？", "।", "۔"]:
+	/** Characters that end a sentence. Default [".", "!", "?", "。", "！", "？", "।", "۔", "؟"]:
 	 *  a starting selection for Latin, CJK, Devanagari and Arabic-script editions, not a full
-	 *  list. Non-empty strings. */
+	 *  list (Thai, written without terminators, is never trimmed). An array of non-empty
+	 *  strings. An abbreviation dot ("feat.", "Dr.") in front of a space counts as a sentence
+	 *  end: nothing tells it apart. */
 	sentenceTerminators?: readonly string[];
 	/** Marks that may stand BEHIND a sentence terminator without making the text incomplete:
 	 *  the end of a quotation or a parenthetical (`."`, `?”`, `.)`). A text that ends on a
@@ -143,8 +156,8 @@ export type WikipediaPageviewWindow =
 	| { kind: 'days'; count: number }
 	/** Explicit, inclusive, "YYYYMMDD" UTC. Used as given (clamped to
 	 *  `WIKIPEDIA_PAGEVIEWS_FIRST_DAY`).
-	 *  For monthly granularity pass first-of-month / end-of-month: the API drops partial
-	 *  months. */
+	 *  For monthly granularity pass first-of-month / end-of-month: per the Analytics API
+	 *  documentation (unverified against the live API) the API drops partial months. */
 	| { kind: 'range'; start: string; end: string; granularity: 'daily' | 'monthly' };
 
 export type WikipediaPageviewAccess = 'all-access' | 'desktop' | 'mobile-web' | 'mobile-app';
@@ -227,7 +240,9 @@ export interface WikipediaPageviewSpikeOptions {
 	/** A recent daily average below this never counts as a spike. Default 50. */
 	minRecentDailyAverage?: number;
 	/** Fewer days with data than this in the measured periods → no judgement (null).
-	 *  Default 30. */
+	 *  Default 30, or half of `recentDays + baselineDays` (rounded up) when the periods are
+	 *  shorter than 60 days. A non-negative number no larger than `recentDays + baselineDays`
+	 *  (`RangeError` otherwise): a larger one could never be met. */
 	minDaysWithData?: number;
 }
 
@@ -342,7 +357,8 @@ export interface WikipediaClient {
 	): Promise<WikipediaBiography | null>;
 	/** One article's pageviews. HTTP 404 ("no data for this title") is a series with
 	 *  `total: 0`; every other failure rejects (with the default `staleOnError` it is never
-	 *  answered from a stored copy). */
+	 *  answered from a stored copy). The series is deep-frozen and may be the very object
+	 *  another caller holds (core's `deepFreeze` rule): copy it before changing it. */
 	getPageviews(
 		article: WikipediaArticle,
 		options?: WikipediaPageviewOptions,

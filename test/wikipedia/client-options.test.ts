@@ -377,3 +377,63 @@ describe('wikipedia staleOnError', () => {
 		expect(create({ ttl: { maxStaleMs: 0 } })).not.toThrow();
 	});
 });
+
+describe('stale answers of the biography and of the stored total', () => {
+	it('answer neither from a stored miss nor from a copy older than ttl.maxStaleMs', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(NOW);
+		let fail = false;
+		const wikimedia = fakeWikimedia({
+			action: (call) => {
+				if (fail) throw down();
+				return call.params.titles === EN.title
+					? extractAnswer({ title: EN.title, html: `<p>${prose(4)}</p>` })
+					: extractAnswer({ title: call.params.titles ?? '', missing: true });
+			},
+			json: () => {
+				if (fail) throw down();
+				return MONTHS;
+			},
+		});
+		const wikipedia = createWikipediaClient({
+			wikimedia: wikimedia.client,
+			cache: createMemoryCache(),
+			now: () => Date.now(),
+			staleOnError: 'reads',
+			ttl: { maxStaleMs: 9 * DAY },
+		});
+		const missing = { lang: 'en', title: 'Missing Example' };
+		const text = await wikipedia.getBiography(EN);
+		expect(await wikipedia.getBiography(missing)).toBeNull();
+		await wikipedia.getPageviewTotal([EN], { totalStore: 'total' });
+		fail = true;
+		vi.setSystemTime(NOW + 8 * DAY);
+		expect(await wikipedia.getBiography(EN)).toEqual(text);
+		// A remembered "no article" is no evidence once the source cannot be asked.
+		expect(await rejectionOf(wikipedia.getBiography(missing))).toBeInstanceOf(RateLimitError);
+		expect((await wikipedia.getPageviewTotal([EN], { totalStore: 'total' })).total).toBe(1400);
+		vi.setSystemTime(NOW + 9 * DAY + 1);
+		expect(await rejectionOf(wikipedia.getBiography(EN))).toBeInstanceOf(RateLimitError);
+		expect(await rejectionOf(wikipedia.getPageviewTotal([EN], { totalStore: 'total' }))).toBeInstanceOf(
+			RateLimitError,
+		);
+	});
+});
+
+describe("totalStore: 'total' and its entry", () => {
+	it('goes to the network on refresh and keeps a daily total for the daily lifetime', async () => {
+		let views = 100;
+		const wikimedia = fakeWikimedia({
+			json: () => pageviewAnswer([['20261020', views]]),
+		});
+		const cache = recordingCache();
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
+		const daily = { window: { kind: 'days', count: 7 }, totalStore: 'total' } as const;
+		expect((await wikipedia.getPageviewTotal([EN], daily)).total).toBe(100);
+		views = 250;
+		expect((await wikipedia.getPageviewTotal([EN], daily)).total).toBe(100);
+		expect((await wikipedia.getPageviewTotal([EN], { ...daily, refresh: true })).total).toBe(250);
+		expect(wikimedia.json).toHaveLength(2);
+		expect(cache.writes.map((write) => write.ttlMs)).toEqual([DAY, DAY]);
+	});
+});

@@ -1,4 +1,4 @@
-import { sleep } from '../core/index';
+import { RateLimitError, sleep } from '../core/index';
 import { isMusicBrainzId } from '../musicbrainz/index';
 import {
 	bestWikidataClaim,
@@ -7,12 +7,12 @@ import {
 	type WikidataEntitySitelinks,
 	type WikidataReadOptions,
 } from '../wikidata/index';
-import { MUSICBRAINZ_ARTIST_ID_PROPERTY, type IdentityContext } from './context';
+import { MUSICBRAINZ_ARTIST_ID_PROPERTY, isProgrammingError, type IdentityContext } from './context';
 import { IdentityResponseError } from './errors';
 import type { IdentityArtistLinks } from './types';
 
-/** Pause before the one retry of a failed sitelinks read: long enough to step out of a burst
- *  throttle, short against a person waiting for the result. */
+/** Pause before the one retry of a sitelinks read that failed for a reason a second request
+ *  may not meet again (a network fault, a server error): short against a person waiting. */
 const SITELINKS_RETRY_DELAY_MS = 400;
 
 const INCEPTION_PROPERTY = 'P571';
@@ -39,7 +39,9 @@ function mbidOf(value: unknown): string | null {
 	return isMusicBrainzId(value) ? value.toLowerCase() : null;
 }
 
-async function readSitelinks(
+/** The sitelinks of one item in every edition the bridge may answer with. `null`: no such
+ *  item. Rejects with `IdentityResponseError` when the answer does not mention the item. */
+export async function readSitelinks(
 	context: IdentityContext,
 	qid: string,
 	read: WikidataReadOptions,
@@ -59,7 +61,9 @@ async function readSitelinks(
 }
 
 /** The sitelinks of one item, asked a second time after a short pause when the first read
- *  fails: they are the one read a result cannot do without. */
+ *  fails: they are the one read a result cannot do without. Not after a rate-limit answer
+ *  (the request gate decides when the host is asked again, and a second request inside its
+ *  pause is refused or waits it out) and not after a mistake in the code. */
 async function readSitelinksWithRetry(
 	context: IdentityContext,
 	qid: string,
@@ -67,7 +71,8 @@ async function readSitelinksWithRetry(
 ): Promise<WikidataEntitySitelinks | null> {
 	try {
 		return await readSitelinks(context, qid, read);
-	} catch {
+	} catch (error) {
+		if (error instanceof RateLimitError || isProgrammingError(error)) throw error;
 		await sleep(SITELINKS_RETRY_DELAY_MS);
 		return readSitelinks(context, qid, read);
 	}
@@ -91,8 +96,13 @@ export async function readOriginQid(
 	);
 }
 
+function ownValue(table: Readonly<Record<string, string>>, key: string): string | undefined {
+	return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+}
+
 /** The titles a result carries: the configured editions that exist, in their order, plus the
- *  home edition of `originQid` when the table lists the country and the article exists. Keyed
+ *  home edition of `originQid` when the table lists the country and the article exists. Own
+ *  entries only: "constructor" is a well-formed edition code and a well-formed key. Keyed
  *  by edition SUBDOMAIN, the key the wikidata client answers with (`be-tarask` for the
  *  `be_x_oldwiki` sitelink): `context.languages` and the table hold subdomains already, so a
  *  configured `be-x-old` or `nb` selects `be-tarask` / `no`. */
@@ -103,11 +113,11 @@ export function selectTitles(
 ): { titles: Record<string, string>; homeLanguage: string | null } {
 	const selected: Record<string, string> = {};
 	for (const language of context.languages) {
-		const title = titles[language];
+		const title = ownValue(titles, language);
 		if (title !== undefined) selected[language] = title;
 	}
-	const home = originQid === null ? undefined : context.homeWikiByCountry[originQid];
-	const homeTitle = home === undefined ? undefined : titles[home];
+	const home = originQid === null ? undefined : ownValue(context.homeWikiByCountry, originQid);
+	const homeTitle = home === undefined ? undefined : ownValue(titles, home);
 	if (home === undefined || homeTitle === undefined) return { titles: selected, homeLanguage: null };
 	selected[home] = homeTitle;
 	return { titles: selected, homeLanguage: home };

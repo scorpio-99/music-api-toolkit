@@ -35,7 +35,7 @@ interface ExtractPage {
 }
 
 interface ExtractResponse {
-	query?: { pages?: unknown };
+	query?: { pages?: unknown; interwiki?: unknown };
 }
 
 function has(object: object, key: string): boolean {
@@ -77,6 +77,13 @@ async function fetchExtract(
 	// An answer without a page entry says nothing about the article. Read as "no biography"
 	// it would be cached and blank the text for the whole TTL.
 	const pages: unknown = data?.query?.pages;
+	// A title with an interwiki prefix ("de:Foo") names a page on another wiki: the answer
+	// lists it under `interwiki` and has no page entry. Like an invalid title, no article here.
+	const interwiki: unknown = data?.query?.interwiki;
+	if (pages === undefined && Array.isArray(interwiki) && interwiki.length > 0) {
+		context.logger.warn('wikipedia: the title links to another wiki', { ...article });
+		return null;
+	}
 	const list: unknown[] = Array.isArray(pages)
 		? pages
 		: typeof pages === 'object' && pages !== null
@@ -171,10 +178,15 @@ function candidatesOf(context: WikipediaContext, request: WikipediaBiographyRequ
 	if (typeof titles !== 'object' || titles === null) {
 		throw new TypeError('wikipedia: `titles` is an object of titles by language code.');
 	}
+	if (request.languages !== undefined && !Array.isArray(request.languages)) {
+		// A string would be walked letter by letter: `'en'` as the editions "e" and "n".
+		throw new TypeError('wikipedia: `languages` is an array of edition codes.');
+	}
 	const candidates: Candidate[] = [];
 	const seen = new Set<string>();
-	for (const code of request.languages ?? context.languages) {
-		const lang = editionOf(code);
+	const languages: readonly unknown[] = request.languages ?? context.languages;
+	for (const code of languages) {
+		const lang = editionOf(code as string);
 		if (seen.has(lang)) continue;
 		seen.add(lang);
 		const title = titleOf(titles, lang);

@@ -1,4 +1,4 @@
-import { wrapWithStaleOnError } from '../core/index';
+import { deepFreeze, wrapWithStaleOnError } from '../core/index';
 import { articleId, normalizeArticle, pageviewTitleSegment } from './article';
 import type { WikipediaContext } from './context';
 import { WikipediaResponseError } from './errors';
@@ -55,7 +55,7 @@ export function assertTotalStore(store: string): 'series' | 'total' {
 /** The instant a call's window is resolved from: the call's own, else the client's clock. */
 function instantOf(context: WikipediaContext, now: number | undefined): number {
 	if (now === undefined) return context.now();
-	if (typeof now !== 'number' || !Number.isFinite(now)) {
+	if (typeof now !== 'number' || !(Math.abs(now) <= 8.64e15)) {
 		throw new RangeError(`wikipedia: \`now\` must be a finite number of epoch ms, got ${String(now)}.`);
 	}
 	return now;
@@ -119,7 +119,9 @@ async function fetchSeries(
 			// "YYYYMMDDHH"; an item without a readable day cannot be placed.
 			const date = typeof item?.timestamp === 'string' ? /^\d{8}/.exec(item.timestamp)?.[0] : undefined;
 			if (date === undefined) continue;
-			const views = typeof item.views === 'number' && Number.isFinite(item.views) ? item.views : 0;
+			// A view count is a whole number of at least 0; anything else counts as no views.
+			const views =
+				Number.isSafeInteger(item.views) && (item.views as number) >= 0 ? (item.views as number) : 0;
 			points.push({ date, views });
 			total += views;
 		}
@@ -150,7 +152,7 @@ async function readSeries(
 		// A closed monthly window does not change; daily figures are revised for a short
 		// time after they appear.
 		window.granularity === 'monthly' ? context.ttl.pageviewsMonthlyMs : context.ttl.pageviewsDailyMs,
-		() => fetchSeries(context, article, read, options),
+		async () => deepFreeze(await fetchSeries(context, article, read, options)),
 		// By default a failed read rejects, with or without `refresh`: an old series in place
 		// of the failure would enter a sum as if it were the figure asked for.
 		{
@@ -162,13 +164,9 @@ async function readSeries(
 			onStale: context.onStale,
 		},
 	);
-	// A cache may hand every caller the same object; the caller gets one of its own.
-	return {
-		...series,
-		article: { ...series.article },
-		window: { ...series.window },
-		points: series.points.map((point) => ({ ...point })),
-	};
+	// Core's `deepFreeze` rule: every caller gets the same frozen series, also from a cache
+	// that hands out a copy of its own.
+	return deepFreeze(series);
 }
 
 /** One article's summed views, stored as the number alone (`totalStore: 'total'`): the series
@@ -244,6 +242,8 @@ export async function getPageviews(
 	options?: WikipediaPageviewOptions,
 ): Promise<WikipediaPageviewSeries> {
 	const normalized = normalizeArticle(article);
+	// Read by `getPageviewTotal` only, but a wrong value is a mistake here too.
+	if (options?.totalStore !== undefined) assertTotalStore(options.totalStore);
 	return readSeries(context, normalized, resolveRead(context, options), options);
 }
 

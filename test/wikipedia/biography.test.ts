@@ -543,10 +543,25 @@ describe('getBiography: failures', () => {
 
 	it('reads the older page-map answer shape as well', async () => {
 		const wikimedia = fakeWikimedia({
-			action: () => ({ query: { pages: { '-1': { ns: 0, title: 'A', missing: '' } } } }),
+			action: (call) => ({
+				query: {
+					pages: {
+						'-1': {
+							ns: 0,
+							title: call.params.titles,
+							[call.params.titles === 'A' ? 'missing' : 'invalid']: '',
+						},
+					},
+				},
+			}),
 		});
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client });
+		const cache = recordingCache();
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache });
 		expect(await wikipedia.getBiography({ lang: 'en', title: 'A' })).toBeNull();
+		expect(await wikipedia.getBiography({ lang: 'en', title: 'B' })).toBeNull();
+		// `missing: ''` and `invalid: ''` are read as the flags they are: the stored record is
+		// "no article", not an article without text.
+		expect(cache.writes.map((write) => write.value)).toEqual([null, null]);
 	});
 });
 

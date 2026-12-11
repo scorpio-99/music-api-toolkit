@@ -103,7 +103,7 @@ describe('the name match is opt-in', () => {
 	});
 
 	it.each(['when-unbridged', 'when-unbridged-or-no-mbid'] as const)(
-		'calls a name thunk at most once per call, and in %s not for an artist the search names',
+		'calls a name thunk at most once per call in %s, and only as that mode allows for an artist the search names',
 		async (musicBrainz) => {
 			const artistName = vi.fn(async () => NAME);
 			const options = { allowNameMatch: true, artistName, musicBrainz };
@@ -117,15 +117,18 @@ describe('the name match is opt-in', () => {
 			await unbridged.bridge.resolveArtistLinks(APPLE_ID, options);
 			expect(artistName).toHaveBeenCalledTimes(2);
 
-			if (musicBrainz === 'when-unbridged') {
-				artistName.mockClear();
-				const bridged = createWorld({
-					[SEARCH]: searchHit(Q1, 3),
-					[`sitelinks:${Q1}`]: sitelinks(Q1, { en: NAME }),
-				});
-				await bridged.bridge.resolveArtistLinks(APPLE_ID, options);
-				expect(artistName).not.toHaveBeenCalled();
-			}
+			artistName.mockClear();
+			const bridged = createWorld({
+				[SEARCH]: searchHit(Q1, 3),
+				[`sitelinks:${Q1}`]: sitelinks(Q1, { en: NAME }),
+			});
+			await expect(bridged.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
+				links: { wikidataQid: Q1, matchedBy: 'apple-id' },
+			});
+			// 'when-unbridged' looks for a stored match only once the search answered "no item";
+			// 'when-unbridged-or-no-mbid' looks before the search, so the name is read once.
+			expect(artistName).toHaveBeenCalledTimes(musicBrainz === 'when-unbridged' ? 0 : 1);
+			expect(bridged.count('names:')).toBe(0);
 		},
 	);
 

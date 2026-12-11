@@ -7,7 +7,8 @@ export interface IdentityBridgeConfig {
 	/** The Wikidata readers. Every Wikimedia request of the bridge goes through this client and
 	 *  so through the one gate behind it; the bridge creates no client of its own. */
 	wikidata: WikidataClient;
-	/** Without it every `musicBrainz` mode other than `'off'` rejects with `TypeError`. */
+	/** Without it every `musicBrainz` mode other than `'off'` rejects with `TypeError`. A value
+	 *  without `findArtistIdsByUrls` and `getArtistUrlRelations` is a `ConfigError`. */
 	musicbrainz?: MusicBrainzClient;
 	/** Default: an in-memory cache of this bridge's own. `false`: nothing is stored, only
 	 *  concurrent identical resolves are still joined. */
@@ -92,7 +93,8 @@ export type IdentityMatchedBy = 'apple-id' | 'musicbrainz' | 'known-qid' | 'name
 export interface IdentityArtistLinks {
 	wikidataQid: string | null;
 	/** MusicBrainz artist id: the item's P434 first, the MusicBrainz lookup second. ALWAYS
-	 *  `null` when `matchedBy` is `name`. */
+	 *  `null` when `matchedBy` is `name`. A `none` result may carry one too: MusicBrainz knows
+	 *  the artist of this Apple id, Wikidata has no item for it. */
 	mbid: string | null;
 	/** Year of P571 (a group's inception), else of P2031 (a person's work period start). */
 	activeSince: number | null;
@@ -113,6 +115,8 @@ export interface IdentityArtistLinksResult {
 	/** `found` (an item) and `none` (definitively no item) are answers. `failed`: no route
 	 *  answered; the nulls in `links` are no statement about the artist and nothing was cached. */
 	status: 'found' | 'none' | 'failed';
+	/** Deep-frozen, and possibly the very object another caller holds (core's `deepFreeze`
+	 *  rule): copy it before changing it. */
 	links: IdentityArtistLinks;
 	/** The titles are in, an optional read (MBID, active-since, origin) failed: only those
 	 *  nulls are no statement. Never cached; the next call repeats the failed reads only. */
@@ -121,12 +125,15 @@ export interface IdentityArtistLinksResult {
 	 *  and an IDENTIFIER route found this item, or the asked item redirects to it. */
 	correctedQid?: string;
 	/**
-	 * `true`: the lookup failed, or an optional read did, and `links` is the last COMPLETE
-	 * result stored for this artist — possibly past its lifetime, never older than
-	 * `ttl.maxStaleMs` — instead of a `failed` or partial one. `error` carries the failure and
-	 * `staleAgeMs` the copy's age. Only a stored result with an item ever answers this way,
-	 * never a stored "none"; with `refresh` only under `staleOnError: 'reads-and-refresh'`, and
-	 * never under `staleOnError: 'never'`. Absent otherwise.
+	 * `true`: the lookup failed, or an optional read did, and a COMPLETE result stored for the
+	 * same artist — possibly past its lifetime, never older than `ttl.maxStaleMs` — answers in
+	 * its place. After a failed lookup `links` is that copy. After a failed optional read
+	 * (`partial: true` as well) `links` keeps the item and titles just read, and only the MBID,
+	 * active-since and origin the failed read left `null` come from the copy. `error` carries
+	 * the failure and `staleAgeMs` the copy's age. Only a stored result with an item ever
+	 * answers this way, never a stored "none"; with `refresh` only under
+	 * `staleOnError: 'reads-and-refresh'`, and never under `staleOnError: 'never'`. Absent
+	 * otherwise.
 	 */
 	stale?: boolean;
 	/** With `stale: true` only: the time since the copy in `links` was stored, in ms. */
@@ -161,8 +168,10 @@ export interface IdentityResolveOptions extends IdentityReadOptions {
 	/** Default `'off'`. */
 	musicBrainz?: IdentityMusicBrainzMode;
 	/** An item id stored earlier for this artist: used without any search while it still yields
-	 *  an article in the configured editions; otherwise the identifier routes run. A value that
-	 *  is not an item id is ignored. */
+	 *  an article in the configured editions; otherwise the identifier routes run. Under
+	 *  `'when-unbridged-or-no-mbid'` an item without a P434 still gets the one cached
+	 *  MusicBrainz lookup for its MBID (its failure: `partial`). A value that is not an item id
+	 *  is ignored. */
 	knownQid?: string | null;
 	/** The opt-in guess by name. Default `false`. Needs `artistName`; without a usable name the
 	 *  route stays closed. Use it only where a wrong article is tolerable and visible to a
@@ -172,13 +181,16 @@ export interface IdentityResolveOptions extends IdentityReadOptions {
 	 * The artist name exactly as Apple Music spells it. A verdict is stored per name (compared
 	 * without case, diacritics and outer whitespace), so a corrected or localised name gets its
 	 * own answer. A function is called at most once per call, and only when the name is needed:
-	 * when the name route opens, or — in a MusicBrainz mode, before MusicBrainz is asked, unless
-	 * the Apple id search of this call named an item or failed — to look for a stored match.
+	 * when the name route opens, or to look for a stored match before MusicBrainz is asked —
+	 * under `'when-unbridged'` once the Apple id search of this call answered "no item", under
+	 * `'when-unbridged-or-no-mbid'` before that search, so also for an artist it then names.
 	 */
 	artistName?: string | (() => Promise<string | null | undefined>);
 }
 
 export interface IdentityArticleTitles {
+	/** The item that answered: the target when the asked id redirects (merged items), so a
+	 *  stored `knownQid` that differs from it is out of date. */
 	qid: string;
 	titles: Record<string, string>;
 	/** Set only when the home edition is NOT one of `languages`: the origin is read only for an
@@ -233,9 +245,10 @@ export interface IdentityBridge {
 	 * Caches read: the Wikidata client's entries for the Apple id search, the sitelinks and
 	 * the origin claims, each within its lifetime (an expired one never answers a failure);
 	 * and, only when the search answered "no item", the item id a MusicBrainz-enabled
-	 * `resolveArtistLinks` stored for this artist in the bridge's cache — at any age, so an
-	 * artist resolved in full once shows the same article in a list. It stores nothing of its
-	 * own.
+	 * `resolveArtistLinks` stored for this artist in the bridge's cache, within its lifetime
+	 * or `ttl.maxStaleMs`, so an artist resolved in full once shows the same article in a
+	 * list. It stores nothing of its own. A sitelinks answer that does not mention the item
+	 * rejects with `IdentityResponseError`.
 	 */
 	getArticleTitles(
 		appleArtistId: string | number,
@@ -257,7 +270,7 @@ export interface IdentityBridge {
 	): Promise<WikidataExternalIdMatch | null>;
 
 	/**
-	 * Same-name cleanup for a search result list. Returns the input array itself when no two
+	 * Same-name cleanup for a search result list. Returns a copy of the input when no two
 	 * entries share a name (no request). Never rejects for a provider failure: an entry whose
 	 * lookup failed counts as unidentified and is never dropped because of it alone.
 	 *

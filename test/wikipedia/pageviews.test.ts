@@ -206,12 +206,17 @@ describe('getPageviews', () => {
 		expect(wikimedia.json).toEqual([]);
 	});
 
-	it('hands every caller a series of its own', async () => {
+	it('hands every caller a frozen series that no caller can change', async () => {
 		const wikimedia = fakeWikimedia({ json: () => MONTHS });
 		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
 		const first = await wikipedia.getPageviews(EN);
-		first.points.length = 0;
-		first.window.end = 'changed';
+		expect(Object.isFrozen(first.points[0])).toBe(true);
+		expect(() => {
+			first.points.length = 0;
+		}).toThrow(TypeError);
+		expect(() => {
+			first.window.end = 'changed';
+		}).toThrow(TypeError);
 		expect(await wikipedia.getPageviews(EN)).toMatchObject({ total: 1400, window: { end: '20260930' } });
 		expect((await wikipedia.getPageviews(EN)).points).toHaveLength(3);
 	});
@@ -543,13 +548,15 @@ describe('pageviews through the real Wikimedia client', () => {
 			wikipedia.getPageviewSpike([{ lang: 'es', title: 'Banda Ejemplo' }]),
 		]);
 		await vi.advanceTimersByTimeAsync(30_000);
-		const [total, single] = await all;
+		const [total, single, spike] = await all;
 
 		expect(urls).toHaveLength(5);
 		expect(urls.every((url) => url.startsWith(`${BASE}/`))).toBe(true);
 		expect(maxInFlight).toBe(1);
 		expect(total.total).toBe(4200);
 		expect(single.total).toBe(1400);
+		// Three days with data in the daily window: too few to judge.
+		expect(spike).toBeNull();
 	});
 
 	it('reads the 404 of the real client as a zero and its 403 as a failure', async () => {

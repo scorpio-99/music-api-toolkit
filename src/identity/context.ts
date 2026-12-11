@@ -1,4 +1,4 @@
-import { MusicApiError, type Cache, type Logger, type StaleOnError } from '../core/index';
+import { MusicApiError, deepFreeze, type Cache, type Logger, type StaleOnError } from '../core/index';
 import type { MusicBrainzClient } from '../musicbrainz/index';
 import type { WikidataClient, WikidataReadOptions } from '../wikidata/index';
 import type { IdentityArtistLinks, IdentityArtistLinksResult, IdentityReadOptions } from './types';
@@ -31,7 +31,7 @@ export interface IdentityContext {
 export const APPLE_ARTIST_ID_PROPERTY = 'P2850';
 export const MUSICBRAINZ_ARTIST_ID_PROPERTY = 'P434';
 
-/** A new object per call: cached values are shared between callers and must stay untouched. */
+/** A new object per call: the links of a result are frozen. */
 export function emptyLinks(): IdentityArtistLinks {
 	return {
 		wikidataQid: null,
@@ -45,9 +45,10 @@ export function emptyLinks(): IdentityArtistLinks {
 }
 
 /**
- * Carries a result whose optional reads failed OUT of `Cache.wrap` as a throw: the only way
- * the cache contract leaves a value unstored. The caller still gets the titles; nothing is
- * kept that the entry's lifetime would then serve as the complete answer.
+ * Carries a result whose optional reads failed OUT of `Cache.wrap` as a throw, so that it is
+ * not stored (the entry's lifetime would serve it as the complete answer) and so that the
+ * failure path, which may answer from a stored complete copy, sees it. The caller still gets
+ * the titles.
  */
 export class PartialLinksSignal extends MusicApiError {
 	readonly links: IdentityArtistLinks;
@@ -89,7 +90,12 @@ export function hostOfError(error: unknown): string {
 		const host = URL_HOST_PATTERN.exec(fields.url)?.[1];
 		if (host !== undefined) return host;
 	}
-	if (typeof fields.provider === 'string') return HOST_BY_PROVIDER[fields.provider] ?? fields.provider;
+	if (typeof fields.provider === 'string') {
+		// Own entries only: a provider named "constructor" must not read the prototype.
+		return Object.prototype.hasOwnProperty.call(HOST_BY_PROVIDER, fields.provider)
+			? (HOST_BY_PROVIDER[fields.provider] as string)
+			: fields.provider;
+	}
 	return 'an unknown host';
 }
 
@@ -97,13 +103,20 @@ export function messageOfError(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+// Every result's `links` is deep-frozen (core's `deepFreeze` rule): a stored copy is handed
+// to every caller as it is, and a write to it throws instead of changing the next answer.
+
 /** `found` or `none`, by whether an item stands behind the links. */
 export function answeredResult(links: IdentityArtistLinks): IdentityArtistLinksResult {
-	return { status: links.wikidataQid === null ? 'none' : 'found', links, partial: false };
+	return {
+		status: links.wikidataQid === null ? 'none' : 'found',
+		links: deepFreeze(links),
+		partial: false,
+	};
 }
 
 export function partialResult(signal: PartialLinksSignal): IdentityArtistLinksResult {
-	return { status: 'found', links: signal.links, partial: true, error: signal.reason };
+	return { status: 'found', links: deepFreeze(signal.links), partial: true, error: signal.reason };
 }
 
 /** The last complete copy, answering a lookup that failed or came back partial. */
@@ -112,9 +125,16 @@ export function staleResult(
 	staleAgeMs: number,
 	error: unknown,
 ): IdentityArtistLinksResult {
-	return { status: 'found', links, partial: false, stale: true, staleAgeMs, error };
+	return { status: 'found', links: deepFreeze(links), partial: false, stale: true, staleAgeMs, error };
 }
 
 export function failedResult(error: unknown): IdentityArtistLinksResult {
-	return { status: 'failed', links: emptyLinks(), partial: false, error };
+	return { status: 'failed', links: deepFreeze(emptyLinks()), partial: false, error };
+}
+
+/** A failure that is a mistake in the code (a caller's, an injected client's or this
+ *  package's), not a provider answer: it surfaces instead of being answered as `failed` or
+ *  from a stored copy. */
+export function isProgrammingError(error: unknown): boolean {
+	return error instanceof TypeError || error instanceof RangeError;
 }

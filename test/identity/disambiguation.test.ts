@@ -22,10 +22,14 @@ function entry(appleArtistId: string, name = 'Nova', artworkUrl?: string): Entry
 }
 
 describe('disambiguateIdentitySameNameWith', () => {
-	it('returns the same array instance for unique names, without a lookup', async () => {
+	it('returns a copy of the list for unique names, without a lookup', async () => {
 		const lookup = lookupOf({});
 		const artists = [entry('1', 'Nova'), entry('2', 'Vega'), entry('3', 'Lyra')];
-		expect(await disambiguateIdentitySameNameWith(artists, lookup)).toBe(artists);
+		const result = await disambiguateIdentitySameNameWith(artists, lookup);
+		expect(result).toEqual(artists);
+		// The input is typed read-only: handing it back as a mutable array would let a caller
+		// change a list it does not own.
+		expect(result).not.toBe(artists);
 		expect(lookup).not.toHaveBeenCalled();
 	});
 
@@ -200,6 +204,43 @@ describe('disambiguateSameName on the bridge', () => {
 		expect(world.sent).toHaveLength(5);
 
 		const unique = [entry('1000000001', 'Vega'), entry('1000000002', 'Lyra')];
-		expect(await world.bridge.disambiguateSameName(unique)).toBe(unique);
+		expect(await world.bridge.disambiguateSameName(unique)).toEqual(unique);
+	});
+});
+
+describe('same-name groups', () => {
+	it('group names in NFC and leave entries without a name out', async () => {
+		const lookup = lookupOf({
+			'1': { qid: 'Q9000001', sitelinkCount: 3 },
+			'2': { qid: 'Q9000001', sitelinkCount: 3 },
+		});
+		const artists = [entry('1', 'Beyonce\u0301'), entry('2', 'Beyonc\u00e9')];
+		// The same artist under two encodings of one name: a fragment, dropped.
+		expect(await disambiguateIdentitySameNameWith(artists, lookup)).toEqual([artists[0]]);
+
+		const nameless = vi.fn(async () => null);
+		const unnamed = [{ appleArtistId: '1' }, { appleArtistId: '2' }] as unknown as Entry[];
+		expect(await disambiguateIdentitySameNameWith(unnamed, nameless)).toEqual(unnamed);
+		expect(nameless).not.toHaveBeenCalled();
+	});
+
+	it('drop an unidentified entry only for a dropUnresolved that returns true', async () => {
+		const lookup = lookupOf({ '1': { qid: 'Q9000001', sitelinkCount: 3 } });
+		const artists = [entry('1'), entry('2')];
+		const truthy = (() => 1) as unknown as (item: Entry) => boolean;
+		expect(await disambiguateIdentitySameNameWith(artists, lookup, { dropUnresolved: truthy })).toEqual(
+			artists,
+		);
+	});
+
+	it('take dropUnresolved through the bridge', async () => {
+		const world = createWorld({
+			'search:P2850=1000000001': searchHit('Q9000001', 3),
+			'search:P2850=1000000002': searchNone(),
+		});
+		const artists = [entry('1000000001'), entry('1000000002')];
+		expect(await world.bridge.disambiguateSameName(artists, { dropUnresolved: () => true })).toEqual([
+			artists[0],
+		]);
 	});
 });

@@ -1,3 +1,4 @@
+import { RateLimitError } from '../../src/core/index';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	APPLE_ID,
@@ -66,8 +67,10 @@ describe('the sitelinks read is essential', () => {
 		expect(world.count('search:')).toBe(1);
 	});
 
-	it('retries a throttled sitelinks read once; the resolve is complete and cached', async () => {
-		const world = createWorld({ [SITELINKS]: [throttled(), sitelinks(Q1, { en: 'Example Artist' })] });
+	it('retries a failed sitelinks read once; the resolve is complete and cached', async () => {
+		const world = createWorld({
+			[SITELINKS]: [errorBody(DB_ERROR), sitelinks(Q1, { en: 'Example Artist' })],
+		});
 		await expect(world.bridge.resolveEntityLinks(Q1)).resolves.toMatchObject({
 			status: 'found',
 			partial: false,
@@ -75,6 +78,15 @@ describe('the sitelinks read is essential', () => {
 		});
 		expect(world.count('sitelinks:')).toBe(2);
 		expect(world.writtenKeys('identity:links-qid:')).toHaveLength(1);
+	});
+
+	it('does not repeat a throttled sitelinks read: the request gate decides when to ask again', async () => {
+		const world = createWorld({ [SITELINKS]: [throttled(), sitelinks(Q1, { en: 'Example Artist' })] });
+		const result = await world.bridge.resolveEntityLinks(Q1);
+		expect(result).toMatchObject({ status: 'failed', partial: false });
+		expect(result.error).toBeInstanceOf(RateLimitError);
+		expect(world.count('sitelinks:')).toBe(1);
+		expect(world.writtenKeys('identity:')).toEqual([]);
 	});
 });
 
@@ -167,14 +179,18 @@ describe('a stored complete copy past its lifetime', () => {
 		});
 	}
 
-	it('answers instead of a partial result', async () => {
+	it('fills the fields a partial result is missing, and keeps the titles just read', async () => {
 		const world = agedWorld({
 			[SEARCH]: searchHit(Q1, 3),
-			[SITELINKS]: sitelinks(Q1, { en: 'Example Artist' }),
+			[SITELINKS]: [
+				sitelinks(Q1, { en: 'Example Artist' }),
+				sitelinks(Q1, { en: 'Example Artist (band)' }),
+			],
 			[`claims:${Q1}:P434`]: [claimValues('P434', MBID_A), errorBody(DB_ERROR)],
+			[`claims:${Q1}:P571`]: claimValues('P571', { time: '+1998-04-04T00:00:00Z' }),
 		});
 		await expect(world.bridge.resolveArtistLinks(APPLE_ID)).resolves.toMatchObject({
-			links: { mbid: MBID_A },
+			links: { mbid: MBID_A, activeSince: 1998 },
 		});
 
 		vi.setSystemTime(Date.now() + 8 * DAY_MS);
@@ -182,9 +198,16 @@ describe('a stored complete copy past its lifetime', () => {
 		expect(world.count(`claims:${Q1}:P434`)).toBe(2);
 		expect(later).toMatchObject({
 			status: 'found',
-			partial: false,
+			partial: true,
 			stale: true,
-			links: { wikidataQid: Q1, mbid: MBID_A },
+			staleAgeMs: 8 * DAY_MS,
+			// The article moved: the fresh title, never the stored one.
+			links: {
+				wikidataQid: Q1,
+				mbid: MBID_A,
+				activeSince: 1998,
+				titles: { en: 'Example Artist (band)' },
+			},
 		});
 		expect(later.error).toBeDefined();
 	});
