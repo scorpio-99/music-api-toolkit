@@ -47,6 +47,8 @@ export {
 	type JsonResponse,
 } from './request';
 export { neverStale, type Cache, type CachePeek, type CacheWrapOptions } from './cache';
+export { deepFreeze } from './freeze';
+export { assertBaseUrl, type BaseUrlOptions } from './base-url';
 export { createMemoryCache, resolveCache, type MemoryCacheOptions } from './memory-cache';
 export {
 	resolveStaleOnError,

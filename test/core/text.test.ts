@@ -51,6 +51,20 @@ describe('text', () => {
 		expect(decodeHtmlEntities('&amp;amp;')).toBe('&amp;');
 	});
 
+	it('a reference to U+0000 or to a surrogate half stays as written', () => {
+		expect(decodeHtmlEntities('a&#0;b &#x0;')).toBe('a&#0;b &#x0;');
+		expect(decodeHtmlEntities('&#xD800;&#55296;&#xDFFF; ok')).toBe('&#xD800;&#55296;&#xDFFF; ok');
+		// The neighbours still decode.
+		expect(decodeHtmlEntities('&#1;&#xD7FF;&#xE000;')).toBe('\u0001\uD7FF\uE000');
+		expect(() => encodeURIComponent(decodeHtmlEntities('&#xD800;'))).not.toThrow();
+	});
+
+	it('foldName removes exactly the combining marks U+0300 to U+036F', () => {
+		expect(foldName('a\u0300b\u036fc')).toBe('abc');
+		// Just outside the range on both sides (neither decomposes nor has a lower case): kept.
+		expect(foldName('a\u02ffb\u0375c')).toBe('a\u02ffb\u0375c');
+	});
+
 	it('an out-of-range reference stays as written', () => {
 		expect(decodeHtmlEntities('&#1114112;')).toBe('&#1114112;');
 		expect(decodeHtmlEntities('&#x110000;')).toBe('&#x110000;');

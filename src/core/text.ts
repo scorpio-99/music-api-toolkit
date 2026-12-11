@@ -3,17 +3,27 @@
  *  punctuation stay; callers layer their own rules on top. Not locale-aware on purpose: the
  *  result is the same on every device. */
 export function foldName(value: string): string {
-	return value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+	return value
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.trim();
 }
 
-/** A code point above U+10FFFF would make `String.fromCodePoint` throw; the reference stays
- *  as written instead. */
+/** The character a numeric reference names, or the reference as written for a code point
+ *  that is no character: above U+10FFFF (`String.fromCodePoint` throws), U+0000 (a NUL ends
+ *  the string for C-based consumers) and a surrogate half U+D800–U+DFFF (a lone one makes
+ *  the string invalid UTF-16, which `encodeURIComponent` refuses). */
 function codePointOr(original: string, codePoint: number): string {
-	return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : original;
+	if (codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+		return original;
+	}
+	return String.fromCodePoint(codePoint);
 }
 
 /** Decodes numeric references (decimal and hex, astral code points included) and the named
- *  entities `&nbsp; &amp; &lt; &gt; &quot; &apos;`. `&nbsp;` becomes a plain space.
+ *  entities `&nbsp; &amp; &lt; &gt; &quot; &apos;`. `&nbsp;` becomes a plain space. A
+ *  reference to U+0000, to a surrogate half or beyond U+10FFFF stays as written.
  *
  *  Numeric references and `&nbsp;` decode once (`&amp;#038;` comes out as `&#038;`), while
  *  `&lt; &gt; &quot; &apos;` behind a double-encoded `&amp;` cascade to the character

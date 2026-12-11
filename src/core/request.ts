@@ -133,9 +133,22 @@ export function requestJson(fetch: FetchLike, request: JsonRequest): Promise<Jso
 	);
 }
 
+/** The `Retry-After` header, or `null` when there is none or the headers object fails to
+ *  answer. A foreign `get` that throws must not replace the status error with its own,
+ *  unredacted one: the status is the news, the header only refines it. */
+function retryAfterHeader(headers: ResponseHeadersLike): string | null {
+	try {
+		const value: unknown = headers.get('retry-after');
+		return typeof value === 'string' ? value : null;
+	} catch {
+		return null;
+	}
+}
+
 /** The error for a non-ok `response`: `RateLimitError` on 429, else `HttpError`; `retryAfterMs`
- *  read from its `Retry-After`, `url` redacted. `code` is the provider's error code, if the
- *  caller extracted one from `response.data`. */
+ *  read from its `Retry-After` (left out when the header is missing, unusable or unreadable),
+ *  `url` redacted. `code` is the provider's error code, if the caller extracted one from
+ *  `response.data`. */
 export function toHttpError(
 	request: Pick<JsonRequest, 'provider' | 'url'>,
 	response: Pick<JsonResponse, 'status' | 'headers'>,
@@ -150,7 +163,7 @@ export function toHttpError(
 		status: response.status,
 		url,
 		code,
-		retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
+		retryAfterMs: parseRetryAfter(retryAfterHeader(response.headers)),
 	};
 	return response.status === 429 ? new RateLimitError(message, options) : new HttpError(message, options);
 }

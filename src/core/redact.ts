@@ -183,9 +183,14 @@ const NAMED_SECRET_IN_TEXT =
  * or encrypted, not in base64 as PART of a longer encoded string (`user:secret` encoded as one
  * is a different text), and not when it is shorter than four characters. The patterns by
  * position see only the names listed; a secret under another name, or bare in running text,
- * passes unless it is in `secrets` or in `url`. Text that merely resembles a credential
- * (`token: expected`) loses the word after the name. This is damage control for messages the
- * library does not write; it is not a reason to put a secret where it need not be.
+ * passes unless it is in `secrets` or in `url`.
+ *
+ * The cost. Harmless text is taken out as well: text that merely resembles a credential
+ * (`token: expected`) loses the word after the name; a value of `url` that is also a word of
+ * the text goes wherever it stands (a search for "wikidata" turns `https://www.wikidata.org/…`
+ * into `https://www.[redacted].org/…`); and any `word:` counts as a URL scheme, so the local
+ * part of `mailto:me@host.org` is cut as if it were a user name. This is damage control for
+ * messages the library does not write; it is not a reason to put a secret where it need not be.
  */
 export function redactText(text: string, url?: string, secrets?: readonly string[]): string {
 	let result = text;

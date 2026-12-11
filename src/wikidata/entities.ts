@@ -1,5 +1,6 @@
+import { deepFreeze, type StaleAnswerEvent } from '../core/index';
 import type { WikimediaRequestPriority } from '../wikimedia/index';
-import { WIKIDATA_HOST, cachedRead, type WikidataContext } from './context';
+import { WIKIDATA_HOST, cachedRead, reportStale, type WikidataContext } from './context';
 import { WikidataResponseError } from './errors';
 import { editionOfSiteId, siteIdOfEdition } from './editions';
 import { assertLanguage, assertQid, isWikidataQid } from './ids';
@@ -62,6 +63,9 @@ function entitiesByAskedId(data: unknown): Map<string, EntityRecord> {
  * under its own key. `readChunk` returns a value for EVERY id of its chunk or throws; a throw
  * stores nothing and rejects the call, also for the ids a stored copy past its lifetime exists
  * for.
+ *
+ * The stale answers of the single ids are reported once the WHOLE call resolves: a call that
+ * rejects reports none, because its caller never received those answers.
  */
 async function readPerItem<V>(
 	context: WikidataContext,
@@ -71,6 +75,16 @@ async function readPerItem<V>(
 	readChunk: (chunk: readonly string[]) => Promise<Map<string, V>>,
 ): Promise<Record<string, V>> {
 	const result: Record<string, V> = {};
+	const reported: StaleAnswerEvent[] = [];
+	const batch: WikidataContext =
+		context.onStale === undefined
+			? context
+			: {
+					...context,
+					onStale: (event) => {
+						reported.push(event);
+					},
+				};
 	let lacking: string[] = [];
 	if (options?.refresh === true) {
 		lacking = [...ids];
@@ -78,7 +92,7 @@ async function readPerItem<V>(
 		await Promise.all(
 			ids.map(async (id) => {
 				const stored = await context.cache.peek<V>(keyOf(id));
-				if (stored !== null && stored.ageMs < context.ttlMs) result[id] = stored.value;
+				if (stored !== null && stored.ageMs < context.ttlMs) result[id] = deepFreeze(stored.value);
 				else lacking.push(id);
 			}),
 		);
@@ -97,7 +111,7 @@ async function readPerItem<V>(
 		}
 		for (const id of chunk) {
 			reads.push(
-				cachedRead<V>(context, keyOf(id), async () => (await load()).get(id) as V, options).then(
+				cachedRead<V>(batch, keyOf(id), async () => (await load()).get(id) as V, options).then(
 					(value) => {
 						result[id] = value;
 					},
@@ -106,7 +120,8 @@ async function readPerItem<V>(
 		}
 	}
 	await Promise.all(reads);
-	return result;
+	for (const event of reported) reportStale(context, event);
+	return deepFreeze(result);
 }
 
 /** The Wikipedia titles of one entity: language editions only, limited to `sites` if given. */

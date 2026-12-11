@@ -48,6 +48,12 @@ describe('retry', () => {
 		expect(parseRetryAfter('Mon, 31 Dec 2029 23:59:59 GMT', now)).toBeUndefined();
 	});
 
+	it('parseRetryAfter keeps a figure too large for a number finite', () => {
+		const ms = parseRetryAfter('9'.repeat(400));
+		expect(ms).toBe(Number.MAX_SAFE_INTEGER);
+		expect(JSON.parse(JSON.stringify({ ms }))).toEqual({ ms: Number.MAX_SAFE_INTEGER });
+	});
+
 	it('backoffDelay doubles from the base', () => {
 		vi.spyOn(Math, 'random').mockReturnValue(0);
 		expect(backoffDelay(0)).toBe(500);

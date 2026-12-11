@@ -49,12 +49,13 @@ export function createWikidataClient(config: WikidataClientConfig): WikidataClie
 	}
 	assertKnownFields('', config, CONFIG_FIELDS);
 	const ttl = optionalObject('ttl', config.ttl, TTL_FIELDS);
-	const ttlMs = ttl?.readsMs ?? DEFAULT_READS_TTL_MS;
-	if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+	// `null` is not "left out": only a missing value takes the default.
+	const ttlMs = ttl?.readsMs === undefined ? DEFAULT_READS_TTL_MS : ttl.readsMs;
+	if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs <= 0) {
 		fail(`\`ttl.readsMs\` must be a positive number, got ${String(ttlMs)}.`);
 	}
-	const maxStaleMs = ttl?.maxStaleMs ?? DEFAULT_MAX_STALE_MS;
-	if (!Number.isFinite(maxStaleMs) || maxStaleMs < 0) {
+	const maxStaleMs = ttl?.maxStaleMs === undefined ? DEFAULT_MAX_STALE_MS : ttl.maxStaleMs;
+	if (typeof maxStaleMs !== 'number' || !Number.isFinite(maxStaleMs) || maxStaleMs < 0) {
 		fail(`\`ttl.maxStaleMs\` must be a non-negative number, got ${String(maxStaleMs)}.`);
 	}
 	if (config.onStale !== undefined && typeof config.onStale !== 'function') {
@@ -62,7 +63,7 @@ export function createWikidataClient(config: WikidataClientConfig): WikidataClie
 	}
 	const context: WikidataContext = {
 		wikimedia,
-		cache: resolveCache(config.cache),
+		cache: resolveCache(config.cache, 'wikidata'),
 		logger: safeLogger(config.logger),
 		ttlMs,
 		staleOnError: resolveStaleOnError(config.staleOnError, 'never', 'wikidata'),

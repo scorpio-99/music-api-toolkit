@@ -6,12 +6,13 @@ export interface WikidataClientConfig {
 	 *  the SAME instance to every module that reads from Wikimedia. */
 	wikimedia: WikimediaClient;
 	/** Default: an in-memory cache of this client's own. `false`: nothing is stored, only
-	 *  concurrent identical reads are still joined. */
+	 *  concurrent identical reads are still joined. Anything that is not a `Cache` (an object
+	 *  with `wrap`, `peek` and `clear`) is a `ConfigError`. */
 	cache?: Cache | false;
 	/** Default: silent. A logger that throws or rejects never fails a read. */
 	logger?: Logger;
 	/** Lifetimes of the cached reads; every field is optional and falls back to its default.
-	 *  A value that is not a positive number is a `ConfigError`. */
+	 *  A value outside the range its field names is a `ConfigError`. */
 	ttl?: Partial<WikidataTtlConfig>;
 	/** Whether a cached read whose request failed may be answered from an older stored copy
 	 *  (the package-wide `StaleOnError` rule). Default `'never'`: a failure always rejects,
@@ -98,6 +99,8 @@ export interface WikidataEntitySearchCandidate {
 	matchedText: string | null;
 }
 
+/** Every result of a cached read (all methods but `searchEntities`) is deep-frozen and may be
+ *  the very object another caller holds (core's `deepFreeze` rule): copy it before changing it. */
 export interface WikidataClient {
 	/**
 	 * The item whose statement `property` equals `value` (a `haswbstatement` search), plus its

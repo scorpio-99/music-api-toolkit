@@ -163,6 +163,21 @@ describe('request', () => {
 		expect(error.provider).toBe('demo');
 	});
 
+	it('toHttpError keeps the status error when the headers object throws or answers no string', () => {
+		const leaky = {
+			get(): string | null {
+				throw new Error(`header read failed for ${SECRET_URL}`);
+			},
+		};
+		const error = toHttpError({ provider: 'demo', url: SECRET_URL }, { status: 429, headers: leaky });
+		expect(error).toBeInstanceOf(RateLimitError);
+		expect(error.retryAfterMs).toBeUndefined();
+		const odd = { get: () => 7 as unknown as string };
+		expect(
+			toHttpError({ provider: 'demo', url: SECRET_URL }, { status: 503, headers: odd }).retryAfterMs,
+		).toBeUndefined();
+	});
+
 	it('toHttpError builds HttpError otherwise, with the given code', () => {
 		const response = { status: 404, headers: fakeResponse().headers };
 		const error = toHttpError({ provider: 'demo', url: SECRET_URL }, response, '40403');
@@ -286,5 +301,25 @@ describe('request', () => {
 
 		vi.stubGlobal('fetch', undefined);
 		expect(() => resolveFetch()).toThrow(ConfigError);
+	});
+
+	it('resolveFetch names the provider it is given in both of its refusals', () => {
+		for (const run of [
+			() => resolveFetch(5 as unknown as FetchLike, 'demo'),
+			() => {
+				vi.stubGlobal('fetch', undefined);
+				return resolveFetch(undefined, 'demo');
+			},
+		]) {
+			let error: unknown;
+			try {
+				run();
+			} catch (caught) {
+				error = caught;
+			}
+			expect(error).toBeInstanceOf(ConfigError);
+			expect((error as ConfigError).provider).toBe('demo');
+			expect((error as ConfigError).message).toMatch(/^demo: /);
+		}
 	});
 });

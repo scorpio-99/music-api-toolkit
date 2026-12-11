@@ -198,6 +198,49 @@ describe('secrets in errors', () => {
 		expect(performance.now() - started).toBeLessThan(1_000);
 	});
 
+	it('takes the userinfo, the fragment and a form-encoded value of the request URL out of a foreign text', () => {
+		const url = 'https://someuser:pa55word@api.example.org/v1/x?q=two+words&key=K3YVALUE#fragmentpart';
+		expect(redactText('as someuser with pa55word', url)).toBe('as [redacted] with [redacted]');
+		expect(redactText('anchor fragmentpart', url)).toBe('anchor [redacted]');
+		expect(redactText('searched "two words" with K3YVALUE', url)).toBe(
+			'searched "[redacted]" with [redacted]',
+		);
+	});
+
+	it('finds a secret given with surrounding whitespace in its trimmed spelling', () => {
+		expect(redactText('sent tok12345 and', undefined, ['  tok12345  '])).toBe('sent [redacted] and');
+	});
+
+	it('ParseError takes the query values of its url out of the cause message', () => {
+		const error = new ParseError('demo: not JSON', {
+			provider: 'demo',
+			url: `${URL}?apikey=QUERYKEY99`,
+			cause: new SyntaxError('Unexpected token near QUERYKEY99'),
+		});
+		expect((error.cause as Error).message).toBe('Unexpected token near [redacted]');
+	});
+
+	it('NetworkError keeps the host and path of its own message when a query value is one of their words', () => {
+		const url =
+			'https://www.wikidata.org/w/api.php?action=wbsearchentities&search=wikidata&apikey=SECRETKEY123';
+		const error = new NetworkError('wikimedia: request to https://www.wikidata.org/w/api.php failed', {
+			provider: 'wikimedia',
+			url,
+			cause: new Error(`fetch failed for ${url} (wikidata)`),
+		});
+		expect(error.message).toBe('wikimedia: request to https://www.wikidata.org/w/api.php failed');
+		// The cause still loses every value of the URL wherever it stands, the word in the host
+		// included: a foreign text is damaged rather than trusted.
+		expect((error.cause as Error).message).toBe(
+			'fetch failed for https://www.[redacted].org/w/api.php ([redacted])',
+		);
+		expectClean(error, ['SECRETKEY123']);
+		// A URL written into the message whole is still cut down to origin and path.
+		expect(new NetworkError(`demo: request to ${url} failed`, { url }).message).toBe(
+			'demo: request to https://www.wikidata.org/w/api.php failed',
+		);
+	});
+
 	it('ParseError summarises its cause and takes the secrets out of it', () => {
 		const original = new SyntaxError(`Unexpected token in body mentioning ${TOKEN}`);
 		const error = new ParseError('demo: not JSON', {
