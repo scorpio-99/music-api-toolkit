@@ -644,7 +644,9 @@ describe('resolveEntityLinks', () => {
 			correctedQid: Q2,
 			links: { wikidataQid: Q2, mbid: MBID_A },
 		});
-		expect(world.count(`claims:${Q1}:`)).toBe(0);
+		// The claims were asked under the id as given while the sitelinks were read; the
+		// result carries the target's.
+		expect(world.count(`claims:${Q2}:P434`)).toBe(1);
 	});
 
 	it('rejects anything that is not an item id', async () => {

@@ -129,56 +129,83 @@ export async function readEntityDetails(
 	read: WikidataReadOptions,
 	withMbid = true,
 ): Promise<EntityDetailsRead> {
-	const sitelinks = await readSitelinksWithRetry(context, qid, read);
-	if (sitelinks === null) return { details: null, complete: true };
-	// A redirected (merged) item answers under its target: the claims are read there.
-	const item = sitelinks.qid;
 	const { wikidata } = context;
 
-	let complete = true;
-	let firstError: unknown;
-	async function optional<T>(read: () => Promise<T | null>): Promise<T | null> {
+	interface ClaimsRead {
+		mbid: string | null;
+		activeSince: number | null;
+		originQid: string | null;
+		complete: boolean;
+		error?: unknown;
+	}
+	// Never rejects: a failed property read leaves its field `null` and the read incomplete.
+	async function readClaims(item: string): Promise<ClaimsRead> {
+		let claimsComplete = true;
+		let firstError: unknown;
+		async function optional<T>(run: () => Promise<T | null>): Promise<T | null> {
+			try {
+				return await run();
+			} catch (error) {
+				if (claimsComplete) firstError = error;
+				claimsComplete = false;
+				return null;
+			}
+		}
+		async function readMbid(): Promise<string | null> {
+			if (!withMbid) return null;
+			return bestWikidataClaim(
+				await wikidata.getClaims(item, MUSICBRAINZ_ARTIST_ID_PROPERTY, read),
+				mbidOf,
+			);
+		}
+		async function readActiveSince(): Promise<number | null> {
+			const inception = bestWikidataClaim(
+				await wikidata.getClaims(item, INCEPTION_PROPERTY, read),
+				wikidataYearOf,
+			);
+			if (inception !== null) return inception;
+			return bestWikidataClaim(
+				await wikidata.getClaims(item, WORK_PERIOD_START_PROPERTY, read),
+				wikidataYearOf,
+			);
+		}
+		const [mbid, activeSince, originQid] = await Promise.all([
+			optional(readMbid),
+			optional(readActiveSince),
+			optional(() => readOriginQid(context, item, read)),
+		]);
+		return claimsComplete
+			? { mbid, activeSince, originQid, complete: true }
+			: { mbid, activeSince, originQid, complete: false, error: firstError };
+	}
+
+	// The claims are asked under the id as given WHILE the sitelinks are read: the titles a
+	// caller waits for arrive one round earlier than after a sitelinks-then-claims sequence.
+	const claimsAsAsked = readClaims(qid);
+	const sitelinks = await readSitelinksWithRetry(context, qid, read);
+	if (sitelinks === null) {
+		await claimsAsAsked;
+		return { details: null, complete: true };
+	}
+	// A redirected (merged) item answers under its target: the claims are read there again.
+	const item = sitelinks.qid;
+	const claims = item === qid ? await claimsAsAsked : await claimsAsAsked.then(() => readClaims(item));
+	const { mbid, activeSince, originQid } = claims;
+	let complete = claims.complete;
+	let firstError = claims.error;
+
+	let origin: IdentityArtistLinks['origin'] = null;
+	if (originQid !== null) {
+		let label: string | null = null;
 		try {
-			return await read();
+			label =
+				(await wikidata.getLabels([originQid], { ...read, languages: context.labelLanguages }))[
+					originQid
+				] ?? null;
 		} catch (error) {
 			if (complete) firstError = error;
 			complete = false;
-			return null;
 		}
-	}
-
-	async function readMbid(): Promise<string | null> {
-		if (!withMbid) return null;
-		return bestWikidataClaim(
-			await wikidata.getClaims(item, MUSICBRAINZ_ARTIST_ID_PROPERTY, read),
-			mbidOf,
-		);
-	}
-	async function readActiveSince(): Promise<number | null> {
-		const inception = bestWikidataClaim(
-			await wikidata.getClaims(item, INCEPTION_PROPERTY, read),
-			wikidataYearOf,
-		);
-		if (inception !== null) return inception;
-		return bestWikidataClaim(
-			await wikidata.getClaims(item, WORK_PERIOD_START_PROPERTY, read),
-			wikidataYearOf,
-		);
-	}
-
-	const [mbid, activeSince, originQid] = await Promise.all([
-		optional(readMbid),
-		optional(readActiveSince),
-		optional(() => readOriginQid(context, item, read)),
-	]);
-	let origin: IdentityArtistLinks['origin'] = null;
-	if (originQid !== null) {
-		const label = await optional(
-			async () =>
-				(await wikidata.getLabels([originQid], { ...read, languages: context.labelLanguages }))[
-					originQid
-				] ?? null,
-		);
 		origin = { qid: originQid, label };
 	}
 
