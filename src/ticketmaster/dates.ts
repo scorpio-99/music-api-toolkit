@@ -1,7 +1,5 @@
 import type { TicketmasterEvent } from './model';
 
-type WithStart = Pick<TicketmasterEvent, 'start'>;
-
 /** `YYYY-MM-DD` and nothing else. */
 function isDateOnly(value: string): boolean {
 	return /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -15,7 +13,7 @@ function isWallTime(value: string): boolean {
 /** The calendar day of an event: the venue's (`localDate`), else the UTC day of the instant
  *  (`dateTime`), which can be the day before or after the venue's. `undefined` for an event
  *  without either. */
-export function eventLocalDay(event: WithStart): string | undefined {
+export function eventLocalDay(event: Pick<TicketmasterEvent, 'start'>): string | undefined {
 	return event.start.localDate ?? event.start.dateTime?.slice(0, 10);
 }
 
@@ -29,7 +27,7 @@ export function eventLocalDay(event: WithStart): string | undefined {
  * orders without any zone. The day is built from its parts, not with
  * `new Date('2027-03-05')`, which is UTC midnight.
  */
-export function ticketmasterEventStartMs(event: WithStart): number {
+export function ticketmasterEventStartMs(event: Pick<TicketmasterEvent, 'start'>): number {
 	const { start } = event;
 	if (start.dateUndetermined) return Number.NaN;
 	if (start.dateTime !== undefined) return Date.parse(start.dateTime);
@@ -50,7 +48,7 @@ interface StartKey {
 
 const NO_TIME = '';
 
-function startKey(event: WithStart): StartKey | null {
+function startKey(event: Pick<TicketmasterEvent, 'start'>): StartKey | null {
 	const { start } = event;
 	if (start.dateUndetermined) return null;
 	const instant = start.dateTime === undefined ? Number.NaN : Date.parse(start.dateTime);
@@ -79,7 +77,10 @@ function startKey(event: WithStart): StartKey | null {
  * Two timed events in different zones on the same local day order by their local times, not
  * by their instants: the order of a calendar, not of a clock.
  */
-export function compareTicketmasterEventsByStart(a: WithStart, b: WithStart): number {
+export function compareTicketmasterEventsByStart(
+	a: Pick<TicketmasterEvent, 'start'>,
+	b: Pick<TicketmasterEvent, 'start'>,
+): number {
 	const aKey = startKey(a);
 	const bKey = startKey(b);
 	if (aKey === null || bKey === null) {
@@ -99,7 +100,7 @@ export function compareTicketmasterEventsByStart(a: WithStart, b: WithStart): nu
 
 /** The same events with the undated ones moved behind the dated ones; the order inside each
  *  group stays the API's (a relevance order must survive). */
-export function undatedLast<T extends WithStart>(events: readonly T[]): T[] {
+export function undatedLast<T extends Pick<TicketmasterEvent, 'start'>>(events: readonly T[]): T[] {
 	const dated: T[] = [];
 	const undated: T[] = [];
 	for (const event of events) (event.start.dateUndetermined ? undated : dated).push(event);

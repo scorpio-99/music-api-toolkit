@@ -1,9 +1,9 @@
-// The Discovery API's resources as the API is observed to send them. Every field except the
-// ids is optional, and the transform additionally guards the fields declared here as present:
-// one off-contract record must not cost its whole page.
+// The Discovery API's resources as the API is observed to send them. Internal: the transform
+// reads them defensively, so every field is optional here, the ids and the page figures
+// included: one off-contract record must not cost its whole page.
 
 export interface TicketmasterRawImage {
-	url: string;
+	url?: string;
 	ratio?: string;
 	width?: number;
 	height?: number;
@@ -39,7 +39,7 @@ export interface TicketmasterRawUpcomingEvents {
 }
 
 export interface TicketmasterRawVenue {
-	id: string;
+	id?: string;
 	name?: string;
 	type?: string;
 	url?: string;
@@ -50,13 +50,14 @@ export interface TicketmasterRawVenue {
 	state?: { name?: string; stateCode?: string };
 	country?: { name?: string; countryCode?: string };
 	address?: { line1?: string; line2?: string };
-	location?: { longitude?: string; latitude?: string };
+	/** Observed as strings; a number is read the same way. */
+	location?: { longitude?: string | number; latitude?: string | number };
 	images?: TicketmasterRawImage[];
 	upcomingEvents?: TicketmasterRawUpcomingEvents;
 }
 
 export interface TicketmasterRawAttraction {
-	id: string;
+	id?: string;
 	name?: string;
 	type?: string;
 	url?: string;
@@ -91,7 +92,7 @@ export interface TicketmasterRawPromoter {
 }
 
 export interface TicketmasterRawEvent {
-	id: string;
+	id?: string;
 	name?: string;
 	type?: string;
 	url?: string;
@@ -106,7 +107,7 @@ export interface TicketmasterRawEvent {
 		presales?: { name?: string; startDateTime?: string; endDateTime?: string }[];
 	};
 	classifications?: TicketmasterRawClassification[];
-	priceRanges?: { type?: string; currency: string; min: number; max: number }[];
+	priceRanges?: { type?: string; currency?: string; min?: number; max?: number }[];
 	seatmap?: { staticUrl?: string };
 	ticketLimit?: { info?: string };
 	ageRestrictions?: { legalAgeEnforced?: boolean };
@@ -118,19 +119,19 @@ export interface TicketmasterRawEvent {
 }
 
 export interface TicketmasterRawPage {
-	size: number;
-	totalElements: number;
-	totalPages: number;
-	number: number;
+	size?: number;
+	totalElements?: number;
+	totalPages?: number;
+	number?: number;
 }
 
 export interface TicketmasterRawCollection<K extends string, T> {
 	_embedded?: { [P in K]?: T[] };
-	_links?: { self?: { href: string }; next?: { href: string } };
+	_links?: { self?: { href?: string }; next?: { href?: string } };
 	page?: TicketmasterRawPage;
 }
 
-/** The gateway's error body. On a 429 `errorcode` names the budget that ran out. */
+/** The gateway's error body. Observed: on a 429 `errorcode` names the budget that ran out. */
 export interface TicketmasterRawFault {
 	fault?: { faultstring?: string; detail?: { errorcode?: string } };
 }

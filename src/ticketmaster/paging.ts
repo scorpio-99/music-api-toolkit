@@ -6,10 +6,17 @@ import type { TicketmasterRawPage } from './raw';
 const DEEP_PAGING_ITEMS = 1000;
 const MAX_PAGE_SIZE = 200;
 
-/** `size` as the API accepts it: a whole number in 1..200. */
-export function clampPageSize(size: number | undefined, fallback: number): number {
-	const value = size === undefined || !Number.isFinite(size) ? fallback : Math.floor(size);
-	return Math.min(MAX_PAGE_SIZE, Math.max(1, value));
+/** A `size` option: `fallback` when it is left out; otherwise a whole number from 1 to 200,
+ *  the API's page sizes, and anything else (a fraction, 0, 201, `NaN`, a non-number) a
+ *  `RangeError`. Nothing is rounded or clamped. */
+export function pageSizeOf(size: number | undefined, fallback: number): number {
+	if (size === undefined) return fallback;
+	if (!Number.isInteger(size) || size < 1 || size > MAX_PAGE_SIZE) {
+		throw new RangeError(
+			`ticketmaster: \`size\` must be a whole number from 1 to ${String(MAX_PAGE_SIZE)}, got ${String(size)}.`,
+		);
+	}
+	return size;
 }
 
 /**
@@ -31,7 +38,7 @@ export function maxItemsOf(value: number | undefined): number | undefined {
  *  `(page + 1) * size <= 1000`, which satisfies the API's rule for every size and never asks
  *  for a page reaching past item 1000. */
 export function ticketmasterMaxPagesFor(size: number): number {
-	return Math.floor(DEEP_PAGING_ITEMS / clampPageSize(size, 1));
+	return Math.floor(DEEP_PAGING_ITEMS / Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(size))));
 }
 
 /** Throws `RangeError` for a page number that is not a whole number >= 0 (a call argument),
@@ -71,16 +78,22 @@ function finiteNumber(value: unknown): number | undefined {
 	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+/** The `page` object of a collection as it arrived (any value), or `{}`. */
+function rawPageOf(page: unknown): Record<keyof TicketmasterRawPage, unknown> | Record<string, never> {
+	return typeof page === 'object' && page !== null
+		? (page as Record<keyof TicketmasterRawPage, unknown>)
+		: {};
+}
+
+/** `page.totalElements` of a collection, when it is a finite number. */
+export function totalOf(page: unknown): number | undefined {
+	return finiteNumber(rawPageOf(page).totalElements);
+}
+
 /** The `page` object of a collection, or one built from what was read where the API sent
  *  none or sent a field that is not a finite number. */
-export function pageInfo(
-	page: TicketmasterRawPage | null | undefined,
-	size: number,
-	number: number,
-	count: number,
-): TicketmasterPageInfo {
-	const raw: Partial<Record<keyof TicketmasterRawPage, unknown>> =
-		typeof page === 'object' && page !== null ? page : {};
+export function pageInfo(page: unknown, size: number, number: number, count: number): TicketmasterPageInfo {
+	const raw: Partial<Record<keyof TicketmasterRawPage, unknown>> = rawPageOf(page);
 	return {
 		size: finiteNumber(raw.size) ?? size,
 		number: finiteNumber(raw.number) ?? number,

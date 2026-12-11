@@ -11,7 +11,7 @@ import { notifyCaller } from './callback';
 import { createTicketmasterAttractionsApi } from './attractions';
 import { TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS, resolveTicketmasterConfig } from './config';
 import type { TicketmasterClientConfig } from './config';
-import type { IndexedEvent, RememberedPackages, TicketmasterContext } from './context';
+import type { IndexedEvent, TicketmasterContext } from './context';
 import { TICKETMASTER_PROVIDER } from './errors';
 import { createTicketmasterEventsApi } from './events';
 import { createTicketmasterLimiter } from './limiter';
@@ -43,17 +43,19 @@ import { createTicketmasterStore } from './store';
 import { createTicketmasterTransport } from './transport';
 import { createTicketmasterVenuesApi } from './venues';
 
-/** Events the session index and the package memo hold at most. */
+/** Events the session index holds at most. */
 const SESSION_EVENTS = 2000;
 
 export interface TicketmasterClient {
 	// ---- events ---------------------------------------------------------------------------
-	/** ONE page of `/events`. With a `keyword` it is kept in instance memory only. */
+	/** ONE page of `/events` (`query.page`, `query.size`). With a `keyword` it is kept in
+	 *  instance memory only, never in the cache. */
 	searchEvents(
 		query: TicketmasterEventQuery,
 		options?: TicketmasterReadOptions,
 	): Promise<TicketmasterPage<TicketmasterEvent>>;
-	/** Reads pages until a short one, `maxItems`, or the deep-paging cap (`truncated`). */
+	/** Reads pages until a short one, `maxItems`, or the deep-paging cap (`truncated`). With
+	 *  a `keyword` it is kept in instance memory only, never in the cache. */
 	listEvents(
 		query: TicketmasterEventQuery,
 		options?: TicketmasterListOptions,
@@ -66,10 +68,14 @@ export interface TicketmasterClient {
 		attractionIds: string | readonly string[],
 		options?: TicketmasterAttractionEventsOptions,
 	): Promise<TicketmasterEventList>;
+	/** Events around a point, relevance first. Reads pages up to `maxItems` (default 100) or
+	 *  the deep-paging cap. */
 	getEventsNear(
 		center: TicketmasterGeoCircle,
 		options?: TicketmasterNearEventsOptions,
 	): Promise<TicketmasterEventList>;
+	/** Every event of one venue, date order: reads pages until a short one, `maxItems` or the
+	 *  deep-paging cap. */
 	getEventsByVenue(
 		venueId: string,
 		options?: TicketmasterVenueEventsOptions,
@@ -90,6 +96,8 @@ export interface TicketmasterClient {
 	): Promise<TicketmasterVenueEventCounts>;
 
 	// ---- attractions ----------------------------------------------------------------------
+	/** ONE page of attractions (`options.page`, `options.size`). Kept in instance memory only,
+	 *  never in the cache. */
 	searchAttractions(
 		keyword: string,
 		options?: TicketmasterAttractionSearchOptions,
@@ -98,11 +106,14 @@ export interface TicketmasterClient {
 	getAttraction(id: string, options?: TicketmasterReadOptions): Promise<TicketmasterAttraction | null>;
 
 	// ---- venues ---------------------------------------------------------------------------
+	/** ONE page of venues (`options.page`, `options.size`). Kept in instance memory only,
+	 *  never in the cache. */
 	searchVenues(
 		keyword: string,
 		options?: TicketmasterVenueSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterVenue>>;
-	getVenuesNear(
+	/** ONE page of venues around a point. Kept in instance memory only, never in the cache. */
+	searchVenuesNear(
 		center: TicketmasterGeoCircle,
 		options?: TicketmasterVenueSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterVenue>>;
@@ -135,7 +146,7 @@ export interface TicketmasterClient {
 	 *  block lives in this instance only: a second one finds out with one request. */
 	quotaBlockedUntil(): number;
 	/** Removes all stored Ticketmaster content this client can reach: its own memory (event
-	 *  index, package memo, search memo) and the cache — every entry of the client's own
+	 *  index with the packages, search memo) and the cache — every entry of the client's own
 	 *  default cache, and the `ticketmaster:` entries of an injected one (other modules'
 	 *  entries in a shared cache stay; another client on the same cache loses its copies too).
 	 *  The limiter and a quota block are kept. Call it while no read is running: a request in
@@ -186,13 +197,18 @@ export function createTicketmasterClient(config: TicketmasterClientConfig): Tick
 		keys: createTicketmasterKeys(resolved),
 		// With `cache: false` nothing is kept, the client's own memory included. An entry past
 		// every age it may answer at is dropped, not kept until the bound pushes it out.
+		// An entry is dead when no part of it may answer any more.
 		eventIndex: createLru<IndexedEvent>(resolved.keep ? SESSION_EVENTS : 0, {
-			isDead: ({ fetchedAt }) =>
-				resolved.now() - fetchedAt > Math.max(resolved.ttl.eventMs, resolved.ttl.maxStaleMs),
-			now: resolved.now,
-		}),
-		packageMemo: createLru<RememberedPackages>(resolved.keep ? SESSION_EVENTS : 0, {
-			isDead: ({ fetchedAt }) => resolved.now() - fetchedAt > TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS,
+			isDead: ({ fetchedAt, packagesFetchedAt }) => {
+				const nowMs = resolved.now();
+				const eventDead =
+					fetchedAt === undefined ||
+					nowMs - fetchedAt > Math.max(resolved.ttl.eventMs, resolved.ttl.maxStaleMs);
+				const packagesDead =
+					packagesFetchedAt === undefined ||
+					nowMs - packagesFetchedAt > TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS;
+				return eventDead && packagesDead;
+			},
 			now: resolved.now,
 		}),
 	};
@@ -203,7 +219,6 @@ export function createTicketmasterClient(config: TicketmasterClientConfig): Tick
 
 	function reset(): void {
 		context.eventIndex.clear();
-		context.packageMemo.clear();
 		context.store.reset();
 	}
 
@@ -235,7 +250,7 @@ export function createTicketmasterClient(config: TicketmasterClientConfig): Tick
 		searchAttractions: read(attractions.searchAttractions),
 		getAttraction: read(attractions.getAttraction),
 		searchVenues: read(venues.searchVenues),
-		getVenuesNear: read(venues.getVenuesNear),
+		searchVenuesNear: read(venues.searchVenuesNear),
 		getVenue: read(venues.getVenue),
 		resolveAttraction: read(artists.resolveAttraction),
 		getEventsForArtist: read(artists.getEventsForArtist),

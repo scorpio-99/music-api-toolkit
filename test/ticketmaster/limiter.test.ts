@@ -10,8 +10,8 @@ const HOUR = 60 * 60 * 1000;
 
 function limiterWith(overrides: Partial<TicketmasterLimiterOptions> = {}) {
 	return createTicketmasterLimiter({
-		maxPerSecond: 2,
-		minSpacingMs: 500,
+		requestsPerSecond: 2,
+		minIntervalMs: 500,
 		spikeCooldownMs: 1000,
 		unknownCooldownMs: 1500,
 		quotaBlockFallbackMs: 30 * 60 * 1000,
@@ -41,7 +41,7 @@ afterEach(() => {
 
 describe('the Ticketmaster limiter', () => {
 	it('keeps the minimum gap between two dispatches', async () => {
-		const times = dispatchTimes(limiterWith({ maxPerSecond: 5, minSpacingMs: 200 }), 3);
+		const times = dispatchTimes(limiterWith({ requestsPerSecond: 5, minIntervalMs: 200 }), 3);
 		await vi.advanceTimersByTimeAsync(2000);
 		// The core limiter adds its safety margin to the configured gap.
 		const gap = 200 + DEFAULT_RATE_MARGIN_MS;
@@ -49,7 +49,7 @@ describe('the Ticketmaster limiter', () => {
 	});
 
 	it('never dispatches more than the budget inside one sliding second', async () => {
-		const times = dispatchTimes(limiterWith({ maxPerSecond: 2, minSpacingMs: 100 }), 7);
+		const times = dispatchTimes(limiterWith({ requestsPerSecond: 2, minIntervalMs: 100 }), 7);
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(times).toHaveLength(7);
 		for (const start of times) {
@@ -88,7 +88,7 @@ describe('the Ticketmaster limiter', () => {
 		const limiter = limiterWith();
 		const error = limiter.blockForQuota(NOW + 2 * HOUR, URL_OF_REQUEST);
 		expect(error).toBeInstanceOf(TicketmasterQuotaError);
-		expect(error.resetAt).toBe(NOW + 2 * HOUR);
+		expect(error.resetAtMs).toBe(NOW + 2 * HOUR);
 		expect(limiter.quotaBlockedUntil()).toBe(NOW + 2 * HOUR);
 		await expect(limiter.acquire()).rejects.toBe(error);
 		await expect(limiter.acquire('low')).rejects.toBe(error);
@@ -138,11 +138,11 @@ describe('the Ticketmaster limiter', () => {
 
 	it('ignores a reset that is not a day counter and blocks for the fallback instead', () => {
 		const fallback = 30 * 60 * 1000;
-		expect(limiterWith().blockForQuota(NOW + 26 * HOUR, URL_OF_REQUEST).resetAt).toBe(NOW + fallback);
-		expect(limiterWith().blockForQuota(NOW - 1000, URL_OF_REQUEST).resetAt).toBe(NOW + fallback);
-		expect(limiterWith().blockForQuota(Number.NaN, URL_OF_REQUEST).resetAt).toBe(NOW + fallback);
-		expect(limiterWith().blockForQuota(undefined, URL_OF_REQUEST).resetAt).toBe(NOW + fallback);
-		expect(limiterWith().blockForQuota(NOW + 25 * HOUR, URL_OF_REQUEST).resetAt).toBe(NOW + 25 * HOUR);
+		expect(limiterWith().blockForQuota(NOW + 26 * HOUR, URL_OF_REQUEST).resetAtMs).toBe(NOW + fallback);
+		expect(limiterWith().blockForQuota(NOW - 1000, URL_OF_REQUEST).resetAtMs).toBe(NOW + fallback);
+		expect(limiterWith().blockForQuota(Number.NaN, URL_OF_REQUEST).resetAtMs).toBe(NOW + fallback);
+		expect(limiterWith().blockForQuota(undefined, URL_OF_REQUEST).resetAtMs).toBe(NOW + fallback);
+		expect(limiterWith().blockForQuota(NOW + 25 * HOUR, URL_OF_REQUEST).resetAtMs).toBe(NOW + 25 * HOUR);
 	});
 
 	it('schedules ONE finite wait for a cooldown with an empty window (no busy loop)', async () => {

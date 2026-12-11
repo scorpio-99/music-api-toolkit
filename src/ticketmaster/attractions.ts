@@ -5,8 +5,8 @@ import type {
 	TicketmasterReadOptions,
 	TicketmasterPage,
 } from './model';
-import { assertPageAllowed, clampPageSize, pageInfo } from './paging';
-import { resourceId } from './params';
+import { assertPageAllowed, pageInfo, pageSizeOf } from './paging';
+import { pinSegment, resourceId } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawAttraction, TicketmasterRawCollection } from './raw';
 import { toTicketmasterAttraction } from './transform';
@@ -21,13 +21,12 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 		keyword: string,
 		options?: TicketmasterAttractionSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterAttraction>> {
-		const size = clampPageSize(options?.size, SEARCH_PAGE_SIZE);
+		if (typeof keyword !== 'string') throw new TypeError('ticketmaster: the keyword must be a string.');
+		const size = pageSizeOf(options?.size, SEARCH_PAGE_SIZE);
 		const number = options?.page ?? 0;
 		assertPageAllowed(size, number);
 		const params: TicketmasterParams = { locale: config.locale };
-		if (typeof keyword !== 'string') throw new TypeError('ticketmaster: the keyword must be a string.');
-		const segmentId = options?.segmentId === undefined ? config.segmentId : options.segmentId;
-		if (segmentId !== null && segmentId !== '') params.segmentId = segmentId;
+		pinSegment(params, options?.segmentId === undefined ? config.segmentId : options.segmentId);
 		params.keyword = keyword.trim();
 		params.size = String(size);
 		if (number > 0) params.page = String(number);
@@ -50,7 +49,8 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 		return value;
 	}
 
-	/** The single-resource path is taken per Ticketmaster documentation. */
+	/** The single-resource path is taken per Ticketmaster documentation. Kept for
+	 *  `ttl.attractionsMs`, like the candidates of the resolve: one record type, one reading. */
 	async function getAttraction(
 		id: string,
 		options?: TicketmasterReadOptions,
@@ -58,7 +58,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 		const attractionId = resourceId(id);
 		const { value } = await store.cached<TicketmasterAttraction | null>(
 			keys.imageKey('attraction', { id: attractionId, locale: config.locale }),
-			config.ttl.venuesMs,
+			config.ttl.attractionsMs,
 			async () => {
 				const data = (await transport.get(
 					`/attractions/${encodeURIComponent(attractionId)}.json`,

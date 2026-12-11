@@ -1,5 +1,6 @@
 import type { ResponseHeadersLike } from '../core/internal';
 import type { TicketmasterQuotaSnapshot, TicketmasterRateLimitEvent } from './model';
+import type { TicketmasterRawFault } from './raw';
 
 /** A header as a number; `NaN` when it is absent or empty (`Number(null)` would read as 0 and
  *  turn a missing header into "nothing left"). */
@@ -9,26 +10,32 @@ function headerNumber(headers: ResponseHeadersLike, name: string): number {
 	return Number(value);
 }
 
+/** `Rate-Limit-Reset` (assumed: epoch ms), `undefined` when it is absent or no finite
+ *  number. */
+export function rateLimitResetOf(headers: ResponseHeadersLike): number | undefined {
+	const resetAtMs = headerNumber(headers, 'Rate-Limit-Reset');
+	return Number.isFinite(resetAtMs) ? resetAtMs : undefined;
+}
+
 /** The `Rate-Limit*` headers of one response, or `null` when they carry no usable reading
- *  (`Rate-Limit` and `Rate-Limit-Available` must be numbers, the limit positive). The counter
- *  is kept per KEY on the server, so the reading covers every process using that key. */
+ *  (`Rate-Limit` and `Rate-Limit-Available` must be numbers, the limit positive). Assumed: the
+ *  counter is kept per KEY on the server, so the reading covers every process using that
+ *  key. */
 export function parseTicketmasterRateLimitHeaders(
 	headers: ResponseHeadersLike,
-	now: number,
+	nowMs: number,
 ): TicketmasterQuotaSnapshot | null {
 	const limit = headerNumber(headers, 'Rate-Limit');
 	const available = headerNumber(headers, 'Rate-Limit-Available');
 	if (!Number.isFinite(limit) || !Number.isFinite(available) || limit <= 0) return null;
 	const over = headerNumber(headers, 'Rate-Limit-Over');
-	const resetAt = headerNumber(headers, 'Rate-Limit-Reset');
-	const snapshot: TicketmasterQuotaSnapshot = {
+	return {
 		limit,
 		available,
-		resetAt: Number.isFinite(resetAt) ? resetAt : 0,
-		observedAt: now,
+		...(Number.isFinite(over) ? { over } : {}),
+		resetAtMs: rateLimitResetOf(headers) ?? 0,
+		observedAtMs: nowMs,
 	};
-	if (Number.isFinite(over)) snapshot.over = over;
-	return snapshot;
 }
 
 export interface TicketmasterThrottle {
@@ -41,8 +48,7 @@ export interface TicketmasterThrottle {
  *  prefix is gateway detail. A body without a code, or with another one, is `unknown`. This is
  *  observed gateway behaviour, not a documented contract. */
 export function classifyThrottle(body: unknown): TicketmasterThrottle {
-	const raw = (body as { fault?: { detail?: { errorcode?: unknown } } } | null | undefined)?.fault?.detail
-		?.errorcode;
+	const raw: unknown = (body as TicketmasterRawFault | null | undefined)?.fault?.detail?.errorcode;
 	const errorCode = typeof raw === 'string' ? raw : null;
 	if (errorCode?.endsWith('QuotaViolation') === true) return { kind: 'quota', errorCode };
 	if (errorCode?.endsWith('SpikeArrestViolation') === true) return { kind: 'spike', errorCode };

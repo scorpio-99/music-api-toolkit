@@ -1,66 +1,68 @@
-import { MusicApiError, RateLimitError } from '../core/internal';
+import { MusicApiError, RateLimitError, brandError, hasErrorBrand } from '../core/internal';
+import type { MusicApiErrorOptions } from '../core/internal';
 import type { TicketmasterEvent } from './model';
 
 export const TICKETMASTER_PROVIDER = 'ticketmaster';
 
-export interface TicketmasterQuotaErrorOptions {
+export interface TicketmasterQuotaErrorOptions extends MusicApiErrorOptions {
 	/** Epoch ms the instance refuses calls until. */
-	resetAt: number;
+	resetAtMs: number;
 	/** The URL of the request that reported the spent budget; stored redacted. */
 	url: string;
 	/** The gateway's error code, when the body carried one. */
-	code?: string;
-	cause?: unknown;
+	code?: string | undefined;
 }
 
 /** The day budget of the key is spent. Thrown by the 429 that reports it and by every later
- *  call, without sending, until `resetAt`: nothing succeeds before the counter resets, and
+ *  call, without sending, until `resetAtMs`: nothing succeeds before the counter resets, and
  *  each attempt would still be counted. */
 export class TicketmasterQuotaError extends RateLimitError {
 	/** Epoch ms the instance refuses calls until. */
-	readonly resetAt: number;
+	readonly resetAtMs: number;
 
 	constructor(message: string, options: TicketmasterQuotaErrorOptions) {
 		super(message, {
-			provider: TICKETMASTER_PROVIDER,
+			provider: options.provider ?? TICKETMASTER_PROVIDER,
 			status: 429,
 			url: options.url,
 			code: options.code,
 			cause: options.cause,
 		});
 		this.name = 'TicketmasterQuotaError';
-		this.resetAt = options.resetAt;
+		brandError(this, 'TicketmasterQuotaError');
+		this.resetAtMs = options.resetAtMs;
 	}
 }
 
-export interface TicketmasterDeepPagingErrorOptions {
+export interface TicketmasterDeepPagingErrorOptions extends MusicApiErrorOptions {
+	/** The page size asked for. */
 	size: number;
+	/** The zero-based page number asked for. */
 	page: number;
-	cause?: unknown;
 }
 
-/** A request for a page past the deep-paging cap, refused before it is sent: the API answers
- *  it with a 400 that still costs a unit of the day budget. */
+/** A request for a page past the deep-paging cap, refused before it is sent (assumed: the API
+ *  answers it with a 400 that still costs a unit of the day budget). */
 export class TicketmasterDeepPagingError extends MusicApiError {
 	readonly size: number;
 	readonly page: number;
 
 	constructor(message: string, options: TicketmasterDeepPagingErrorOptions) {
-		super(message, { provider: TICKETMASTER_PROVIDER, cause: options.cause });
+		super(message, { provider: options.provider ?? TICKETMASTER_PROVIDER, cause: options.cause });
 		this.name = 'TicketmasterDeepPagingError';
+		brandError(this, 'TicketmasterDeepPagingError');
 		this.size = options.size;
 		this.page = options.page;
 	}
 }
 
-export interface TicketmasterIncompleteResultErrorOptions {
+export interface TicketmasterIncompleteResultErrorOptions extends MusicApiErrorOptions {
 	/** The events of the requests that succeeded. */
-	partial: TicketmasterEvent[];
+	partial: readonly TicketmasterEvent[];
 	/** How many of the `total` requests failed. */
 	failed: number;
+	/** The requests the list needed. */
 	total: number;
-	/** The last failure. */
-	cause?: unknown;
 }
 
 /**
@@ -76,15 +78,34 @@ export interface TicketmasterIncompleteResultErrorOptions {
  * part would read as "no events". `cause` is the last failure.
  */
 export class TicketmasterIncompleteResultError extends MusicApiError {
-	readonly partial: TicketmasterEvent[];
+	readonly partial: readonly TicketmasterEvent[];
 	readonly failed: number;
 	readonly total: number;
 
 	constructor(message: string, options: TicketmasterIncompleteResultErrorOptions) {
-		super(message, { provider: TICKETMASTER_PROVIDER, cause: options.cause });
+		super(message, { provider: options.provider ?? TICKETMASTER_PROVIDER, cause: options.cause });
 		this.name = 'TicketmasterIncompleteResultError';
+		brandError(this, 'TicketmasterIncompleteResultError');
 		this.partial = options.partial;
 		this.failed = options.failed;
 		this.total = options.total;
 	}
+}
+
+/** A `TicketmasterQuotaError`, from either copy of the package (see `isMusicApiError`). */
+export function isTicketmasterQuotaError(value: unknown): value is TicketmasterQuotaError {
+	return hasErrorBrand(value, 'TicketmasterQuotaError');
+}
+
+/** A `TicketmasterDeepPagingError`, from either copy of the package (see `isMusicApiError`). */
+export function isTicketmasterDeepPagingError(value: unknown): value is TicketmasterDeepPagingError {
+	return hasErrorBrand(value, 'TicketmasterDeepPagingError');
+}
+
+/** A `TicketmasterIncompleteResultError`, from either copy of the package (see
+ *  `isMusicApiError`). */
+export function isTicketmasterIncompleteResultError(
+	value: unknown,
+): value is TicketmasterIncompleteResultError {
+	return hasErrorBrand(value, 'TicketmasterIncompleteResultError');
 }

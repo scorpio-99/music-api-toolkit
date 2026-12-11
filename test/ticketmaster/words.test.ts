@@ -1,18 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { foldName } from '../../src/core/internal';
+import { foldName, wordIndexOf } from '../../src/core/internal';
 import {
 	TICKETMASTER_TRIBUTE_PATTERN,
 	collapseTicketmasterUpsells,
-	hasTicketmasterDiscriminativeGenre,
 	isTicketmasterTributeAct,
-	matchTicketmasterAttraction,
 	ticketmasterGenresConflict,
-	toTicketmasterAttraction,
-	toTicketmasterEvent,
 } from '../../src/ticketmaster/index';
-import type { TicketmasterAttraction, TicketmasterRawAttraction } from '../../src/ticketmaster/index';
-import { wordIndexOf } from '../../src/ticketmaster/words';
+import type {
+	TicketmasterArtistRef,
+	TicketmasterAttraction,
+	TicketmasterAttractionMatch,
+} from '../../src/ticketmaster/index';
+import { matchTicketmasterAttraction as matchWithArtistGenres } from '../../src/ticketmaster/artist-match';
+import { hasTicketmasterDiscriminativeGenre } from '../../src/ticketmaster/genre-conflict';
+import type { GenreRulesInput } from '../../src/ticketmaster/genre-conflict';
+import type { TicketmasterRawAttraction } from '../../src/ticketmaster/raw';
+import { toTicketmasterAttraction, toTicketmasterEvent } from '../../src/ticketmaster/transform';
 import { rawAttraction, rawEvent } from './fixtures';
+
+/** The matcher with the artist's genres as an argument of their own: the cases below were
+ *  written against that form; the matcher reads them from `artist.genres`. */
+function matchTicketmasterAttraction(
+	candidates: readonly TicketmasterAttraction[],
+	artist: TicketmasterArtistRef,
+	genres: readonly string[],
+	rules?: GenreRulesInput,
+	tributePattern?: RegExp | null,
+): TicketmasterAttractionMatch | null {
+	return matchWithArtistGenres(candidates, { ...artist, genres }, rules, tributePattern);
+}
 
 function found(haystack: string, needle: string): number {
 	return wordIndexOf(foldName(haystack), foldName(needle));

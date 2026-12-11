@@ -97,7 +97,7 @@ describe('baseUrl', () => {
 			fetch,
 			baseUrl: 'http://127.0.0.1:8080/tm/',
 			allowLoopbackHttp: true,
-			rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
+			rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 },
 		});
 		await client.getEventsByVenue('V1');
 		expect(String(fetch.mock.calls[0]?.[0])).toMatch(/^http:\/\/127\.0\.0\.1:8080\/tm\/events\.json\?/);

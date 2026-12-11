@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryCache } from '../../src/core/index';
-import type { TicketmasterRawEvent } from '../../src/ticketmaster/index';
+import type { TicketmasterRawEvent } from '../../src/ticketmaster/raw';
 import { deferred } from '../core/helpers';
 import { NOW, eventsBody, rawEvent, respond, settle, testClient, throttled } from './fixtures';
 import type { Router } from './fixtures';

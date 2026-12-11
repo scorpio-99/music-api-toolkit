@@ -32,7 +32,7 @@ describe('process exit on real timers', () => {
 		const reads = createTicketmasterClient({
 			apiKey: API_KEY,
 			fetch: answering,
-			rateLimit: { maxPerSecond: 20, minSpacingMs: 10 },
+			rateLimit: { requestsPerSecond: 20, minIntervalMs: 10 },
 		});
 		await Promise.all([reads.listEvents({ venueId: 'V1' }), reads.getEventsByVenue('V2')]);
 
@@ -50,7 +50,7 @@ describe('process exit on real timers', () => {
 			fetch: () => deferred<never>().promise,
 			timeoutMs: 30,
 			retry: { attempts: 1 },
-			rateLimit: { maxPerSecond: 20, minSpacingMs: 50 },
+			rateLimit: { requestsPerSecond: 20, minIntervalMs: 50 },
 		});
 		const stalled = await Promise.all(
 			['DE', 'FR', 'NL'].map((countryCode) => failure(hanging.searchEvents({ countryCode }))),
@@ -63,7 +63,7 @@ describe('process exit on real timers', () => {
 			apiKey: API_KEY,
 			fetch: answering,
 			maxQueueMs: 20,
-			rateLimit: { maxPerSecond: 1, minSpacingMs: 200 },
+			rateLimit: { requestsPerSecond: 1, minIntervalMs: 200 },
 		});
 		const queued = await Promise.all(
 			['DE', 'FR', 'NL'].map((countryCode) => failure(bounded.searchEvents({ countryCode }))),

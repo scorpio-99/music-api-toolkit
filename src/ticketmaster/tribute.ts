@@ -1,4 +1,4 @@
-import { patternMatches } from './words';
+import { patternMatches } from '../core/internal';
 
 /**
  * Words a tribute or cover act carries in its name: English and French billing habits

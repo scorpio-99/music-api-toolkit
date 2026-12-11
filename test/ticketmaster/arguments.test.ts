@@ -83,7 +83,7 @@ describe('a page number', () => {
 				() => tm.searchEvents({ keyword: 'nova', page }),
 				() => tm.searchVenues('arena', { page }),
 				() => tm.searchAttractions('nova', { page }),
-				() => tm.getVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 10 }, { page }),
+				() => tm.searchVenuesNear({ latitude: 52.5, longitude: 13.4, radius: 10 }, { page }),
 			];
 			for (const read of reads) {
 				const error = await settle(read()).catch((caught: unknown) => caught);
@@ -119,7 +119,7 @@ describe('a geo circle', () => {
 		it(`with ${what} is a RangeError on every path, the keyword fallback included`, async () => {
 			const { client: tm, calls } = client();
 			await expect(settle(tm.getEventsNear(circle))).rejects.toBeInstanceOf(RangeError);
-			await expect(settle(tm.getVenuesNear(circle))).rejects.toBeInstanceOf(RangeError);
+			await expect(settle(tm.searchVenuesNear(circle))).rejects.toBeInstanceOf(RangeError);
 			await expect(
 				settle(tm.getEventsForArtist({ name: 'Nova Lark' }, { near: circle })),
 			).rejects.toBeInstanceOf(RangeError);

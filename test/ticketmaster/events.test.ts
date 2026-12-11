@@ -5,7 +5,7 @@ import {
 	TicketmasterIncompleteResultError,
 	TicketmasterQuotaError,
 } from '../../src/ticketmaster/index';
-import type { TicketmasterRawEvent } from '../../src/ticketmaster/index';
+import type { TicketmasterRawEvent } from '../../src/ticketmaster/raw';
 import { deferred } from '../core/helpers';
 import {
 	NOW,
@@ -602,7 +602,7 @@ describe('date order', () => {
 describe('error classes', () => {
 	it('take a message and an options object', () => {
 		const quota = new TicketmasterQuotaError('spent', {
-			resetAt: NOW + 1000,
+			resetAtMs: NOW + 1000,
 			url: 'https://app.ticketmaster.com/discovery/v2/events.json?apikey=synthetic',
 			code: 'policies.ratelimit.QuotaViolation',
 		});
@@ -612,7 +612,7 @@ describe('error classes', () => {
 			message: 'spent',
 			provider: 'ticketmaster',
 			status: 429,
-			resetAt: NOW + 1000,
+			resetAtMs: NOW + 1000,
 			url: 'https://app.ticketmaster.com/discovery/v2/events.json',
 			code: 'policies.ratelimit.QuotaViolation',
 		});

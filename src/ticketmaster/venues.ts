@@ -7,7 +7,7 @@ import type {
 	TicketmasterVenue,
 	TicketmasterVenueSearchOptions,
 } from './model';
-import { assertPageAllowed, clampPageSize, pageInfo } from './paging';
+import { assertPageAllowed, pageInfo, pageSizeOf } from './paging';
 import { countryCodeOf, geoParams, resourceId } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawCollection, TicketmasterRawVenue } from './raw';
@@ -51,12 +51,12 @@ export function dedupeTicketmasterVenues(venues: readonly TicketmasterVenue[]): 
 export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 	const { config, transport, store, keys } = context;
 
-	// Venue queries carry no segment: the endpoint has none.
+	// Venue queries carry no segment (assumed: the endpoint has none).
 	function pageParams(
 		lead: TicketmasterParams,
 		options: TicketmasterVenueSearchOptions | undefined,
 	): { params: TicketmasterParams; size: number; number: number } {
-		const size = clampPageSize(options?.size, SEARCH_PAGE_SIZE);
+		const size = pageSizeOf(options?.size, SEARCH_PAGE_SIZE);
 		const number = options?.page ?? 0;
 		assertPageAllowed(size, number);
 		const params: TicketmasterParams = { locale: config.locale, ...lead };
@@ -98,7 +98,7 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		return value;
 	}
 
-	async function getVenuesNear(
+	async function searchVenuesNear(
 		center: TicketmasterGeoCircle,
 		options?: TicketmasterVenueSearchOptions,
 	): Promise<TicketmasterPage<TicketmasterVenue>> {
@@ -139,5 +139,5 @@ export function createTicketmasterVenuesApi(context: TicketmasterContext) {
 		return value;
 	}
 
-	return { searchVenues, getVenuesNear, getVenue };
+	return { searchVenues, searchVenuesNear, getVenue };
 }

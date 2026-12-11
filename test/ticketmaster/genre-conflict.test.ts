@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { TICKETMASTER_DEFAULT_GENRE_RULES, ticketmasterGenresConflict } from '../../src/ticketmaster/index';
 import {
-	TICKETMASTER_DEFAULT_GENRE_RULES,
 	hasTicketmasterDiscriminativeGenre,
-	ticketmasterGenresConflict,
 	ticketmasterGenresOverlap,
-} from '../../src/ticketmaster/index';
+} from '../../src/ticketmaster/genre-conflict';
 
 describe('ticketmasterGenresConflict', () => {
 	it('rejects a J-Pop artist against a Hip-Hop/Rap attraction', () => {

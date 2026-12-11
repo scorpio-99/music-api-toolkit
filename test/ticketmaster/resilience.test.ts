@@ -25,7 +25,7 @@ import {
 } from './fixtures';
 
 /** Real pacing (2 per second, 500 ms apart): requests made together queue. */
-const PACED = { rateLimit: { maxPerSecond: 2, minSpacingMs: 500 } };
+const PACED = { rateLimit: { requestsPerSecond: 2, minIntervalMs: 500 } };
 
 async function outcome(promise: Promise<unknown>): Promise<unknown> {
 	return settle(

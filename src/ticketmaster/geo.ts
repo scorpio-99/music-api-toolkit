@@ -5,14 +5,19 @@ function toRadians(degrees: number): number {
 	return degrees * (Math.PI / 180);
 }
 
-/** Great-circle (haversine) distance in kilometres. */
-export function ticketmasterDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-	const dLat = toRadians(lat2 - lat1);
-	const dLon = toRadians(lon2 - lon1);
-	const a =
+/** Great-circle (haversine) distance between two points, in kilometres: a venue
+ *  (`TicketmasterEventVenue`) and a circle's centre (`TicketmasterGeoCircle`) are both
+ *  points. */
+export function ticketmasterDistanceKm(
+	a: { readonly latitude: number; readonly longitude: number },
+	b: { readonly latitude: number; readonly longitude: number },
+): number {
+	const dLat = toRadians(b.latitude - a.latitude);
+	const dLon = toRadians(b.longitude - a.longitude);
+	const h =
 		Math.sin(dLat / 2) ** 2 +
-		Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) * Math.sin(dLon / 2) ** 2;
-	return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+		Math.cos(toRadians(a.latitude)) * Math.cos(toRadians(b.latitude)) * Math.sin(dLon / 2) ** 2;
+	return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
 /** `value` rounded to `decimals` places (2 is about 1.1 km of latitude). */

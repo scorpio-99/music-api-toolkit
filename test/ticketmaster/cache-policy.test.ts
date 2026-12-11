@@ -333,7 +333,7 @@ describe('a stored copy answering a failure', () => {
 			firstThen(respond(200, attractionsBody([rawAttraction()])), () => respond(500, {})),
 			{
 				retry: { attempts: 1 },
-				ttl: { attractionCandidatesMs: HOUR },
+				ttl: { attractionsMs: HOUR },
 			},
 		);
 		await settle(resolve.client.resolveAttraction({ name: 'Nova Lark' }));
@@ -407,7 +407,7 @@ describe('a stored copy answering a failure', () => {
 		vi.setSystemTime(NOW);
 		const filled = testClient(
 			firstThen(respond(200, attractionsBody([rawAttraction()])), () => respond(500, {})),
-			{ retry: { attempts: 1 }, ttl: { attractionCandidatesMs: HOUR } },
+			{ retry: { attempts: 1 }, ttl: { attractionsMs: HOUR } },
 		);
 		await settle(filled.client.resolveAttraction({ name: 'Nova Lark' }));
 		vi.setSystemTime(NOW + 2 * HOUR);
@@ -444,7 +444,7 @@ describe('cache keys', () => {
 		await settle(client.getEvent('E404'));
 		await settle(client.countEventsByVenue(['V1', 'V2']));
 		await settle(client.getAttraction('A1'));
-		await settle(client.getVenuesNear(near));
+		await settle(client.searchVenuesNear(near));
 		await settle(client.getVenue('V1'));
 		await settle(client.resolveAttraction({ name: 'Nova Lark', mbid: MBID }));
 		await settle(client.getEventsForArtist({ name: 'The Harbor Lights' }));
@@ -495,7 +495,7 @@ describe('a failed refresh', () => {
 			['getEvent', (refresh) => client.getEvent('E1', { refresh })],
 			['countEventsByVenue', (refresh) => client.countEventsByVenue(['V1'], { refresh })],
 			['getAttraction', (refresh) => client.getAttraction('A1', { refresh })],
-			['getVenuesNear', (refresh) => client.getVenuesNear(near, { refresh })],
+			['searchVenuesNear', (refresh) => client.searchVenuesNear(near, { refresh })],
 			['getVenue', (refresh) => client.getVenue('V1', { refresh })],
 			['resolveAttraction', (refresh) => client.resolveAttraction({ name: 'Nova Lark' }, { refresh })],
 			['searchVenues', (refresh) => client.searchVenues('arena', { refresh })],
@@ -620,7 +620,7 @@ describe('a stored miss', () => {
 			['searchEvents', () => client.searchEvents({ countryCode: 'DE' })],
 			['getEventsForArtist', () => client.getEventsForArtist({ name: 'Nova Lark' })],
 			['countEventsByVenue', () => client.countEventsByVenue(['V1'])],
-			['getVenuesNear', () => client.getVenuesNear(near)],
+			['searchVenuesNear', () => client.searchVenuesNear(near)],
 		];
 		for (const [, read] of reads) await settle(read());
 		down = true;
@@ -656,7 +656,7 @@ describe('configuration in cache keys', () => {
 				(await settle(client.getEventsByVenue('V1'))).events[0]?.images.length,
 				(await settle(client.searchEvents({ countryCode: 'DE' }))).items[0]?.images.length,
 				(await settle(client.getEvent('E9')))?.images.length,
-				(await settle(client.getVenuesNear(near))).items[0]?.images.length,
+				(await settle(client.searchVenuesNear(near))).items[0]?.images.length,
 				(await settle(client.getVenue('V1')))?.images.length,
 				(await settle(client.getAttraction('A1')))?.images.length,
 				(await settle(client.getEventsForArtist({ name: 'Nova Lark' }))).events[0]?.images.length,
@@ -702,7 +702,7 @@ describe('configuration in cache keys', () => {
 	it('keeps the answers of one API root away from a client on another', async () => {
 		const cache = createMemoryCache();
 		const fetchOf = (name: string) => vi.fn(async () => respond(200, eventsBody([rawEvent({ name })])));
-		const options = { apiKey: API_KEY, cache, rateLimit: { maxPerSecond: 500, minSpacingMs: 0 } };
+		const options = { apiKey: API_KEY, cache, rateLimit: { requestsPerSecond: 500, minIntervalMs: 0 } };
 		const live = fetchOf('Live');
 		const staging = fetchOf('Staging');
 		const one = createTicketmasterClient({ ...options, fetch: live });
@@ -757,7 +757,7 @@ describe('TTL configuration', () => {
 					emptyArtistEventsMs: 24 * HOUR,
 					venuesMs: 24 * HOUR,
 					// Treated by this library as not being Event Content: no bound.
-					attractionCandidatesMs: 30 * 24 * HOUR,
+					attractionsMs: 30 * 24 * HOUR,
 					attractionMissMs: 3 * 24 * HOUR,
 				},
 			}),
@@ -766,14 +766,14 @@ describe('TTL configuration', () => {
 
 	it('reads every TTL from its `…Ms` field', async () => {
 		const { client, calls } = testClient(anything, {
-			ttl: { eventMs: 1000, venuesMs: 2000, attractionCandidatesMs: 3000, searchMs: 4000 },
+			ttl: { eventMs: 1000, venuesMs: 2000, attractionsMs: 3000, searchMs: 4000 },
 		});
 		const reads: [number, () => Promise<unknown>][] = [
 			[1000, () => client.getEvent('E1')],
 			[2000, () => client.getVenue('V1')],
 			[3000, () => client.resolveAttraction({ name: 'Nova Lark', mbid: MBID })],
 			[4000, () => client.searchVenues('arena')],
-			[2000, () => client.getAttraction('A1')],
+			[3000, () => client.getAttraction('A1')],
 			[4000, () => client.searchAttractions('nova')],
 		];
 		for (const [ttl, read] of reads) {
@@ -802,7 +802,9 @@ describe('onStale', () => {
 		expect((await settle(client.getEventsByVenue('V1'))).events).toHaveLength(1);
 		expect(onStale).toHaveBeenCalledTimes(1);
 		expect(onStale.mock.calls[0]?.[0]).toMatchObject({
+			provider: 'ticketmaster',
 			kind: 'events:list',
+			key: expect.stringMatching(/^ticketmaster:/) as unknown,
 			ageMs: 4 * HOUR,
 			error: { status: 500 },
 		});
@@ -1024,7 +1026,7 @@ describe('reset()', () => {
 		const { client } = testClient(() =>
 			throttled('QuotaViolation', { 'Rate-Limit-Reset': String(NOW + HOUR) }),
 		);
-		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ resetAt: NOW + HOUR });
+		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ resetAtMs: NOW + HOUR });
 		client.reset();
 		expect(client.quotaBlockedUntil()).toBe(NOW + HOUR);
 	});
@@ -1089,7 +1091,7 @@ describe('retry configuration', () => {
 				return throttled('SpikeArrestViolation');
 			},
 			{
-				rateLimit: { maxPerSecond: 500, minSpacingMs: 0, spikeCooldownMs: 0 },
+				rateLimit: { requestsPerSecond: 500, minIntervalMs: 0, spikeCooldownMs: 0 },
 				retry: { throttleAttempts: 3, throttleBaseDelayMs: 4000, maxDelayMs: 5000 },
 			},
 		);

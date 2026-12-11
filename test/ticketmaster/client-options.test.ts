@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, RateLimitError } from '../../src/core/index';
+import type { StaleAnswerEvent } from '../../src/core/index';
 import { pickTicketmasterImage } from '../../src/ticketmaster/index';
-import type { TicketmasterImage, TicketmasterStaleEvent } from '../../src/ticketmaster/index';
+import type { TicketmasterImage } from '../../src/ticketmaster/index';
 import {
 	NOW,
 	attractionsBody,
@@ -35,7 +36,7 @@ describe('ticketmaster staleOnError', () => {
 	const stored = (): Router => firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {}));
 
 	it("defaults to 'reads': a failed read is answered from the stored copy, a failed refresh surfaces", async () => {
-		const events: TicketmasterStaleEvent[] = [];
+		const events: StaleAnswerEvent[] = [];
 		const { client } = testClient(stored(), { retry: once, onStale: (event) => events.push(event) });
 		await settle(client.getEventsByVenue('V1'));
 		vi.setSystemTime(NOW + 4 * HOUR);
@@ -48,7 +49,7 @@ describe('ticketmaster staleOnError', () => {
 	});
 
 	it("'reads-and-refresh': a failed refresh keeps the stored copy and tells onStale", async () => {
-		const events: TicketmasterStaleEvent[] = [];
+		const events: StaleAnswerEvent[] = [];
 		const { client, calls } = testClient(stored(), {
 			retry: once,
 			staleOnError: 'reads-and-refresh',
@@ -64,7 +65,7 @@ describe('ticketmaster staleOnError', () => {
 	});
 
 	it("'reads-and-refresh': a single event is answered from the list-fed index when its refresh fails", async () => {
-		const events: TicketmasterStaleEvent[] = [];
+		const events: StaleAnswerEvent[] = [];
 		const { client } = testClient(
 			({ path }) =>
 				path === '/events.json' ? respond(200, eventsBody([rawEvent()])) : respond(500, {}),
@@ -207,7 +208,7 @@ describe('a per-call retry bound', () => {
 			firstThen(throttled('SpikeArrestViolation'), () => respond(200, eventsBody([rawEvent()]))),
 			{
 				retry: { throttleBaseDelayMs: 5000 },
-				rateLimit: { maxPerSecond: 500, minSpacingMs: 0, spikeCooldownMs: 0 },
+				rateLimit: { requestsPerSecond: 500, minIntervalMs: 0, spikeCooldownMs: 0 },
 			},
 		);
 		const started = Date.now();
@@ -231,7 +232,7 @@ describe('a per-call retry bound', () => {
 			firstThen(throttled('SpikeArrestViolation'), () => respond(200, eventsBody([rawEvent()]))),
 			{
 				retry: { throttleBaseDelayMs: 5000 },
-				rateLimit: { maxPerSecond: 500, minSpacingMs: 0, spikeCooldownMs: 0 },
+				rateLimit: { requestsPerSecond: 500, minIntervalMs: 0, spikeCooldownMs: 0 },
 			},
 		);
 		const pending = client.getEventsByVenue('V1', { retry: { maxDelayMs: 6000 } });

@@ -1,7 +1,10 @@
-import { isQueueTicket } from '../core/internal';
+import { isQueueTicket, optionalObject, priorityRank } from '../core/internal';
 import type { TicketmasterRetryOverride } from './model';
 
-const PRIORITIES: readonly string[] = ['high', 'normal', 'low'];
+/** The `Fail` of a call argument of a wrong shape: a `TypeError`. */
+export function argumentFailure(message: string): never {
+	throw new TypeError(`ticketmaster: ${message}`);
+}
 
 /** A wrong value as message text, whatever its type. */
 function shown(value: unknown): string {
@@ -14,24 +17,27 @@ function shown(value: unknown): string {
 
 const RETRY_OVERRIDE_FIELDS: readonly string[] = ['attempts', 'throttleAttempts', 'maxDelayMs'];
 
+/** The fields of `TicketmasterCollapseUpsellOptions`. */
+export const COLLAPSE_UPSELL_FIELDS: readonly string[] = [
+	'upsellPattern',
+	'addOnPattern',
+	'dropOrphanAddOns',
+];
+
 /** A per-call `retry` checked as a call argument: `TypeError` for a value that is not an
  *  object or names a field the client does not read (`{ attemps: 1 }` would leave the client's
  *  figure in force without a word), `RangeError` for a figure out of range. */
 export function assertRetryOverride(
 	override: unknown,
 ): asserts override is TicketmasterRetryOverride | undefined {
-	if (override === undefined) return;
-	if (typeof override !== 'object' || override === null || Array.isArray(override)) {
-		throw new TypeError('ticketmaster: `retry` must be an object.');
-	}
-	for (const field of Object.keys(override)) {
-		if (!RETRY_OVERRIDE_FIELDS.includes(field)) {
-			throw new TypeError(
-				`ticketmaster: unknown option \`retry.${field}\`; the options are ${RETRY_OVERRIDE_FIELDS.join(', ')}.`,
-			);
-		}
-	}
-	const { attempts, throttleAttempts, maxDelayMs } = override as Record<string, unknown>;
+	const checked = optionalObject(
+		argumentFailure,
+		'retry',
+		override as object | undefined,
+		RETRY_OVERRIDE_FIELDS,
+	);
+	if (checked === undefined) return;
+	const { attempts, throttleAttempts, maxDelayMs } = checked as Record<string, unknown>;
 	for (const [name, value] of [
 		['attempts', attempts],
 		['throttleAttempts', throttleAttempts],
@@ -62,17 +68,14 @@ export function assertReadOptions(options: unknown): void {
 	if (typeof options !== 'object' || options === null || Array.isArray(options)) {
 		throw new TypeError('ticketmaster: the options must be an object.');
 	}
-	const { priority, retry, ticket, maxQueueMs } = options as {
+	const { priority, retry, ticket, maxQueueMs, collapseUpsells } = options as {
 		priority?: unknown;
 		retry?: unknown;
 		ticket?: unknown;
 		maxQueueMs?: unknown;
+		collapseUpsells?: unknown;
 	};
-	if (priority !== undefined && (typeof priority !== 'string' || !PRIORITIES.includes(priority))) {
-		throw new TypeError(
-			`ticketmaster: \`priority\` must be 'high', 'normal' or 'low', got ${shown(priority)}.`,
-		);
-	}
+	priorityRank(priority, 'ticketmaster');
 	assertRetryOverride(retry);
 	if (ticket !== undefined && !isQueueTicket(ticket)) {
 		throw new TypeError('ticketmaster: `ticket` must be a ticket from `createQueueTicket`.');
@@ -85,5 +88,9 @@ export function assertReadOptions(options: unknown): void {
 		throw new RangeError(
 			`ticketmaster: \`maxQueueMs\` must be a positive number or false, got ${shown(maxQueueMs)}.`,
 		);
+	}
+	// The list reads' own collapse setting: an unknown field would leave the default in force.
+	if (collapseUpsells !== undefined && typeof collapseUpsells !== 'boolean') {
+		optionalObject(argumentFailure, 'collapseUpsells', collapseUpsells as object, COLLAPSE_UPSELL_FIELDS);
 	}
 }

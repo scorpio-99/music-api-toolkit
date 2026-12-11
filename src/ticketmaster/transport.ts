@@ -2,46 +2,45 @@ import {
 	NetworkError,
 	ParseError,
 	RateLimitError,
-	TimeoutError,
 	backoffDelay,
 	createQueueDeadline,
 	createStallBreaker,
+	isNetworkError,
+	isTimeoutError,
+	queryString,
 	redactText,
 	requestJson,
 	retryAfterExceeds,
 	sleep,
 	toHttpError,
 } from '../core/internal';
-import type { FetchLike, JsonResponse, QueueTicket } from '../core/internal';
+import type { FetchLike, JsonResponse, QueueTicket, RequestPriority } from '../core/internal';
 import { assertRetryOverride } from './arguments';
 import { notifyCaller } from './callback';
 import type { ResolvedTicketmasterConfig } from './config';
 import { TICKETMASTER_PROVIDER } from './errors';
 import type { TicketmasterLimiter, TicketmasterTurn } from './limiter';
-import type { TicketmasterRetryConfig } from './config';
 import type {
 	TicketmasterQuotaSnapshot,
 	TicketmasterRateLimitEvent,
 	TicketmasterReadOptions,
-	TicketmasterRequestPriority,
 	TicketmasterRetryOverride,
 } from './model';
-import { queryString } from './params';
 import type { TicketmasterParams } from './params';
-import { classifyThrottle, parseTicketmasterRateLimitHeaders } from './rate-limit';
+import { classifyThrottle, parseTicketmasterRateLimitHeaders, rateLimitResetOf } from './rate-limit';
 import type { TicketmasterThrottle } from './rate-limit';
 
 export interface TicketmasterRequestOptions {
-	priority?: TicketmasterRequestPriority;
+	priority?: RequestPriority | undefined;
 	/** The read's own bounds on re-sends; each is capped by the client's. */
-	retry?: TicketmasterRetryOverride;
+	retry?: TicketmasterRetryOverride | undefined;
 	/** Resolve `null` for 404 / 410 instead of throwing: the single-resource endpoints, where
 	 *  those two statuses (and nothing else) mean "gone". */
-	goneIsNull?: boolean;
+	goneIsNull?: boolean | undefined;
 	/** The call the request belongs to: it keeps that call's place in the queue. */
-	ticket?: QueueTicket;
+	ticket?: QueueTicket | undefined;
 	/** The read's bound on the time each request waits for its turn; default the client's. */
-	maxQueueMs?: number | false;
+	maxQueueMs?: number | false | undefined;
 }
 
 /** The parts of a read's options every request of the read is sent with. */
@@ -76,7 +75,7 @@ const MAX_ERROR_CODE_LENGTH = 200;
 /** A request that went out and got no answer: re-sent (`attempts`). A request that timed out
  *  while still queued was never sent, and a refusal of the stall breaker sent nothing. */
 function isTransientFailure(error: unknown): boolean {
-	return (error instanceof TimeoutError && !error.queued) || error instanceof NetworkError;
+	return (isTimeoutError(error) && !error.queued) || isNetworkError(error);
 }
 
 /** One sent request and the rate-limit reading of its answer. */
@@ -123,11 +122,6 @@ export function createTicketmasterTransport(
 	 *  pause refuses reports. */
 	let pauseStatus = 429;
 
-	// A callback of the caller must never fail a request, whether it throws or rejects.
-	function notify<T>(name: string, callback: ((value: T) => unknown) | undefined, value: T): void {
-		notifyCaller(logger, name, callback, value);
-	}
-
 	/** The 429 classification of a body, its error code with the key taken out and cut to a
 	 *  bounded length: the code is text a server (or a proxy behind `baseUrl`) writes, and it
 	 *  travels into error messages, log lines and `onRateLimit`. */
@@ -163,7 +157,7 @@ export function createTicketmasterTransport(
 		);
 		if (reading === null) return null;
 		lastQuota = reading;
-		notify('onQuota', config.onQuota, reading);
+		notifyCaller(logger, 'onQuota', config.onQuota, reading);
 		return reading;
 	}
 
@@ -180,7 +174,7 @@ export function createTicketmasterTransport(
 			throttle.kind === 'unknown' &&
 			reading !== null &&
 			reading.available <= 0 &&
-			limiter.isPlausibleReset(reading.resetAt)
+			limiter.isPlausibleReset(reading.resetAtMs)
 		) {
 			return { kind: 'quota', errorCode: throttle.errorCode };
 		}
@@ -190,7 +184,7 @@ export function createTicketmasterTransport(
 	/** The client's policy under a read's own bounds: a call can lower a figure, never raise
 	 *  it. A call argument, so a wrong type is a `TypeError` and a wrong figure a `RangeError`
 	 *  (`assertRetryOverride`). */
-	function policyFor(override: TicketmasterRetryOverride | undefined): TicketmasterRetryConfig {
+	function policyFor(override: TicketmasterRetryOverride | undefined): ResolvedTicketmasterConfig['retry'] {
 		assertRetryOverride(override);
 		if (override === undefined) return config.retry;
 		function sends(name: 'attempts' | 'throttleAttempts'): number {
@@ -265,16 +259,20 @@ export function createTicketmasterTransport(
 	): void {
 		const { response, reading } = sent;
 		const { kind, errorCode } = throttleOf(response, reading, url);
-		const event: TicketmasterRateLimitEvent = { kind, errorCode, path, willRetry: false };
 		if (kind === 'quota') {
-			const header = guardedHeaders(() => response.headers.get('Rate-Limit-Reset'), url);
-			const reset = header === null || header.trim() === '' ? undefined : Number(header);
+			const reset = guardedHeaders(() => rateLimitResetOf(response.headers), url);
 			const error = limiter.blockForQuota(reset, url, errorCode ?? undefined);
-			event.resetAt = error.resetAt;
 			logger.warn(`ticketmaster: day quota spent, calls refused until the reset (${path})`, {
-				resetAt: error.resetAt,
+				resetAtMs: error.resetAtMs,
 			});
-			notify('onRateLimit', config.onRateLimit, event);
+			const event: TicketmasterRateLimitEvent = {
+				kind,
+				errorCode,
+				resetAtMs: error.resetAtMs,
+				path,
+				willRetry: false,
+			};
+			notifyCaller(logger, 'onRateLimit', config.onRateLimit, event);
 			throw error;
 		}
 		const error = guardedHeaders(
@@ -283,14 +281,15 @@ export function createTicketmasterTransport(
 		);
 		pauseStatus = 429;
 		const pauseMs = limiter.throttled(kind, error.retryAfterMs);
-		event.willRetry = mayResend(limiter.pauseRemainingMs());
+		const willRetry = mayResend(limiter.pauseRemainingMs());
 		logger.warn(`ticketmaster: 429 (${kind}) on ${path}, requests paused`, {
 			errorCode,
 			pauseMs,
-			willRetry: event.willRetry,
+			willRetry,
 		});
-		notify('onRateLimit', config.onRateLimit, event);
-		if (!event.willRetry) throw error;
+		const event: TicketmasterRateLimitEvent = { kind, errorCode, path, willRetry };
+		notifyCaller(logger, 'onRateLimit', config.onRateLimit, event);
+		if (!willRetry) throw error;
 	}
 
 	async function get(
