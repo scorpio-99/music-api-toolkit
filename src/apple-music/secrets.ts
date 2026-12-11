@@ -1,5 +1,4 @@
-import { redactText, type Logger } from '../core/internal';
-import { ignoreRejection } from './callbacks';
+import { callSafely, redactText, type Logger } from '../core/internal';
 
 /** Tokens remembered at most. A client holds one at a time; the older ones are kept because an
  *  answer to a request sent before a renewal may still quote the token it was sent with. */
@@ -57,16 +56,13 @@ export function createSecretScrubber(): SecretScrubber {
 	}
 
 	function logger(inner: Logger): Logger {
+		// A logger is an observer: its failure, thrown or a rejection, is not the read's.
 		function line(level: 'debug' | 'warn', message: string, context?: Record<string, unknown>): void {
-			try {
-				const returned: unknown =
-					context === undefined
-						? inner[level](text(message))
-						: inner[level](text(message), copy(context, 0) as Record<string, unknown>);
-				ignoreRejection(returned);
-			} catch {
-				// A logger is an observer: its failure is not the read's.
-			}
+			callSafely(() =>
+				context === undefined
+					? inner[level](text(message))
+					: inner[level](text(message), copy(context, 0) as Record<string, unknown>),
+			);
 		}
 		return {
 			debug: (message, context) => line('debug', message, context),

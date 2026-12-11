@@ -1,5 +1,5 @@
+import { keepNamed, stampList } from './entries';
 import type { AppleMusicSearchOptions, AppleMusicSearchType, AppleMusicSuggestionsOptions } from './options';
-import { assertCount, keepNamed, stampList } from './paging';
 import type { Transport } from './transport';
 import type {
 	AppleMusicAlbumResource,
@@ -12,6 +12,7 @@ import type {
 	AppleMusicSearchSuggestion,
 	AppleMusicSongResource,
 } from './types';
+import { assertCount } from './validate';
 
 const ALL_TYPES: readonly AppleMusicSearchType[] = [
 	'artists',
@@ -24,7 +25,8 @@ const ALL_KINDS = ['terms', 'topResults'] as const;
 /** Above it `/search/suggestions` answers 400 with code 40005. */
 const MAX_SUGGESTIONS = 10;
 
-export interface SearchMethods {
+/** The search reads of `AppleMusicClient`. */
+export interface AppleMusicSearchMethods {
 	/**
 	 * `/search`. Matches WHOLE tokens and carries no prominence signal: a prefix ranks literal
 	 * namesakes above the prominent artist, and a partial word finds no title — that is what
@@ -40,10 +42,10 @@ export interface SearchMethods {
 	searchSuggestions(
 		term: string,
 		options?: AppleMusicSuggestionsOptions,
-	): Promise<AppleMusicSearchSuggestion[]>;
+	): Promise<readonly AppleMusicSearchSuggestion[]>;
 }
 
-function pageOf<T extends { type: string }>(
+function pageOf<T extends { readonly type: string }>(
 	results: Record<string, unknown> | undefined,
 	type: T['type'],
 	transport: Transport,
@@ -67,13 +69,14 @@ function typesOf(types: readonly AppleMusicSearchType[] | undefined): readonly A
 	return types === undefined || types.length === 0 ? ALL_TYPES : types;
 }
 
-export function createSearchMethods(transport: Transport): SearchMethods {
+export function createSearchMethods(transport: Transport): AppleMusicSearchMethods {
 	async function search(term: string, options?: AppleMusicSearchOptions): Promise<AppleMusicSearchResults> {
 		assertCount('limit', options?.limit, 1);
 		assertCount('offset', options?.offset, 0);
 		const trimmed = typeof term === 'string' ? term.trim() : '';
 		if (trimmed === '') return emptyResults();
 		const envelope = await transport.get({
+			kind: 'search',
 			path: '/search',
 			query: {
 				term: trimmed,
@@ -99,7 +102,7 @@ export function createSearchMethods(transport: Transport): SearchMethods {
 	async function searchSuggestions(
 		term: string,
 		options?: AppleMusicSuggestionsOptions,
-	): Promise<AppleMusicSearchSuggestion[]> {
+	): Promise<readonly AppleMusicSearchSuggestion[]> {
 		const limit = options?.limit;
 		if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > MAX_SUGGESTIONS)) {
 			throw new RangeError(
@@ -110,6 +113,7 @@ export function createSearchMethods(transport: Transport): SearchMethods {
 		if (trimmed === '') return [];
 		const kinds = options?.kinds === undefined || options.kinds.length === 0 ? ALL_KINDS : options.kinds;
 		const envelope = await transport.get({
+			kind: 'search',
 			path: '/search/suggestions',
 			query: {
 				term: trimmed,

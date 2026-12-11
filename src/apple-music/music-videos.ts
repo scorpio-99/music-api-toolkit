@@ -1,9 +1,10 @@
-import { fetchById, fetchByIds } from './ids';
+import { byIdMethods } from './ids';
 import type { AppleMusicBatchOptions, AppleMusicMusicVideoOptions } from './options';
 import type { Transport } from './transport';
 import type { AppleMusicId, AppleMusicMusicVideoResource } from './types';
 
-export interface MusicVideoMethods {
+/** The music video reads of `AppleMusicClient`. */
+export interface AppleMusicMusicVideoMethods {
 	/** `/music-videos/{id}`. Label, ℗ line and composer come with
 	 *  `include: ['albums', 'songs']`. `null` for an unknown id (HTTP 404, remembered for
 	 *  `ttl.notFoundMs`; it never throws). */
@@ -15,34 +16,13 @@ export interface MusicVideoMethods {
 	getMusicVideos(
 		ids: readonly AppleMusicId[],
 		options?: AppleMusicMusicVideoOptions & AppleMusicBatchOptions,
-	): Promise<AppleMusicMusicVideoResource[]>;
+	): Promise<readonly AppleMusicMusicVideoResource[]>;
 }
 
-export function createMusicVideoMethods(transport: Transport): MusicVideoMethods {
-	function getMusicVideo(
-		id: AppleMusicId,
-		options?: AppleMusicMusicVideoOptions,
-	): Promise<AppleMusicMusicVideoResource | null> {
-		return fetchById<AppleMusicMusicVideoResource>(transport, id, {
-			resource: 'music-videos',
-			query: { include: options?.include, extend: options?.extend },
-			options,
-			ttlMs: transport.ttl.musicVideoMs,
-		});
-	}
-
-	function getMusicVideos(
-		ids: readonly AppleMusicId[],
-		options?: AppleMusicMusicVideoOptions & AppleMusicBatchOptions,
-	): Promise<AppleMusicMusicVideoResource[]> {
-		return fetchByIds<AppleMusicMusicVideoResource>(transport, ids, {
-			resource: 'music-videos',
-			query: { include: options?.include, extend: options?.extend },
-			options,
-			ttlMs: transport.ttl.musicVideoMs,
-			chunkSize: options?.chunkSize,
-		});
-	}
-
-	return { getMusicVideo, getMusicVideos };
+export function createMusicVideoMethods(transport: Transport): AppleMusicMusicVideoMethods {
+	const videos = byIdMethods<AppleMusicMusicVideoResource, AppleMusicMusicVideoOptions>(
+		transport,
+		'music-videos',
+	);
+	return { getMusicVideo: videos.one, getMusicVideos: videos.many };
 }

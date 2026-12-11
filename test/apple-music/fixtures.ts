@@ -3,10 +3,12 @@ import type {
 	AppleMusicAlbumResource,
 	AppleMusicArtistResource,
 	AppleMusicClient,
+	AppleMusicClientBaseConfig,
 	AppleMusicClientConfig,
 	AppleMusicMusicVideoResource,
 	AppleMusicPlaylistResource,
 	AppleMusicSongResource,
+	AppleMusicTokenRequest,
 } from '../../src/apple-music/index';
 import type { FetchInitLike, FetchLike } from '../../src/core/index';
 import { fakeResponse } from '../core/helpers';
@@ -67,12 +69,24 @@ export function fakeFetch(script: FakeStep[]): FakeFetch {
 	return { fetch, calls, paths: () => calls.map((call) => call.url.replace(BASE, '')) };
 }
 
+/** Any field of either token branch, so that a test can also pass a combination the type refuses. */
+export type TestClientConfig = Partial<AppleMusicClientBaseConfig> & {
+	token?: string | undefined;
+	getToken?: ((request: AppleMusicTokenRequest) => string | Promise<string>) | undefined;
+	tokenFreshness?: 'expiry' | 'supplier' | undefined;
+};
+
 /** A client with a static token and no jitter, so delays are exact. */
-export function testClient(fetch: FetchLike, config: Partial<AppleMusicClientConfig> = {}): AppleMusicClient {
+export function testClient(fetch: FetchLike, config: TestClientConfig = {}): AppleMusicClient {
 	const { retry, ...rest } = config;
 	const credentials =
 		rest.getToken === undefined && rest.token === undefined ? { token: 'token-static' } : {};
-	return createAppleMusicClient({ fetch, ...credentials, ...rest, retry: { jitterMs: 0, ...retry } });
+	return createAppleMusicClient({
+		fetch,
+		...credentials,
+		...rest,
+		retry: { jitterMs: 0, ...retry },
+	} as AppleMusicClientConfig);
 }
 
 export function song(

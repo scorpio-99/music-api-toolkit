@@ -15,20 +15,20 @@ function toPreview(
 	const asset = appleMusicPreviewOf(resource);
 	if (!resource || !asset) return null;
 	const { attributes } = resource;
-	const preview: AppleMusicPreview = {
+	return {
 		id: resource.id,
 		type: resource.type,
 		url: asset.url,
+		...(typeof asset.hlsUrl === 'string' && asset.hlsUrl !== '' ? { hlsUrl: asset.hlsUrl } : {}),
+		...(attributes.url === undefined ? {} : { appleMusicUrl: attributes.url }),
 		name: attributes.name,
 		artistName: attributes.artistName ?? '',
+		...(attributes.artwork === undefined ? {} : { artwork: attributes.artwork }),
 	};
-	if (typeof asset.hlsUrl === 'string' && asset.hlsUrl !== '') preview.hlsUrl = asset.hlsUrl;
-	if (attributes.url !== undefined) preview.appleMusicUrl = attributes.url;
-	if (attributes.artwork !== undefined) preview.artwork = attributes.artwork;
-	return preview;
 }
 
-export interface PreviewMethods {
+/** The preview reads of `AppleMusicClient`. */
+export interface AppleMusicPreviewMethods {
 	/** The 30 s audio preview of a song, with the link to the item on Apple Music that a preview
 	 *  needs (App Review guideline 5.2.5). `null` when the song is unknown or has no preview in this storefront. Shares
 	 *  the cache entry of `getSong(id)`. */
@@ -43,7 +43,7 @@ export interface PreviewMethods {
 
 // Through the transport, not through the song and video methods: no fetcher file imports
 // another one.
-export function createPreviewMethods(transport: Transport): PreviewMethods {
+export function createPreviewMethods(transport: Transport): AppleMusicPreviewMethods {
 	async function getSongPreview(
 		id: AppleMusicId,
 		options?: AppleMusicReadOptions,

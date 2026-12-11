@@ -8,7 +8,7 @@ import type {
 	AppleMusicClient,
 	AppleMusicMusicVideoResource,
 	AppleMusicNested,
-	AppleMusicPage,
+	AppleMusicRelationshipPage,
 	AppleMusicPlaylistResource,
 	AppleMusicSongResource,
 } from '../../src/apple-music/index';
@@ -59,7 +59,7 @@ describe('apple-music artists', () => {
 		const client = testClient(fake.fetch);
 		const result = await client.getArtist('9001', { views: ['full-albums'] });
 		const nested = result?.views?.['full-albums']?.data ?? [];
-		expectTypeOf(nested).toEqualTypeOf<AppleMusicNested<AppleMusicAlbumResource>[]>();
+		expectTypeOf(nested).toEqualTypeOf<readonly AppleMusicNested<AppleMusicAlbumResource>[]>();
 		expectTypeOf<(typeof nested)[number]['attributes']>().toEqualTypeOf<
 			Partial<AppleMusicAlbumResource['attributes']> | undefined
 		>();
@@ -68,7 +68,7 @@ describe('apple-music artists', () => {
 		expect(nested).toEqual([{ id: '5', attributes: {} }, { id: '6' }]);
 
 		const checked = await client.getArtistView('9001', 'full-albums');
-		expectTypeOf(checked.data).toEqualTypeOf<AppleMusicAlbumResource[]>();
+		expectTypeOf(checked.data).toEqualTypeOf<readonly AppleMusicAlbumResource[]>();
 		expect(checked.data).toEqual([album()]);
 	});
 
@@ -87,19 +87,19 @@ describe('apple-music artists', () => {
 	it('types a view page by the name of the view', async () => {
 		const client = testClient(fakeFetch([{ status: 404, body: NO_RELATED, repeat: true }]).fetch);
 		expectTypeOf(await client.getArtistView('1', 'top-songs')).toEqualTypeOf<
-			AppleMusicPage<AppleMusicSongResource>
+			AppleMusicRelationshipPage<AppleMusicSongResource>
 		>();
 		expectTypeOf(await client.getArtistView('1', 'similar-artists')).toEqualTypeOf<
-			AppleMusicPage<AppleMusicArtistResource>
+			AppleMusicRelationshipPage<AppleMusicArtistResource>
 		>();
 		expectTypeOf(await client.getArtistView('1', 'singles')).toEqualTypeOf<
-			AppleMusicPage<AppleMusicAlbumResource>
+			AppleMusicRelationshipPage<AppleMusicAlbumResource>
 		>();
 		expectTypeOf(await client.getArtistView('1', 'featured-playlists')).toEqualTypeOf<
-			AppleMusicPage<AppleMusicPlaylistResource>
+			AppleMusicRelationshipPage<AppleMusicPlaylistResource>
 		>();
 		expectTypeOf(await client.getArtistView('1', 'top-music-videos')).toEqualTypeOf<
-			AppleMusicPage<AppleMusicMusicVideoResource>
+			AppleMusicRelationshipPage<AppleMusicMusicVideoResource>
 		>();
 	});
 

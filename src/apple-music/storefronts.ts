@@ -1,9 +1,11 @@
+import { stampedData } from './entries';
 import type { AppleMusicReadOptions } from './options';
-import { stampList } from './paging';
-import { assertStorefront, type Transport } from './transport';
+import type { Transport } from './transport';
 import type { AppleMusicStorefrontResource } from './types';
+import { assertStorefront } from './validate';
 
-export interface StorefrontMethods {
+/** The storefront reads of `AppleMusicClient`. */
+export interface AppleMusicStorefrontMethods {
 	/** `/v1/storefronts/{id}`; `id` defaults to the client's storefront. `null` for a region
 	 *  without an Apple Music catalog. Per Apple documentation. */
 	getStorefront(
@@ -15,19 +17,12 @@ export interface StorefrontMethods {
 	 *  documentation. */
 	listStorefronts(
 		options?: Omit<AppleMusicReadOptions, 'storefront'>,
-	): Promise<AppleMusicStorefrontResource[]>;
-}
-
-function withoutStorefront(options: AppleMusicReadOptions | undefined): AppleMusicReadOptions | undefined {
-	if (options === undefined) return undefined;
-	const rest = { ...options };
-	delete rest.storefront;
-	return rest;
+	): Promise<readonly AppleMusicStorefrontResource[]>;
 }
 
 // These two routes live under `/v1/storefronts`, not under `/v1/catalog/{storefront}`: their
-// answers depend on the language but on no storefront.
-export function createStorefrontMethods(transport: Transport): StorefrontMethods {
+// answers depend on the language but on no storefront, and a `global` route reads none.
+export function createStorefrontMethods(transport: Transport): AppleMusicStorefrontMethods {
 	async function getStorefront(
 		id?: string,
 		options?: Omit<AppleMusicReadOptions, 'storefront'>,
@@ -35,28 +30,27 @@ export function createStorefrontMethods(transport: Transport): StorefrontMethods
 		const storefront = id ?? transport.storefrontOf();
 		assertStorefront(storefront);
 		const envelope = await transport.get({
+			kind: 'storefronts',
 			root: 'global',
 			path: `/storefronts/${storefront}`,
-			options: withoutStorefront(options),
+			options,
 			ttlMs: transport.ttl.storefrontsMs,
 			expect: 'data',
 			miss: 'resource',
 		});
-		const entries = stampList<AppleMusicStorefrontResource>(
-			(envelope as { data?: unknown } | null)?.data,
-			'storefronts',
-			transport.logger,
+		return (
+			stampedData<AppleMusicStorefrontResource>(envelope, 'storefronts', transport.logger)[0] ?? null
 		);
-		return entries[0] ?? null;
 	}
 
 	async function listStorefronts(
 		options?: Omit<AppleMusicReadOptions, 'storefront'>,
-	): Promise<AppleMusicStorefrontResource[]> {
+	): Promise<readonly AppleMusicStorefrontResource[]> {
 		const envelope = await transport.get({
+			kind: 'storefronts',
 			root: 'global',
 			path: '/storefronts',
-			options: withoutStorefront(options),
+			options,
 			ttlMs: transport.ttl.storefrontsMs,
 			expect: 'data',
 			shouldStore: (answer) => {
@@ -64,11 +58,7 @@ export function createStorefrontMethods(transport: Transport): StorefrontMethods
 				return Array.isArray(data) && data.length > 0;
 			},
 		});
-		return stampList<AppleMusicStorefrontResource>(
-			(envelope as { data?: unknown } | null)?.data,
-			'storefronts',
-			transport.logger,
-		);
+		return stampedData<AppleMusicStorefrontResource>(envelope, 'storefronts', transport.logger);
 	}
 
 	return { getStorefront, listStorefronts };

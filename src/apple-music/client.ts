@@ -1,47 +1,65 @@
 import {
-	ConfigError,
 	DEFAULT_MEMORY_CACHE_MAX_BYTES,
 	DEFAULT_THROTTLE_MAX_DELAY_MS,
 	DEFAULT_THROTTLE_MAX_PAUSE_MS,
 	assertBaseUrl,
+	assertKnownFields,
+	configFailure,
 	createSemaphore,
 	createStallBreaker,
 	createThrottle,
+	nonNegativeNumber,
+	optionalObject,
+	orDefault,
+	positiveInteger,
+	positiveNumber,
+	queueBound,
 	resolveCache,
 	resolveFetch,
 	resolveStaleOnError,
 	silentLogger,
+	type Fail,
+	type Logger,
+	type StaleAnswerEvent,
+	type StaleOnError,
+	type StallBreaker,
 	type Throttle,
 } from '../core/internal';
-import { createAlbumMethods, type AlbumMethods } from './albums';
-import { createArtistMethods, type ArtistMethods } from './artists';
-import { createChartsMethods, type ChartsMethods } from './charts';
-import { APPLE_MUSIC_PROVIDER } from './errors';
-import { createGenreMethods, type GenreMethods } from './genres';
-import { createMusicVideoMethods, type MusicVideoMethods } from './music-videos';
+import { createAlbumMethods, type AppleMusicAlbumMethods } from './albums';
+import { createArtistMethods, type AppleMusicArtistMethods } from './artists';
+import { createChartsMethods, type AppleMusicChartsMethods } from './charts';
 import {
 	APPLE_MUSIC_DEFAULT_RETRY,
 	APPLE_MUSIC_DEFAULT_TTL,
-	type AppleMusicClientConfig,
-	type AppleMusicRawRequestOptions,
-	type AppleMusicRetryPolicy,
-	type AppleMusicTtlConfig,
+	DEFAULT_BASE_URL,
+	DEFAULT_CONCURRENCY,
+	DEFAULT_REQUEST_TIMEOUT_MS,
+	DEFAULT_STOREFRONT,
+	DEFAULT_TOKEN_REFRESH_MARGIN_MS,
+	type ResolvedRetry,
+	type ResolvedTtl,
+} from './defaults';
+import { APPLE_MUSIC_PROVIDER } from './errors';
+import { createGenreMethods, type AppleMusicGenreMethods } from './genres';
+import { parseCatalogHref, withoutOwnOrigin } from './href';
+import { createMusicVideoMethods, type AppleMusicMusicVideoMethods } from './music-videos';
+import type {
+	AppleMusicClientBaseConfig,
+	AppleMusicClientConfig,
+	AppleMusicRawRequestOptions,
+	AppleMusicRetryConfig,
+	AppleMusicTokenRequest,
+	AppleMusicTtlConfig,
 } from './options';
-import { parseCatalogHref, withoutOwnOrigin } from './paging';
-import { createPlaylistMethods, type PlaylistMethods } from './playlists';
-import { createPreviewMethods, type PreviewMethods } from './previews';
-import { createSearchMethods, type SearchMethods } from './search';
-import { createSecretScrubber } from './secrets';
-import { createSongMethods, type SongMethods } from './songs';
-import { createStorefrontMethods, type StorefrontMethods } from './storefronts';
-import { createTokenState } from './token-state';
-import { assertLanguage, assertStorefront, createTransport, isQueueBound } from './transport';
-
-const DEFAULT_BASE_URL = 'https://api.music.apple.com';
-const DEFAULT_STOREFRONT = 'us';
-const DEFAULT_CONCURRENCY = 6;
-const DEFAULT_TIMEOUT_MS = 15_000;
-const DEFAULT_TOKEN_REFRESH_MARGIN_MS = 300_000;
+import { createPlaylistMethods, type AppleMusicPlaylistMethods } from './playlists';
+import { createPreviewMethods, type AppleMusicPreviewMethods } from './previews';
+import { createSearchMethods, type AppleMusicSearchMethods } from './search';
+import { createSecretScrubber, type SecretScrubber } from './secrets';
+import { createSongMethods, type AppleMusicSongMethods } from './songs';
+import { createStorefrontMethods, type AppleMusicStorefrontMethods } from './storefronts';
+import { createTokenState, type TokenState } from './token-state';
+import { createTransport, type Transport } from './transport';
+import { assertLanguage, assertStorefront } from './validate';
 
 /**
  * A typed client for the Apple Music CATALOG, authorised by a developer token alone: no
@@ -64,16 +82,16 @@ const DEFAULT_TOKEN_REFRESH_MARGIN_MS = 300_000;
  */
 export interface AppleMusicClient
 	extends
-		SearchMethods,
-		ChartsMethods,
-		AlbumMethods,
-		ArtistMethods,
-		SongMethods,
-		PlaylistMethods,
-		MusicVideoMethods,
-		GenreMethods,
-		StorefrontMethods,
-		PreviewMethods {
+		AppleMusicSearchMethods,
+		AppleMusicChartsMethods,
+		AppleMusicAlbumMethods,
+		AppleMusicArtistMethods,
+		AppleMusicSongMethods,
+		AppleMusicPlaylistMethods,
+		AppleMusicMusicVideoMethods,
+		AppleMusicGenreMethods,
+		AppleMusicStorefrontMethods,
+		AppleMusicPreviewMethods {
 	/**
 	 * Any GET through the same pipeline (token, queue, retries, 401 renewal, errors). `path` is
 	 * what follows the storefront (`'/albums/123'`), a `next` href exactly as Apple returned
@@ -83,10 +101,11 @@ export interface AppleMusicClient
 	 * a `.` or `..` segment, throws `TypeError` before a request.
 	 *
 	 * Resolves with the parsed document untouched; every non-ok answer throws, a 404 included
-	 * (see `isAppleMusicEmptyRelationship`). Not cached unless `cache: { ttlMs }` is passed, and then
-	 * under an entry of its own: it never reads what a typed method stored for the same route
-	 * (a remembered miss, an empty page standing in for a 404), and the typed methods do not
-	 * read its entries.
+	 * (see `isAppleMusicEmptyRelationship`). `T` is an unchecked cast of that document, by
+	 * design: the escape hatch knows no route's shape. Not cached unless `cache: { ttlMs }` is
+	 * passed, and then under an entry of its own: it never reads what a typed method stored
+	 * for the same route (a remembered miss, an empty page standing in for a 404), and the
+	 * typed methods do not read its entries.
 	 */
 	request<T = unknown>(path: string, options?: AppleMusicRawRequestOptions): Promise<T>;
 }
@@ -114,9 +133,7 @@ function withFrozenResults<M extends object>(methods: M): M {
 	return wrapped as M;
 }
 
-function configError(message: string): ConfigError {
-	return new ConfigError(message, { provider: APPLE_MUSIC_PROVIDER });
-}
+const fail: Fail = configFailure(APPLE_MUSIC_PROVIDER);
 
 /** Runs a check that is shared with the per-call options, where it throws `TypeError`: for a
  *  value of the configuration the same finding is a `ConfigError`. */
@@ -124,32 +141,13 @@ function asConfig(check: () => void): void {
 	try {
 		check();
 	} catch (error) {
-		if (error instanceof TypeError) throw configError(error.message);
+		if (error instanceof TypeError) fail(error.message.replace(/^apple-music: /, ''));
 		throw error;
 	}
 }
 
-function positiveInteger(name: string, value: number): number {
-	if (!Number.isInteger(value) || value < 1) {
-		throw configError(`apple-music: \`${name}\` must be an integer >= 1, got ${String(value)}.`);
-	}
-	return value;
-}
-
-function nonNegative(name: string, value: number): number {
-	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-		throw configError(`apple-music: \`${name}\` must be a number >= 0, got ${String(value)}.`);
-	}
-	return value;
-}
-
-/** A deadline of 0 is not "none": against a real `fetch` it fails every request at once. */
-function positive(name: string, value: number): number {
-	if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-		throw configError(`apple-music: \`${name}\` must be a number > 0, got ${String(value)}.`);
-	}
-	return value;
-}
+/** The fields of the configuration that choose the token source. */
+type TokenField = 'token' | 'getToken' | 'tokenFreshness';
 
 /** Every field of `AppleMusicClientConfig`; `MissingConfigField` below fails to compile when
  *  a field is added to the type and not here, where it would be refused at run time. */
@@ -175,74 +173,67 @@ const CONFIG_FIELDS = [
 	'allowLoopbackHttp',
 	'maxQueueMs',
 	'stallBreaker',
-] as const satisfies readonly (keyof AppleMusicClientConfig)[];
+] as const satisfies readonly (keyof AppleMusicClientBaseConfig | TokenField)[];
 
-type MissingConfigField = Exclude<keyof AppleMusicClientConfig, (typeof CONFIG_FIELDS)[number]>;
+type MissingConfigField = Exclude<
+	keyof AppleMusicClientBaseConfig | TokenField,
+	(typeof CONFIG_FIELDS)[number]
+>;
 const everyConfigFieldListed: [MissingConfigField] extends [never] ? true : MissingConfigField = true;
 void everyConfigFieldListed;
 
-/** An option under a name the client does not read is a mistake the caller cannot see: the
- *  default would apply without a word. */
-function assertKnownFields(where: string, value: object, known: readonly string[]): void {
-	for (const field of Object.keys(value)) {
-		if (!known.includes(field)) {
-			throw configError(
-				`apple-music: unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`,
-			);
-		}
-	}
-}
+const RETRY_FIELDS = Object.keys(APPLE_MUSIC_DEFAULT_RETRY);
+const TTL_FIELDS = Object.keys(APPLE_MUSIC_DEFAULT_TTL);
 
-/** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
-function optionalObject<T extends object>(
-	name: string,
-	value: T | undefined,
-	known: readonly string[],
-): T | undefined {
-	if (value === undefined) return undefined;
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-		throw configError(`apple-music: \`${name}\` must be an object.`);
+function resolveRetry(given: AppleMusicRetryConfig | undefined): ResolvedRetry {
+	const retry = optionalObject(fail, 'retry', given, RETRY_FIELDS);
+	function field<K extends keyof ResolvedRetry>(name: K): ResolvedRetry[K] {
+		return orDefault<ResolvedRetry[K]>(
+			fail,
+			`retry.${name}`,
+			retry?.[name] as ResolvedRetry[K] | null | undefined,
+			APPLE_MUSIC_DEFAULT_RETRY[name],
+		);
 	}
-	assertKnownFields(`${name}.`, value, known);
-	return value;
-}
-
-function resolveRetry(given: Partial<AppleMusicRetryPolicy> | undefined): AppleMusicRetryPolicy {
-	const retry = optionalObject('retry', given, Object.keys(APPLE_MUSIC_DEFAULT_RETRY));
-	const policy = { ...APPLE_MUSIC_DEFAULT_RETRY, ...retry };
-	positiveInteger('retry.attempts', policy.attempts);
-	nonNegative('retry.baseDelayMs', policy.baseDelayMs);
-	nonNegative('retry.maxDelayMs', policy.maxDelayMs);
-	nonNegative('retry.jitterMs', policy.jitterMs);
+	const policy: ResolvedRetry = {
+		attempts: positiveInteger(fail, 'retry.attempts', field('attempts')),
+		retryStatuses: field('retryStatuses'),
+		baseDelayMs: nonNegativeNumber(fail, 'retry.baseDelayMs', field('baseDelayMs')),
+		maxDelayMs: nonNegativeNumber(fail, 'retry.maxDelayMs', field('maxDelayMs')),
+		onLongRetryAfter: field('onLongRetryAfter'),
+		jitterMs: nonNegativeNumber(fail, 'retry.jitterMs', field('jitterMs')),
+	};
 	if (
 		!Array.isArray(policy.retryStatuses) ||
 		!policy.retryStatuses.every((status) => Number.isInteger(status) && status >= 100 && status <= 599)
 	) {
 		// A status given as the string '429' would never match and silently never be retried.
-		throw configError(
-			'apple-music: `retry.retryStatuses` must be an array of HTTP status codes (integers 100-599).',
-		);
+		fail('`retry.retryStatuses` must be an array of HTTP status codes (integers 100-599).');
 	}
 	if (policy.onLongRetryAfter !== 'fail' && policy.onLongRetryAfter !== 'clamp') {
-		throw configError(
-			`apple-music: \`retry.onLongRetryAfter\` must be 'fail' or 'clamp', got ${String(policy.onLongRetryAfter)}.`,
-		);
+		fail(`\`retry.onLongRetryAfter\` must be 'fail' or 'clamp', got ${String(policy.onLongRetryAfter)}.`);
 	}
 	return policy;
 }
 
-function resolveTtl(given: Partial<AppleMusicTtlConfig> | undefined): AppleMusicTtlConfig {
-	const ttl = optionalObject('ttl', given, Object.keys(APPLE_MUSIC_DEFAULT_TTL));
-	const resolved = { ...APPLE_MUSIC_DEFAULT_TTL, ...ttl };
-	for (const [name, value] of Object.entries(resolved)) nonNegative(`ttl.${name}`, value);
-	return resolved;
+function resolveTtl(given: AppleMusicTtlConfig | undefined): ResolvedTtl {
+	const ttl = optionalObject(fail, 'ttl', given, TTL_FIELDS);
+	const resolved: Record<string, number> = {};
+	for (const name of TTL_FIELDS as (keyof ResolvedTtl)[]) {
+		resolved[name] = nonNegativeNumber(
+			fail,
+			`ttl.${name}`,
+			orDefault(fail, `ttl.${name}`, ttl?.[name], APPLE_MUSIC_DEFAULT_TTL[name]),
+		);
+	}
+	return resolved as ResolvedTtl;
 }
 
-/** The client's one pause after a throttle answer (see `AppleMusicRetryPolicy`): a request
+/** The client's one pause after a throttle answer (see `AppleMusicRetryConfig`): a request
  *  waits out up to `maxDelayMs` of it. Under `'fail'` an unnamed pause doubles past that, so a
  *  server that keeps declining turns the queue into refusals instead of a request per waiter;
  *  under `'clamp'` every pause is cut to it. */
-function createClientThrottle(retry: AppleMusicRetryPolicy): Throttle {
+function createClientThrottle(retry: ResolvedRetry): Throttle {
 	const clamp = retry.onLongRetryAfter === 'clamp';
 	return createThrottle(
 		{
@@ -256,128 +247,140 @@ function createClientThrottle(retry: AppleMusicRetryPolicy): Throttle {
 	);
 }
 
-/**
- * Creates a client. Every piece of state — the token memo, the request queue, the requests in
- * flight, the default cache — belongs to the returned object: two clients share nothing.
- * Create one per token.
- *
- * Throws `ConfigError` synchronously for an invalid configuration. (An invalid argument of a
- * method call is a `TypeError` or `RangeError` instead.) The library ships no token and reads
- * no environment: pass `token` or `getToken`.
- */
-export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMusicClient {
-	if (typeof config !== 'object' || config === null) {
-		throw configError('apple-music: a configuration object is required.');
-	}
-	assertKnownFields('', config, CONFIG_FIELDS);
-	const hasToken = config.token !== undefined;
-	const hasSupplier = config.getToken !== undefined;
-	if (hasToken === hasSupplier) {
-		throw configError('apple-music: pass exactly one of `token` and `getToken`.');
-	}
-	if (hasToken && (typeof config.token !== 'string' || config.token.trim() === '')) {
-		throw configError('apple-music: `token` must be a non-empty string.');
-	}
-	if (hasSupplier && typeof config.getToken !== 'function') {
-		throw configError('apple-music: `getToken` must be a function.');
-	}
+/** The token source: exactly one of `token` and `getToken`, and a `tokenFreshness` only with
+ *  a supplier. */
+interface TokenSource {
+	token: string | undefined;
+	getToken: ((request: AppleMusicTokenRequest) => string | Promise<string>) | undefined;
+	freshness: 'expiry' | 'supplier';
+}
 
-	const storefront = config.storefront ?? DEFAULT_STOREFRONT;
-	asConfig(() => assertStorefront(storefront));
-	if (config.language !== undefined) asConfig(() => assertLanguage(config.language));
-	const concurrency = positiveInteger('concurrency', config.concurrency ?? DEFAULT_CONCURRENCY);
-	const timeoutMs = positive('timeoutMs', config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-	const tokenTimeoutMs = positive('tokenTimeoutMs', config.tokenTimeoutMs ?? timeoutMs);
-	const refreshMarginMs = nonNegative(
-		'tokenRefreshMarginMs',
-		config.tokenRefreshMarginMs ?? DEFAULT_TOKEN_REFRESH_MARGIN_MS,
-	);
-	if (config.allowLoopbackHttp !== undefined && typeof config.allowLoopbackHttp !== 'boolean') {
-		throw configError('apple-music: `allowLoopbackHttp` must be a boolean.');
+function resolveTokenSource(config: AppleMusicClientConfig): TokenSource {
+	const { token, getToken } = config;
+	if ((token === undefined) === (getToken === undefined)) {
+		fail('pass exactly one of `token` and `getToken`.');
 	}
+	if (token !== undefined && (typeof token !== 'string' || token.trim() === '')) {
+		fail('`token` must be a non-empty string.');
+	}
+	if (getToken !== undefined && typeof getToken !== 'function') fail('`getToken` must be a function.');
+	const freshness = orDefault(fail, 'tokenFreshness', config.tokenFreshness, 'expiry');
+	if (freshness !== 'expiry' && freshness !== 'supplier') {
+		fail(`\`tokenFreshness\` must be 'expiry' or 'supplier', got ${String(freshness)}.`);
+	}
+	if (freshness === 'supplier' && getToken === undefined) {
+		fail("`tokenFreshness: 'supplier'` needs `getToken`: a static `token` has no supplier to ask.");
+	}
+	return { token, getToken, freshness };
+}
+
+/** A caller callback of the configuration: a function, or left out. */
+function callbackOf<F>(name: string, value: F | null | undefined): F | undefined {
+	const given = orDefault(fail, name, value, undefined);
+	if (given !== undefined && typeof given !== 'function') fail(`\`${name}\` must be a function.`);
+	return given;
+}
+
+/** Everything the factory derives from its configuration, validated. */
+interface ClientSettings {
+	tokens: TokenSource;
+	storefront: string;
+	language: string | undefined;
+	concurrency: number;
+	timeoutMs: number;
+	tokenTimeoutMs: number;
+	refreshMarginMs: number;
+	baseUrl: string;
+	onUnauthorized: AppleMusicClientBaseConfig['onUnauthorized'];
+	onStale: ((event: StaleAnswerEvent) => unknown) | undefined;
+	maxQueueMs: number | false;
+	breaker: StallBreaker;
+	retry: ResolvedRetry;
+	ttl: ResolvedTtl;
+	staleOnError: StaleOnError;
+}
+
+function resolveSettings(config: AppleMusicClientConfig): ClientSettings {
+	if (typeof config !== 'object' || config === null) fail('a configuration object is required.');
+	assertKnownFields(fail, '', config, CONFIG_FIELDS);
+	const tokens = resolveTokenSource(config);
+	const storefront = orDefault(fail, 'storefront', config.storefront, DEFAULT_STOREFRONT);
+	asConfig(() => assertStorefront(storefront));
+	const language = orDefault(fail, 'language', config.language, undefined);
+	if (language !== undefined) asConfig(() => assertLanguage(language));
+	const timeoutMs = positiveNumber(
+		fail,
+		'timeoutMs',
+		orDefault(fail, 'timeoutMs', config.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
+	);
+	const allowLoopbackHttp = orDefault(fail, 'allowLoopbackHttp', config.allowLoopbackHttp, false);
+	if (typeof allowLoopbackHttp !== 'boolean') fail('`allowLoopbackHttp` must be a boolean.');
 	// The developer token follows this URL: https only, and nothing that could send it to
 	// another host than the one written.
-	const baseUrl = assertBaseUrl(config.baseUrl ?? DEFAULT_BASE_URL, {
+	const baseUrl = assertBaseUrl(orDefault(fail, 'baseUrl', config.baseUrl, DEFAULT_BASE_URL), {
 		provider: APPLE_MUSIC_PROVIDER,
-		allowLoopbackHttp: config.allowLoopbackHttp === true,
-	});
-	if (config.onUnauthorized !== undefined && typeof config.onUnauthorized !== 'function') {
-		throw configError('apple-music: `onUnauthorized` must be a function.');
-	}
-	const { onStale } = config;
-	if (onStale !== undefined && typeof onStale !== 'function') {
-		throw configError('apple-music: `onStale` must be a function.');
-	}
-	const freshness = config.tokenFreshness ?? 'expiry';
-	if (freshness !== 'expiry' && freshness !== 'supplier') {
-		throw configError(
-			`apple-music: \`tokenFreshness\` must be 'expiry' or 'supplier', got ${String(freshness)}.`,
-		);
-	}
-	if (freshness === 'supplier' && !hasSupplier) {
-		throw configError(
-			"apple-music: `tokenFreshness: 'supplier'` needs `getToken`: a static `token` has no supplier to ask.",
-		);
-	}
-	if (config.maxQueueMs === null) {
-		throw configError('apple-music: `maxQueueMs` must not be null; leave it out for the default.');
-	}
-	const maxQueueMs = config.maxQueueMs ?? false;
-	if (!isQueueBound(maxQueueMs)) {
-		throw configError(
-			`apple-music: \`maxQueueMs\` must be a positive number or false, got ${String(maxQueueMs)}.`,
-		);
-	}
-	if (config.stallBreaker === null) {
-		throw configError('apple-music: `stallBreaker` must not be null; leave it out for the default.');
-	}
-	const breaker = createStallBreaker(config.stallBreaker, {
-		provider: APPLE_MUSIC_PROVIDER,
-		// `baseUrl` is `scheme://host[:port][/path]` by now.
-		subject: baseUrl.slice(baseUrl.indexOf('//') + 2).split('/')[0] || baseUrl,
+		allowLoopbackHttp,
 	});
 	const retry = resolveRetry(config.retry);
-	const ttl = resolveTtl(config.ttl);
-	const staleOnError = resolveStaleOnError(config.staleOnError, 'never', APPLE_MUSIC_PROVIDER);
-	const secrets = createSecretScrubber();
-	// The one logger of the client: it cannot fail a request and prints no token.
-	const logger = secrets.logger(config.logger ?? silentLogger);
-
-	const transport = createTransport({
-		fetch: resolveFetch(config.fetch),
-		// The default cache keeps nothing longer than a read can use it: past its time to live
-		// an entry only answers a failed read, and only up to `ttl.maxStaleMs`.
-		cache: resolveCache(config.cache, APPLE_MUSIC_PROVIDER, {
-			maxStaleMs: ttl.maxStaleMs,
-			maxBytes: DEFAULT_MEMORY_CACHE_MAX_BYTES,
-		}),
-		logger,
-		semaphore: createSemaphore(concurrency),
-		tokens: createTokenState({
-			token: config.token,
-			getToken: config.getToken,
-			onUnauthorized: config.onUnauthorized,
-			refreshMarginMs,
-			freshness,
-			timeoutMs: tokenTimeoutMs,
-			logger,
-			secrets,
-		}),
-		secrets,
-		baseUrl,
+	return {
+		tokens,
 		storefront,
-		language: config.language,
+		language,
+		concurrency: positiveInteger(
+			fail,
+			'concurrency',
+			orDefault(fail, 'concurrency', config.concurrency, DEFAULT_CONCURRENCY),
+		),
 		timeoutMs,
+		tokenTimeoutMs: positiveNumber(
+			fail,
+			'tokenTimeoutMs',
+			orDefault(fail, 'tokenTimeoutMs', config.tokenTimeoutMs, timeoutMs),
+		),
+		refreshMarginMs: nonNegativeNumber(
+			fail,
+			'tokenRefreshMarginMs',
+			orDefault(
+				fail,
+				'tokenRefreshMarginMs',
+				config.tokenRefreshMarginMs,
+				DEFAULT_TOKEN_REFRESH_MARGIN_MS,
+			),
+		),
+		baseUrl,
+		onUnauthorized: callbackOf('onUnauthorized', config.onUnauthorized),
+		onStale: callbackOf('onStale', config.onStale),
+		maxQueueMs: queueBound(fail, 'maxQueueMs', orDefault(fail, 'maxQueueMs', config.maxQueueMs, false)),
+		breaker: createStallBreaker(orDefault(fail, 'stallBreaker', config.stallBreaker, undefined), {
+			provider: APPLE_MUSIC_PROVIDER,
+			// `baseUrl` is `scheme://host[:port][/path]` by now.
+			subject: baseUrl.slice(baseUrl.indexOf('//') + 2).split('/')[0] || baseUrl,
+		}),
 		retry,
-		ttl,
-		staleOnError,
-		onStale,
-		throttle: createClientThrottle(retry),
-		breaker,
-		maxQueueMs,
-	});
+		ttl: resolveTtl(config.ttl),
+		staleOnError: resolveStaleOnError(config.staleOnError, 'never', APPLE_MUSIC_PROVIDER),
+	};
+}
 
-	async function request<T = unknown>(path: string, options?: AppleMusicRawRequestOptions): Promise<T> {
+function createClientTokens(settings: ClientSettings, logger: Logger, secrets: SecretScrubber): TokenState {
+	return createTokenState({
+		token: settings.tokens.token,
+		getToken: settings.tokens.getToken,
+		onUnauthorized: settings.onUnauthorized,
+		refreshMarginMs: settings.refreshMarginMs,
+		freshness: settings.tokens.freshness,
+		timeoutMs: settings.tokenTimeoutMs,
+		logger,
+		secrets,
+	});
+}
+
+/** The escape hatch: any GET of the API through the client's pipeline (`AppleMusicClient.request`). */
+function createRequestMethod(transport: Transport): AppleMusicClient['request'] {
+	return async function request<T = unknown>(
+		path: string,
+		options?: AppleMusicRawRequestOptions,
+	): Promise<T> {
 		const own = typeof path === 'string' ? withoutOwnOrigin(path, transport.baseUrl) : path;
 		if (own === null) {
 			// Never sent anywhere but `baseUrl`, and never silently re-pointed there either.
@@ -387,6 +390,7 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 		}
 		const href = parseCatalogHref(own, transport.storefrontOf(options));
 		const envelope = await transport.get({
+			kind: 'request',
 			root: href.root,
 			path: href.path,
 			// What the caller names wins over what the path carries.
@@ -396,7 +400,50 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 			raw: true,
 		});
 		return envelope as T;
-	}
+	};
+}
+
+/**
+ * Creates a client. Every piece of state — the token memo, the request queue, the requests in
+ * flight, the default cache — belongs to the returned object: two clients share nothing.
+ * Create one per token.
+ *
+ * Throws `ConfigError` synchronously for an invalid configuration: an unknown option, a value
+ * out of its range, and `null` for any option (leave an option out, or pass `undefined`, for
+ * its default). An invalid argument of a method call is a `TypeError` or `RangeError` instead.
+ * The library ships no token and reads no environment: pass `token` or `getToken`.
+ */
+export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMusicClient {
+	const settings = resolveSettings(config);
+	const { ttl, retry } = settings;
+	const secrets = createSecretScrubber();
+	// The one logger of the client: it cannot fail a request and prints no token.
+	const logger = secrets.logger(orDefault(fail, 'logger', config.logger, silentLogger));
+
+	const transport = createTransport({
+		fetch: resolveFetch(config.fetch, APPLE_MUSIC_PROVIDER),
+		// The default cache keeps nothing longer than a read can use it: past its time to live
+		// an entry only answers a failed read, and only up to `ttl.maxStaleMs`.
+		cache: resolveCache(config.cache, APPLE_MUSIC_PROVIDER, {
+			maxStaleMs: ttl.maxStaleMs,
+			maxBytes: DEFAULT_MEMORY_CACHE_MAX_BYTES,
+		}),
+		logger,
+		semaphore: createSemaphore(settings.concurrency),
+		tokens: createClientTokens(settings, logger, secrets),
+		secrets,
+		baseUrl: settings.baseUrl,
+		storefront: settings.storefront,
+		language: settings.language,
+		timeoutMs: settings.timeoutMs,
+		retry,
+		ttl,
+		staleOnError: settings.staleOnError,
+		onStale: settings.onStale,
+		throttle: createClientThrottle(retry),
+		breaker: settings.breaker,
+		maxQueueMs: settings.maxQueueMs,
+	});
 
 	return withFrozenResults({
 		...createSearchMethods(transport),
@@ -409,6 +456,6 @@ export function createAppleMusicClient(config: AppleMusicClientConfig): AppleMus
 		...createGenreMethods(transport),
 		...createStorefrontMethods(transport),
 		...createPreviewMethods(transport),
-		request,
+		request: createRequestMethod(transport),
 	});
 }

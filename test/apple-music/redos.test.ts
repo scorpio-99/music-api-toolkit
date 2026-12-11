@@ -7,8 +7,8 @@ import {
 	parseAppleMusicReleaseDate,
 	signAppleMusicDeveloperToken,
 } from '../../src/apple-music/index';
-import { parseCatalogHref, withoutOwnOrigin } from '../../src/apple-music/paging';
-import { assertLanguage, assertStorefront, idText } from '../../src/apple-music/transport';
+import { parseCatalogHref, withoutOwnOrigin } from '../../src/apple-music/href';
+import { assertLanguage, assertStorefront, idText } from '../../src/apple-music/validate';
 import type { FetchLike } from '../../src/core/index';
 import { fakeResponse } from '../core/helpers';
 import { album, errorBody, page, testClient } from './fixtures';
@@ -125,7 +125,7 @@ describe('apple-music patterns on adversarial input', () => {
 				teamId: 'TEAMID0001',
 				keyId: 'KEYID00001',
 				privateKeyPem: text,
-				expiresInSeconds: 60,
+				expiresInMs: 60_000,
 			}),
 		);
 		expect(worst).toBeLessThan(BOUND_MS);
@@ -151,13 +151,13 @@ describe('apple-music patterns on adversarial input', () => {
 
 	it('still strips padding and reads the armour as before', async () => {
 		const token = `${Buffer.from('{"alg":"ES256"}').toString('base64url')}.${Buffer.from('{"exp":12}').toString('base64')}.sig`;
-		expect(decodeAppleMusicDeveloperToken(token)).toMatchObject({ expiresAt: 12 });
+		expect(decodeAppleMusicDeveloperToken(token)).toMatchObject({ expiresAtMs: 12_000 });
 		await expect(
 			signAppleMusicDeveloperToken({
 				teamId: 'TEAMID0001',
 				keyId: 'KEYID00001',
 				privateKeyPem: '-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----',
-				expiresInSeconds: 60,
+				expiresInMs: 60_000,
 			}),
 		).rejects.toThrow('does not contain valid base64');
 		await expect(
@@ -165,7 +165,7 @@ describe('apple-music patterns on adversarial input', () => {
 				teamId: 'TEAMID0001',
 				keyId: 'KEYID00001',
 				privateKeyPem: '-----END PRIVATE KEY-----\n-----BEGIN PRIVATE KEY-----\nAAAA',
-				expiresInSeconds: 60,
+				expiresInMs: 60_000,
 			}),
 		).rejects.toThrow('has no PKCS#8 armour');
 	});
