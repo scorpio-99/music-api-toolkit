@@ -7,14 +7,17 @@ function secondsToMs(text: string): number | null | undefined {
 	// Anything number-shaped is decided here: `Date.parse` reads a bare "-1" or "3" as a year.
 	if (!/^[+-]?[\d.]+$/.test(text)) return undefined;
 	if (!/^\d+(\.\d+)?$/.test(text)) return null;
-	const ms = Math.round(Number(text) * 1000);
+	// A figure too large for a number stays a (very long) finite pause: `Infinity` would
+	// reach error fields and messages, and it does not survive JSON.
+	const ms = Math.min(Math.round(Number(text) * 1000), Number.MAX_SAFE_INTEGER);
 	return ms > 0 ? ms : null;
 }
 
 /** `Retry-After` in ms: delta-seconds (fractions accepted) or an HTTP-date relative to `now`.
  *  `undefined` for a missing, unparsable, zero or negative value. A header sent twice arrives
- *  joined with a comma; the first value counts. The result is NOT bounded: a caller that
- *  sleeps or blocks on it caps it first (see `retryAfterExceeds`). */
+ *  joined with a comma; the first value counts. The result is finite (at most
+ *  `Number.MAX_SAFE_INTEGER`) but otherwise NOT bounded: a caller that sleeps or blocks on it
+ *  caps it first (see `retryAfterExceeds`). */
 export function parseRetryAfter(
 	value: string | null | undefined,
 	now: number = Date.now(),

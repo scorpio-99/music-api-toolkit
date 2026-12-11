@@ -1,6 +1,7 @@
 /**
  * THE table of Wikipedia editions whose names differ. An edition has three names, and they
- * differ for exactly the editions listed here: the SUBDOMAIN (`zh-min-nan.wikipedia.org`: what
+ * differ for the editions listed here (a selection of the known cases; an edition missing from
+ * it is read as if its three names were one): the SUBDOMAIN (`zh-min-nan.wikipedia.org`: what
  * a title is keyed by, what a host name and a pageview project are built from), the Wikidata
  * SITE ID (`zh_min_nanwiki`: what a sitelink is filed under) and the LANGUAGE CODE of its
  * content (`nan`: what a Wikidata label or a search is asked with). Every module that turns an
@@ -36,6 +37,8 @@ const SITE_ID_BY_SUBDOMAIN: Readonly<Record<string, string>> = Object.freeze({
  * is certain of.
  */
 const LANGUAGE_BY_SUBDOMAIN: Readonly<Record<string, string>> = Object.freeze({
+	als: 'gsw',
+	bh: 'bho',
 	'zh-classical': 'lzh',
 	'zh-min-nan': 'nan',
 	'zh-yue': 'yue',

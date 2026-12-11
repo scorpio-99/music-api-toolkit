@@ -538,3 +538,70 @@ describe('call arguments: wording', () => {
 		expect(calls).toHaveLength(0);
 	});
 });
+
+describe('invalid input that used to pass', () => {
+	it('refuses Action parameters that are not strings, before any request', async () => {
+		const { client, calls } = clientWith(() => ({ body: {} }));
+		for (const params of [{ ids: undefined, n: '5' }, { n: 5 }, { flag: null }, { nested: { a: 'b' } }]) {
+			const error = await rejectionOf(client.action('www.wikidata.org', params as never));
+			expect(error, JSON.stringify(params)).toBeInstanceOf(TypeError);
+			expect((error as Error).message).toMatch(/^wikimedia: the parameter `/);
+		}
+		for (const params of [null, 'action=query', ['a']]) {
+			const error = await rejectionOf(client.action('www.wikidata.org', params as never));
+			expect(error).toBeInstanceOf(TypeError);
+		}
+		expect(calls).toHaveLength(0);
+	});
+
+	it('refuses read options that are no object and a null timeout, before any request', async () => {
+		const { client, calls } = clientWith(() => ({ body: {} }));
+		for (const options of ['high', 5, null]) {
+			expect(await rejectionOf(client.getJson(REST_URL, options as never))).toBeInstanceOf(TypeError);
+		}
+		expect(await rejectionOf(client.getJson(REST_URL, { timeoutMs: null as never }))).toBeInstanceOf(
+			RangeError,
+		);
+		expect(calls).toHaveLength(0);
+	});
+
+	it('refuses null for a configuration value instead of taking its default', () => {
+		const fetch = recordingFetch().fetch;
+		for (const config of [
+			{ timeoutMs: null },
+			{ maxCooldownWaitMs: null },
+			{ maxCooldownMs: null },
+			{ limits: { requestsPerSecond: null } },
+			{ limits: { actionConcurrency: null } },
+			{ retry: { baseDelayMs: null } },
+			{ slowRequest: { thresholdMs: null } },
+		]) {
+			let error: unknown;
+			try {
+				createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch, ...(config as object) });
+			} catch (caught) {
+				error = caught;
+			}
+			expect(error, JSON.stringify(config)).toBeInstanceOf(ConfigError);
+			expect((error as ConfigError).message).toMatch(/^wikimedia: `.+` must not be null/);
+		}
+	});
+
+	it('names the module on a User-Agent or fetch refusal as well', () => {
+		for (const config of [
+			{ userAgent: 'curl/8.0' },
+			{ userAgent: { name: 'x y', version: '1', contact: 'dev@example.org' } },
+			{ userAgent: TEST_USER_AGENT, fetch: 5 },
+		]) {
+			let error: unknown;
+			try {
+				createWikimediaClient(config as never);
+			} catch (caught) {
+				error = caught;
+			}
+			expect(error).toBeInstanceOf(ConfigError);
+			expect(error).toMatchObject({ provider: 'wikimedia' });
+			expect((error as Error).message).toMatch(/^wikimedia: /);
+		}
+	});
+});

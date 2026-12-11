@@ -52,15 +52,22 @@ export interface FetchInitLike {
 export type FetchLike = (url: string, init?: FetchInitLike) => Promise<FetchResponseLike>;
 
 /** The injected fetch, else the platform one, looked up when a FACTORY runs (never at module
- *  load). Throws `ConfigError` when neither exists. */
-export function resolveFetch(fetch?: FetchLike): FetchLike {
+ *  load). Throws `ConfigError` when neither exists; `provider`, when given, is carried by it
+ *  and prefixes its message. */
+export function resolveFetch(fetch?: FetchLike, provider?: string): FetchLike {
+	const prefix = provider === undefined ? '' : `${provider}: `;
 	if (fetch !== undefined) {
-		if (typeof fetch !== 'function') throw new ConfigError('`fetch` must be a function.');
+		if (typeof fetch !== 'function') {
+			throw new ConfigError(`${prefix}\`fetch\` must be a function.`, { provider });
+		}
 		return fetch;
 	}
 	const platformFetch = (globalThis as { fetch?: unknown }).fetch;
 	if (typeof platformFetch !== 'function') {
-		throw new ConfigError('No global `fetch` in this runtime: pass one as `fetch` in the configuration.');
+		throw new ConfigError(
+			`${prefix}No global \`fetch\` in this runtime: pass one as \`fetch\` in the configuration.`,
+			{ provider },
+		);
 	}
 	// Called through a wrapper: a browser's `fetch` throws "Illegal invocation" when it is
 	// called as a method of another object, which is where a client keeps it.

@@ -22,8 +22,10 @@ import { createWikimediaGate } from './gate';
 import type { WikimediaClient, WikimediaClientConfig, WikimediaReadOptions } from './types';
 
 function resolveUserAgent(userAgent: string | UserAgentParts): string {
-	if (typeof userAgent === 'object' && userAgent !== null) return createUserAgent(userAgent);
-	return assertUserAgent(userAgent);
+	if (typeof userAgent === 'object' && userAgent !== null) {
+		return createUserAgent(userAgent, WIKIMEDIA_PROVIDER);
+	}
+	return assertUserAgent(userAgent, WIKIMEDIA_PROVIDER);
 }
 
 const PRIORITIES: ReadonlySet<unknown> = new Set(['high', 'normal', 'low']);
@@ -49,6 +51,13 @@ function assertKnownFields(where: string, value: object, known: readonly string[
 			throw configError(`unknown option \`${where}${field}\`; the options are ${known.join(', ')}.`);
 		}
 	}
+}
+
+/** `value`, or `fallback` when it is left out. `null` is not "left out": it is refused, so a
+ *  value that went missing on its way into the configuration does not pass as the default. */
+function orDefault<T>(name: string, value: T | null | undefined, fallback: T): T {
+	if (value === null) throw configError(`\`${name}\` must not be null; leave it out for the default.`);
+	return value === undefined ? fallback : value;
 }
 
 /** `value` when it is an object, `undefined` when it is left out; anything else is refused. */
@@ -105,9 +114,9 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 	}
 	assertKnownFields('', config, CONFIG_FIELDS);
 	const userAgent = resolveUserAgent(config.userAgent);
-	const fetch = resolveFetch(config.fetch);
+	const fetch = resolveFetch(config.fetch, WIKIMEDIA_PROVIDER);
 	const logger = safeLogger(config.logger);
-	const defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const defaultTimeoutMs = orDefault('timeoutMs', config.timeoutMs, DEFAULT_TIMEOUT_MS);
 	if (typeof defaultTimeoutMs !== 'number' || !Number.isFinite(defaultTimeoutMs) || defaultTimeoutMs <= 0) {
 		throw configError(`\`timeoutMs\` must be a positive number, got ${String(defaultTimeoutMs)}.`);
 	}
@@ -119,8 +128,12 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 			? false
 			: optionalObject('slowRequest', config.slowRequest, SLOW_REQUEST_FIELDS);
 
-	const slowThresholdMs = slowRequest === false ? undefined : (slowRequest?.thresholdMs ?? 1_000);
-	const slowPauseMs = slowRequest === false ? 0 : (slowRequest?.pauseMs ?? 5_000);
+	const slowThresholdMs =
+		slowRequest === false
+			? undefined
+			: orDefault('slowRequest.thresholdMs', slowRequest?.thresholdMs, 1_000);
+	const slowPauseMs =
+		slowRequest === false ? 0 : orDefault('slowRequest.pauseMs', slowRequest?.pauseMs, 5_000);
 	if (
 		slowThresholdMs !== undefined &&
 		(typeof slowThresholdMs !== 'number' || !Number.isFinite(slowThresholdMs) || slowThresholdMs < 0)
@@ -136,17 +149,17 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 	}
 
 	const gate = createWikimediaGate({
-		actionConcurrency: limits?.actionConcurrency ?? 1,
-		restConcurrency: limits?.restConcurrency ?? 3,
-		metricsConcurrency: limits?.metricsConcurrency ?? 1,
-		minIntervalMs: limits?.minIntervalMs ?? 250,
-		requestsPerSecond: limits?.requestsPerSecond ?? 4,
-		requestsPerMinute: limits?.requestsPerMinute ?? 180,
-		maxConcurrent: limits?.maxConcurrent ?? false,
-		retryBaseDelayMs: retry?.baseDelayMs ?? 5_000,
-		retryMaxDelayMs: retry?.maxDelayMs ?? 60_000,
-		maxCooldownWaitMs: config.maxCooldownWaitMs ?? 10_000,
-		maxCooldownMs: config.maxCooldownMs ?? 300_000,
+		actionConcurrency: orDefault('limits.actionConcurrency', limits?.actionConcurrency, 1),
+		restConcurrency: orDefault('limits.restConcurrency', limits?.restConcurrency, 3),
+		metricsConcurrency: orDefault('limits.metricsConcurrency', limits?.metricsConcurrency, 1),
+		minIntervalMs: orDefault('limits.minIntervalMs', limits?.minIntervalMs, 250),
+		requestsPerSecond: orDefault('limits.requestsPerSecond', limits?.requestsPerSecond, 4),
+		requestsPerMinute: orDefault('limits.requestsPerMinute', limits?.requestsPerMinute, 180),
+		maxConcurrent: orDefault('limits.maxConcurrent', limits?.maxConcurrent, false),
+		retryBaseDelayMs: orDefault('retry.baseDelayMs', retry?.baseDelayMs, 5_000),
+		retryMaxDelayMs: orDefault('retry.maxDelayMs', retry?.maxDelayMs, 60_000),
+		maxCooldownWaitMs: orDefault('maxCooldownWaitMs', config.maxCooldownWaitMs, 10_000),
+		maxCooldownMs: orDefault('maxCooldownMs', config.maxCooldownMs, 300_000),
 	});
 
 	// Both names carry it: a browser drops `User-Agent` from a request without a word, and
@@ -205,9 +218,12 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 		options: WikimediaReadOptions | undefined,
 		missingIsError: boolean,
 	): Promise<unknown> {
-		const timeoutMs = options?.timeoutMs ?? defaultTimeoutMs;
-		assertRequestTimeout(timeoutMs);
+		if (options !== undefined && (typeof options !== 'object' || options === null)) {
+			throw new TypeError(`${WIKIMEDIA_PROVIDER}: the options of a request must be an object.`);
+		}
 		// `null` is not "left out": only a missing value takes the default.
+		const timeoutMs = options?.timeoutMs === undefined ? defaultTimeoutMs : options.timeoutMs;
+		assertRequestTimeout(timeoutMs);
 		const priority = options?.priority === undefined ? 'normal' : options.priority;
 		if (!PRIORITIES.has(priority)) {
 			throw new TypeError(`${WIKIMEDIA_PROVIDER}: \`priority\` must be "high", "normal" or "low".`);
@@ -271,6 +287,18 @@ export function createWikimediaClient(config: WikimediaClientConfig): WikimediaC
 			throw new TypeError(
 				`${WIKIMEDIA_PROVIDER}: \`host\` must be wikidata.org, wikipedia.org, wikimedia.org or a subdomain of one, without scheme or path.`,
 			);
+		}
+		// The type says strings; a value that is not one would go out as "undefined" or
+		// "[object Object]" and be answered as if it had been asked.
+		if (typeof params !== 'object' || params === null || Array.isArray(params)) {
+			throw new TypeError(`${WIKIMEDIA_PROVIDER}: \`params\` must be an object of strings.`);
+		}
+		for (const [name, value] of Object.entries(params)) {
+			if (typeof value !== 'string') {
+				throw new TypeError(
+					`${WIKIMEDIA_PROVIDER}: the parameter \`${name}\` must be a string, got ${value === null ? 'null' : typeof value}.`,
+				);
+			}
 		}
 		// `origin=*` makes the read anonymous for CORS, which a browser needs and nothing else
 		// minds. Set last, so a caller cannot ask for another format.

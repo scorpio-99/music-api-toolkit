@@ -171,4 +171,37 @@ describe('user agent', () => {
 			expect(message).toContain('name/version (contact)');
 		}
 	});
+
+	it('createUserAgent refuses parts that are no object with a ConfigError, not a TypeError', () => {
+		for (const parts of [null, undefined, 'gig-finder/1.0']) {
+			expect(problemOf(() => createUserAgent(parts as never))).toContain('the parts must be an object');
+		}
+	});
+
+	it('names a contact that holds a parenthesis or is never closed as such, not as missing', () => {
+		for (const value of ['gig-finder/1.0 (dev@example.org (Jo))', 'gig-finder/1.0 (dev@example.org']) {
+			const message = problemOf(() => assertUserAgent(value));
+			expect(message).toContain('must not contain parentheses');
+			expect(message).not.toContain('is missing');
+		}
+	});
+
+	it('carries the provider it is given, from both helpers', () => {
+		for (const run of [
+			() => assertUserAgent('curl/8.0', 'example'),
+			() => createUserAgent({ name: 'x y', version: '1', contact: 'dev@example.org' }, 'example'),
+			() => createUserAgent({ name: 'gig', version: '1', contact: 'nobody' }, 'example'),
+		]) {
+			let error: unknown;
+			try {
+				run();
+			} catch (caught) {
+				error = caught;
+			}
+			expect(error).toBeInstanceOf(ConfigError);
+			expect((error as ConfigError).provider).toBe('example');
+			expect((error as ConfigError).message).toMatch(/^example: Invalid User-Agent: /);
+		}
+		expect(problemOf(() => assertUserAgent('curl/8.0'))).toMatch(/^Invalid User-Agent: /);
+	});
 });

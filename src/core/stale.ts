@@ -13,7 +13,9 @@ import { ConfigError, HttpError } from './errors';
  *
  * Whatever the mode, the copy answers only inside the client's `ttl.maxStaleMs`, a stored miss
  * never answers a failure, a rejected credential (HTTP 401 / 403 of a provider that takes one)
- * never is answered, and every such answer is reported through the client's stale signal.
+ * never is answered, and every such answer is reported through the client's stale signal. A
+ * read that joins an identical request already in flight shares its fetched value; when that
+ * request fails, the joining read's own mode and `refresh` decide whether a copy answers it.
  */
 export type StaleOnError = 'never' | 'reads' | 'reads-and-refresh';
 
@@ -25,11 +27,21 @@ export function resolveStaleOnError(value: unknown, fallback: StaleOnError, prov
 	if (value === undefined) return fallback;
 	if (typeof value !== 'string' || !STALE_ON_ERROR_MODES.includes(value)) {
 		throw new ConfigError(
-			`${provider}: \`staleOnError\` must be 'never', 'reads' or 'reads-and-refresh', got ${JSON.stringify(value) ?? typeof value}.`,
+			`${provider}: \`staleOnError\` must be 'never', 'reads' or 'reads-and-refresh', got ${shown(value)}.`,
 			{ provider },
 		);
 	}
 	return value as StaleOnError;
+}
+
+/** `value` as JSON, else its type: `JSON.stringify` throws for a bigint and a circular object,
+ *  and a caller is owed the `ConfigError`, not that exception. */
+function shown(value: unknown): string {
+	try {
+		return JSON.stringify(value) ?? typeof value;
+	} catch {
+		return typeof value;
+	}
 }
 
 /** Whether `mode` lets an older copy answer the failure of a read made with (`true`) or
@@ -95,7 +107,9 @@ function notify(onStale: ((event: StaleAnswerEvent) => unknown) | undefined, eve
  * failure rejects unchanged. The conditions are checked again on each later read the cache
  * answers from that copy while it still holds the failure.
  *
- * Callers that join one fetch in flight share its outcome and its one `onStale` call.
+ * Callers that join one fetch in flight share its fetched value. When it fails, each caller is
+ * judged under its own options (its mode, `refresh`, `isMiss`, `refuses`), and each caller
+ * answered from a copy is reported through its own `onStale`, once.
  */
 export async function wrapWithStaleOnError<T>(
 	cache: Cache,

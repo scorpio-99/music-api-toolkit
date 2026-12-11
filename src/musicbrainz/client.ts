@@ -45,8 +45,8 @@ const RANK_BY_PRIORITY: ReadonlyMap<unknown, number> = new Map<MusicBrainzReques
 ]);
 
 function resolveUserAgent(userAgent: string | UserAgentParts): string {
-	if (typeof userAgent === 'object' && userAgent !== null) return createUserAgent(userAgent);
-	return assertUserAgent(userAgent);
+	if (typeof userAgent === 'object' && userAgent !== null) return createUserAgent(userAgent, PROVIDER);
+	return assertUserAgent(userAgent, PROVIDER);
 }
 
 function configError(message: string): ConfigError {
@@ -74,9 +74,10 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 		}
 	}
 	const userAgent = resolveUserAgent(config.userAgent);
-	const fetch = resolveFetch(config.fetch);
+	const fetch = resolveFetch(config.fetch, PROVIDER);
+	// Below, `null` is not "left out": only a missing value takes the default.
 	const logger = safeLogger(config.logger);
-	const minIntervalMs = config.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
+	const minIntervalMs = config.minIntervalMs === undefined ? DEFAULT_MIN_INTERVAL_MS : config.minIntervalMs;
 	if (
 		typeof minIntervalMs !== 'number' ||
 		!Number.isFinite(minIntervalMs) ||
@@ -86,11 +87,12 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 			`\`minIntervalMs\` must be at least ${MIN_INTERVAL_FLOOR_MS}, got ${String(minIntervalMs)}: MusicBrainz allows one request a second.`,
 		);
 	}
-	const defaultTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const defaultTimeoutMs = config.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : config.timeoutMs;
 	if (!isPositive(defaultTimeoutMs)) {
 		throw configError(`\`timeoutMs\` must be a positive number, got ${String(defaultTimeoutMs)}.`);
 	}
-	const maxCooldownWaitMs = config.maxCooldownWaitMs ?? DEFAULT_MAX_COOLDOWN_WAIT_MS;
+	const maxCooldownWaitMs =
+		config.maxCooldownWaitMs === undefined ? DEFAULT_MAX_COOLDOWN_WAIT_MS : config.maxCooldownWaitMs;
 	if (
 		typeof maxCooldownWaitMs !== 'number' ||
 		!Number.isFinite(maxCooldownWaitMs) ||

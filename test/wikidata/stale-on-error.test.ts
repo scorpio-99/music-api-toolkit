@@ -1,15 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, HttpError, createMemoryCache, type StaleAnswerEvent } from '../../src/core/index';
+import {
+	ConfigError,
+	HttpError,
+	NetworkError,
+	createMemoryCache,
+	type StaleAnswerEvent,
+} from '../../src/core/index';
 import { createWikidataClient, type WikidataClientConfig } from '../../src/wikidata/index';
-import { createWikimediaClient } from '../../src/wikimedia/index';
+import { createWikimediaClient, type WikimediaClient } from '../../src/wikimedia/index';
 import { fakeResponse, type FakeResponseInit } from '../core/helpers';
 import {
 	TEST_USER_AGENT,
 	claims,
 	entities,
+	labelsOf,
 	rankedClaim,
 	rejectionOf,
 	searchHit,
+	searchNone,
 	sitelinksOf,
 } from './helpers';
 
@@ -120,5 +128,126 @@ describe('wikidata staleOnError', () => {
 		expect(create({ onStale: true })).toThrow(ConfigError);
 		expect(create({ ttl: { maxStaleMs: -1 } })).toThrow(ConfigError);
 		expect(create({ ttl: { maxStaleMs: 0 }, staleOnError: 'reads' })).not.toThrow();
+	});
+
+	it('never answers from any kind of stored miss: no titles, no item, no search hit, no genre', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		let down = false;
+		const events: StaleAnswerEvent[] = [];
+		function answer(params: URLSearchParams): FakeResponseInit {
+			if (down) return { status: 500, body: {} };
+			if (params.get('action') === 'query') return searchNone();
+			if (params.get('action') === 'wbgetclaims') return claims('P136');
+			// Q is an item without a Wikipedia article, EMPTY does not exist.
+			return entities({ [Q]: { sitelinks: {} }, [EMPTY]: null });
+		}
+		const wikimedia = createWikimediaClient({
+			userAgent: TEST_USER_AGENT,
+			limits: { minIntervalMs: 0, requestsPerSecond: false },
+			slowRequest: false,
+			fetch: async (url) => fakeResponse(answer(new URL(url).searchParams)),
+		});
+		const wikidata = createWikidataClient({
+			wikimedia,
+			staleOnError: 'reads-and-refresh',
+			onStale: (event) => events.push(event),
+		});
+		const reads: [string, () => Promise<unknown>][] = [
+			['no titles', () => wikidata.getSitelinks([Q], { languages: ['en'] })],
+			['no item', () => wikidata.getSitelinks([EMPTY], { languages: ['en'] })],
+			['no search hit', () => wikidata.findEntityByExternalId('P2850', '1000000001')],
+			['no genre', () => wikidata.getGenres(Q, { languages: ['en'] })],
+		];
+		for (const [, read] of reads) await read();
+		vi.setSystemTime(Date.now() + 8 * DAY);
+		down = true;
+		for (const [name, read] of reads) {
+			expect(await rejectionOf(read()), name).toBeInstanceOf(HttpError);
+		}
+		expect(events).toEqual([]);
+	});
+});
+
+/** A Wikidata client over a hand-written Wikimedia stand-in: genre P136 → Q11399 "rock". */
+function assembled(config: Partial<WikidataClientConfig> = {}) {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	let down = false;
+	const events: StaleAnswerEvent[] = [];
+	const sent: string[] = [];
+	function answer(params: Record<string, string>): unknown {
+		sent.push(params.action as string);
+		if (down) throw new NetworkError('wikimedia: down');
+		if (params.action === 'wbgetclaims') {
+			return { claims: { P136: [rankedClaim({ id: 'Q11399' })] } };
+		}
+		const byId: Record<string, unknown> = {};
+		for (const id of (params.ids as string).split('|')) {
+			byId[id] = { id, ...labelsOf({ en: `label ${id}` }) };
+		}
+		return { entities: byId };
+	}
+	const wikimedia: WikimediaClient = {
+		action: async <T>(_host: string, params: Record<string, string>): Promise<T> => answer(params) as T,
+		getJson: async () => null,
+	};
+	const cache = createMemoryCache({ maxStaleMs: 365 * DAY });
+	const wikidata = createWikidataClient({
+		wikimedia,
+		cache,
+		staleOnError: 'reads',
+		onStale: (event) => events.push(event),
+		...config,
+	});
+	return {
+		wikidata,
+		cache,
+		events,
+		sent,
+		takeDown: () => {
+			down = true;
+		},
+	};
+}
+
+describe('wikidata staleOnError: assembled results and batches', () => {
+	it('a genre list is answered from ITS OWN older copy, never re-assembled fresh from old parts', async () => {
+		const { wikidata, cache, events, takeDown } = assembled();
+		const fresh = await wikidata.getGenres(Q, { languages: ['en'] });
+		expect(fresh).toEqual([{ qid: 'Q11399', label: 'label Q11399' }]);
+		vi.setSystemTime(Date.now() + 8 * DAY);
+		takeDown();
+
+		expect(await wikidata.getGenres(Q, { languages: ['en'] })).toEqual(fresh);
+		// One stale answer, the genre list's own, with its own age: the claims and labels it
+		// was built from were not answered from their copies.
+		expect(events.map((event) => [event.key, event.ageMs])).toEqual([
+			[`wikidata:genres:v1:en:8:${Q}`, 8 * DAY],
+		]);
+		// Not stored again as a fresh value: the entry keeps its age.
+		expect((await cache.peek(`wikidata:genres:v1:en:8:${Q}`))?.ageMs).toBe(8 * DAY);
+	});
+
+	it("under 'never' an outage still rejects the genre list", async () => {
+		const { wikidata, events, takeDown } = assembled({ staleOnError: 'never' });
+		await wikidata.getGenres(Q, { languages: ['en'] });
+		vi.setSystemTime(Date.now() + 8 * DAY);
+		takeDown();
+		expect(await rejectionOf(wikidata.getGenres(Q, { languages: ['en'] }))).toBeInstanceOf(NetworkError);
+		expect(events).toEqual([]);
+	});
+
+	it('a batch that rejects reports none of the stale answers its caller never received', async () => {
+		const { wikidata, events, takeDown } = assembled();
+		await wikidata.getLabels(['Q1'], { languages: ['en'] });
+		vi.setSystemTime(Date.now() + 8 * DAY);
+		takeDown();
+		// Q1 has an older copy, Q2 has none: the call rejects as a whole.
+		expect(await rejectionOf(wikidata.getLabels(['Q1', 'Q2'], { languages: ['en'] }))).toBeInstanceOf(
+			NetworkError,
+		);
+		expect(events).toEqual([]);
+		// A batch that resolves reports each stale answer once.
+		expect(await wikidata.getLabels(['Q1'], { languages: ['en'] })).toEqual({ Q1: 'label Q1' });
+		expect(events.map((event) => event.key)).toEqual(['wikidata:label:v1:en,mul:Q1']);
 	});
 });

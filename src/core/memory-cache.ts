@@ -46,8 +46,12 @@ interface Entry {
 	kept?: Stored;
 }
 
+/** What the one fetcher call of a flight came to, before any caller's failure rule. */
+type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown };
+
 interface Flight {
-	promise: Promise<unknown>;
+	/** Settles once the fetcher has settled and a value it resolved with is stored. */
+	outcome: Promise<Outcome>;
 	/** Set by a full clear: the flight still answers its callers but stores nothing. */
 	detached: boolean;
 }
@@ -90,12 +94,14 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 			}
 		}
 	}
-	const maxEntries = options?.maxEntries ?? DEFAULT_MAX_ENTRIES;
-	const maxStaleMs = options?.maxStaleMs ?? DEFAULT_MAX_STALE_MS;
+	// `null` is not "left out": only a missing value takes the default.
+	const maxEntries = options?.maxEntries === undefined ? DEFAULT_MAX_ENTRIES : options.maxEntries;
+	const maxStaleMs = options?.maxStaleMs === undefined ? DEFAULT_MAX_STALE_MS : options.maxStaleMs;
 	if (!Number.isInteger(maxEntries) || maxEntries < 0) {
 		throw new ConfigError(`\`maxEntries\` must be a non-negative integer, got ${String(maxEntries)}.`);
 	}
-	if (Number.isNaN(maxStaleMs) || maxStaleMs < 0) {
+	// `Infinity` is allowed: no age bound for a stale answer.
+	if (typeof maxStaleMs !== 'number' || Number.isNaN(maxStaleMs) || maxStaleMs < 0) {
 		throw new ConfigError(`\`maxStaleMs\` must be a non-negative number, got ${String(maxStaleMs)}.`);
 	}
 
@@ -114,16 +120,30 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 		}
 	}
 
+	/** Stores a fetched `value`. The caller's options decide how; one that throws must not turn
+	 *  the successful fetch into a rejection: a throwing `ttlFor` stores nothing (the value is
+	 *  answered, not remembered) and a throwing `shouldPersist` counts as `false`. */
 	function store<T>(key: string, value: T, ttlMs: number, options: CacheWrapOptions<T> | undefined): void {
-		const ttl = options?.ttlFor ? options.ttlFor(value) : ttlMs;
+		let ttl: number;
+		try {
+			ttl = options?.ttlFor ? options.ttlFor(value) : ttlMs;
+		} catch {
+			return;
+		}
 		if (!isUsableTtl(ttl)) return;
+		let persist = options?.persist !== false;
+		if (persist && options?.shouldPersist !== undefined) {
+			try {
+				persist = options.shouldPersist(value) !== false;
+			} catch {
+				persist = false;
+			}
+		}
 		const now = Date.now();
 		const entry: Entry = { ...entries.get(key) };
 		entry.fresh = { value, storedAt: now, expiresAt: now + ttl };
 		// A value that is not worth keeping leaves the OLDER kept copy in place underneath.
-		if (options?.persist !== false && options?.shouldPersist?.(value) !== false) {
-			entry.kept = { value, storedAt: now };
-		}
+		if (persist) entry.kept = { value, storedAt: now };
 		put(key, entry);
 	}
 
@@ -177,32 +197,47 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 		);
 	}
 
+	/** The one fetcher call of `flight`; what it resolves with is stored under the options of
+	 *  the caller that started the flight. */
 	async function load<T>(
 		flight: Flight,
 		key: string,
 		ttlMs: number,
 		fetcher: () => Promise<T>,
-		skipped: Stored | undefined,
 		options: CacheWrapOptions<T> | undefined,
-	): Promise<T> {
+	): Promise<Outcome> {
 		try {
-			let value: T;
-			try {
-				value = await fetcher();
-			} catch (error) {
-				// After a full wipe the store holds nothing this flight may be answered from.
-				if (flight.detached) throw error;
-				const copy = fallback(key, ttlMs, error, skipped, options);
-				if (copy === undefined) throw error;
-				return copy.value as T;
-			}
+			const value = await fetcher();
 			if (!flight.detached) store(key, value, ttlMs, options);
-			return value;
+			return { ok: true, value };
+		} catch (error) {
+			return { ok: false, error };
 		} finally {
 			// Identity check: a detached flight landing late must not remove the entry of the
 			// flight that replaced it.
 			if (flights.get(key) === flight) flights.delete(key);
 		}
+	}
+
+	/** One caller's answer from `flight`. Every caller, the one that started the flight and
+	 *  every one that joined it, shares the fetched value; a failure is put to EACH caller's
+	 *  own failure rule (its `staleIfError`, `persist` and the copy its refresh skipped), so a
+	 *  joined `refresh` is not answered by a rule that only a plain read allowed, and a plain
+	 *  read joined to a refresh is not refused a copy its own rule allows. */
+	async function answer<T>(
+		flight: Flight,
+		key: string,
+		ttlMs: number,
+		skipped: Stored | undefined,
+		options: CacheWrapOptions<T> | undefined,
+	): Promise<T> {
+		const outcome = await flight.outcome;
+		if (outcome.ok) return outcome.value as T;
+		// After a full wipe the store holds nothing this flight may be answered from.
+		if (flight.detached) throw outcome.error;
+		const copy = fallback(key, ttlMs, outcome.error, skipped, options);
+		if (copy === undefined) throw outcome.error;
+		return copy.value as T;
 	}
 
 	function wrap<T>(
@@ -229,19 +264,19 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 
 		// Joined refresh or not: a second request would buy the same answer twice.
 		const running = flights.get(key);
-		if (running !== undefined) return running.promise as Promise<T>;
+		if (running !== undefined) return answer(running, key, ttlMs, skipped, options);
 
 		// The flight is in the map BEFORE the fetcher is called and before any await: with
 		// anything asynchronous in front of the registration, a same-key burst passes the
 		// in-flight check as a whole and sends one request each.
-		let settle!: (result: Promise<T>) => void;
-		const promise = new Promise<T>((resolve) => {
+		let settle!: (outcome: Promise<Outcome>) => void;
+		const outcome = new Promise<Outcome>((resolve) => {
 			settle = resolve;
 		});
-		const flight: Flight = { promise, detached: false };
+		const flight: Flight = { outcome, detached: false };
 		flights.set(key, flight);
-		settle(load(flight, key, ttlMs, fetcher, skipped, options));
-		return promise;
+		settle(load(flight, key, ttlMs, fetcher, options));
+		return answer(flight, key, ttlMs, skipped, options);
 	}
 
 	function peek<T>(key: string): Promise<CachePeek<T> | null> {
@@ -279,8 +314,26 @@ export function createMemoryCache(options?: MemoryCacheOptions): Cache {
 /** The cache a client works with, from its `cache` option: the given one, a memory cache of
  *  its own when none is given, and for `false` a cache that stores nothing. In-flight
  *  de-duplication stays in every case: it is what keeps a fan-out from sending one request per
- *  caller. */
-export function resolveCache(cache?: Cache | false): Cache {
+ *  caller. Anything else (`true`, `null`, an object without `wrap`, `peek` and `clear`) is a
+ *  `ConfigError`, carrying `provider` when given. */
+export function resolveCache(cache?: Cache | false, provider?: string): Cache {
 	if (cache === false) return createMemoryCache({ maxEntries: 0 });
-	return cache ?? createMemoryCache();
+	if (cache === undefined) return createMemoryCache();
+	// Checked here, not at the first read: a wrong value would otherwise surface as a bare
+	// `TypeError` from inside a read, which callers take for an invalid call argument.
+	const methods = cache as Partial<Record<keyof Cache, unknown>> | null;
+	if (
+		typeof methods !== 'object' ||
+		methods === null ||
+		typeof methods.wrap !== 'function' ||
+		typeof methods.peek !== 'function' ||
+		typeof methods.clear !== 'function'
+	) {
+		const got = cache === null ? 'null' : Array.isArray(cache) ? 'an array' : typeof cache;
+		throw new ConfigError(
+			`${provider === undefined ? '' : `${provider}: `}\`cache\` must be a cache (an object with \`wrap\`, \`peek\` and \`clear\`) or false, got ${got}.`,
+			{ provider },
+		);
+	}
+	return cache;
 }

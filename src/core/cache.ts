@@ -52,14 +52,21 @@ export interface CachePeek<T> {
  * 1. Within the TTL of a successful fetch (`ttlMs`, or `ttlFor(value)` when given), `wrap`
  *    answers from the store without calling `fetcher`.
  * 2. Concurrent `wrap` calls for one key share ONE `fetcher` call. The in-flight entry is
- *    registered synchronously, before any await. The first caller's fetcher and options are
- *    the ones that count for that flight. A fetcher must not `wrap` its own key: it would
- *    join itself and never settle.
+ *    registered synchronously, before any await. The first caller's fetcher is the one that
+ *    runs, and its storing options (`ttlFor`, `persist`, `shouldPersist`) decide how the
+ *    value is stored; every caller gets that value. When the fetcher throws, the failure
+ *    rule (4) is applied to EACH caller with that caller's own options: a joined `refresh`
+ *    is not answered from a copy because the read it joined would have been, and a plain
+ *    read joined to a `refresh` may be answered from a copy the `refresh` was refused. A
+ *    fetcher must not `wrap` its own key: it would join itself and never settle.
  * 3. A fetcher that throws stores nothing. A resolved `null` IS stored (a remembered miss).
  * 4. The failure rule. When the fetcher throws, `wrap` resolves with a stored copy instead of
  *    rejecting if and only if ALL of these hold:
  *    - the copy is the kept one (see `persist`, `shouldPersist`), which may be older than its
- *      TTL, or it is the fresh copy a `refresh` skipped;
+ *      TTL, or, when no kept copy may answer, the fresh copy a `refresh` skipped. The kept
+ *      copy comes first even when the skipped one is newer: a value `shouldPersist` declined
+ *      was judged no state to fall back on, so a failed `refresh` may show the older kept copy
+ *      while a plain read inside the TTL still gets the newer value;
  *    - its value is neither `null` nor `undefined`;
  *    - `staleIfError(error, ageMs, value)`, when given, does not return `false`.
  *    Otherwise it rejects with the fetcher's error, unchanged. A failure is never turned into
@@ -76,8 +83,12 @@ export interface CachePeek<T> {
  * It MAY additionally serve a stored copy younger than its TTL at once and revalidate it in
  * the background (see `quotaBound`); callers must not depend on that either way.
  *
- * Keys are opaque strings, passed through verbatim. Values are JSON-serialisable and must be
- * treated as read-only by callers: an implementation may hand every caller the same object.
+ * Keys are opaque strings, passed through verbatim; they may carry user input (a typed search
+ * term), which is why such keys are passed with `persist: false`: an implementation that
+ * writes those to durable storage anyway keeps that input there. Values are JSON-serialisable
+ * and read-only: an implementation may hand every caller the same object, and the modules of
+ * this package deep-freeze every value they store and every value they read back
+ * (`deepFreeze`, which states the rule).
  */
 export interface Cache {
 	wrap<T>(key: string, ttlMs: number, fetcher: () => Promise<T>, options?: CacheWrapOptions<T>): Promise<T>;

@@ -636,3 +636,33 @@ describe('a logger of the caller that fails', () => {
 		}
 	});
 });
+
+describe('configuration refusals that name the module', () => {
+	it('names the module on a User-Agent or fetch refusal', () => {
+		for (const config of [
+			{ userAgent: 'curl/8.0' },
+			{ userAgent: { name: 'x y', version: '1', contact: 'dev@example.org' } },
+			{ userAgent: TEST_USER_AGENT, fetch: 5 },
+		]) {
+			let error: unknown;
+			try {
+				createMusicBrainzClient(config as never);
+			} catch (caught) {
+				error = caught;
+			}
+			expect(error).toBeInstanceOf(ConfigError);
+			expect(error).toMatchObject({ provider: 'musicbrainz' });
+			expect((error as Error).message).toMatch(/^musicbrainz: /);
+		}
+	});
+
+	it('refuses null for a configuration value instead of taking its default', () => {
+		const { fetch } = recordingFetch(() => ({ body: {} }));
+		for (const config of [{ minIntervalMs: null }, { timeoutMs: null }, { maxCooldownWaitMs: null }]) {
+			expect(
+				() => createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch, ...(config as object) }),
+				JSON.stringify(config),
+			).toThrow(ConfigError);
+		}
+	});
+});

@@ -150,7 +150,8 @@ export async function searchEntities(
 ): Promise<WikidataEntitySearchCandidate[]> {
 	if (typeof text !== 'string') throw new TypeError('wikidata: the search text must be a string.');
 	assertLanguage(options?.language);
-	const limit = options.limit ?? DEFAULT_SEARCH_LIMIT;
+	// `null` is not "left out": only a missing value takes the default.
+	const limit = options.limit === undefined ? DEFAULT_SEARCH_LIMIT : options.limit;
 	if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) {
 		throw new RangeError(`wikidata: \`limit\` must be an integer from 1 to ${MAX_SEARCH_LIMIT}.`);
 	}

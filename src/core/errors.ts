@@ -56,7 +56,7 @@ export class TimeoutError extends MusicApiError {
 
 export interface NetworkErrorOptions extends MusicApiErrorOptions {
 	/** The URL of the request that failed, as sent. Never stored: it only tells the constructor
-	 *  which query values and credentials to take out of the message and the cause. */
+	 *  which query values and credentials to take out of the cause. */
 	url?: string;
 	/** Values that must not appear anywhere in the error: the token or key the request carried
 	 *  in a HEADER, which `url` cannot name. Never stored. Each is taken out of the message and
@@ -121,9 +121,11 @@ function summarizeCause(cause: unknown, redaction: Redaction, depth: number): un
  * the full request URL, query string included, into their message or into fields of the error.
  * `cause` is therefore never the original object but a summary of it (an `Error` with the
  * original's `name`, redacted `message`, `code` and summarised `cause` chain, four levels
- * deep), and `message` goes through `redactText` as well. Pass the request's `url` so its query
- * values are recognised outside a URL too, and in `secrets` every token or key the request
- * carried in a header: some HTTP libraries quote the request's headers in their error. To test
+ * deep), and `message` goes through `redactText` as well (its URLs cut down, `secrets` and
+ * named credentials taken out). Pass the request's `url` so its query values are recognised in
+ * the cause outside a URL too, and in `secrets` every token or key the request carried in a
+ * header: some HTTP libraries quote the request's headers in their error. Write the message
+ * with the URL as `redactUrl` returns it, never a query value outside a URL. To test
  * what failed, read `cause.name` and `cause.code`; `instanceof` on the cause does not see the
  * original class.
  *
@@ -135,7 +137,11 @@ function summarizeCause(cause: unknown, redaction: Redaction, depth: number): un
 export class NetworkError extends MusicApiError {
 	constructor(message: string, options?: NetworkErrorOptions) {
 		const redaction: Redaction = { url: options?.url, secrets: options?.secrets };
-		super(redactText(message, redaction.url, redaction.secrets), {
+		// The message is the caller's own text: every URL in it is cut down and `secrets` and
+		// named credentials are taken out, but the query values of `url` are not searched for
+		// in it. Four-letter values such as a search term "wikidata" or "apple" would otherwise
+		// blank the host and path the message was written to show.
+		super(redactText(message, undefined, redaction.secrets), {
 			provider: options?.provider,
 			cause: summarizeCause(options?.cause, redaction, 0),
 		});
@@ -172,8 +178,11 @@ export class HttpError extends MusicApiError {
 	}
 }
 
-/** HTTP 429. A subclass so callers can branch without comparing status numbers; provider
- *  modules subclass it further where they can tell budgets apart (per-second vs. per-day). */
+/** The provider asked the client to slow down: HTTP 429, or what a module reads the same way
+ *  (a 503 throttle, a throttle code in a body under HTTP 200, a request refused while a pause
+ *  lasts); `status` is what was received, or the status the pause stands for. A subclass so
+ *  callers can branch without comparing status numbers; provider modules subclass it further
+ *  where they can tell budgets apart (per-second vs. per-day). */
 export class RateLimitError extends HttpError {
 	constructor(message: string, options: HttpErrorOptions) {
 		super(message, options);

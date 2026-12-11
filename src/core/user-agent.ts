@@ -30,22 +30,27 @@ const LIBRARY_PRODUCTS: ReadonlySet<string> = new Set([
 const CONTACT_URL = /^https?:\/\/[^\s/?#@]+\.[^\s/?#@]+(?:[/?#]\S*)?$/i;
 const CONTACT_EMAIL = /^[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>()]+$/;
 
-function fail(problem: string): never {
+function fail(problem: string, provider: string | undefined): never {
 	throw new ConfigError(
-		`Invalid User-Agent: ${problem}. Expected "name/version (contact)", the contact being a URL or an e-mail address.`,
+		`${provider === undefined ? '' : `${provider}: `}Invalid User-Agent: ${problem}. Expected "name/version (contact)", the contact being a URL or an e-mail address.`,
+		{ provider },
 	);
 }
 
-/** `"name/version (contact)"`, validated with `assertUserAgent`. */
-export function createUserAgent(parts: UserAgentParts): string {
+/** `"name/version (contact)"`, validated with `assertUserAgent`. `provider`, when given, is
+ *  carried by the `ConfigError` and prefixes its message. */
+export function createUserAgent(parts: UserAgentParts, provider?: string): string {
+	if (typeof parts !== 'object' || parts === null) {
+		fail('the parts must be an object with name, version and contact', provider);
+	}
 	if (typeof parts.name !== 'string' || !NAME_TOKEN.test(parts.name)) {
-		fail('the name must be a product token of letters, digits, ".", "_" and "-"');
+		fail('the name must be a product token of letters, digits, ".", "_" and "-"', provider);
 	}
 	if (typeof parts.version !== 'string' || !VERSION_TOKEN.test(parts.version)) {
-		fail('the version must be a token of letters, digits, ".", "_", "-" and "+"');
+		fail('the version must be a token of letters, digits, ".", "_", "-" and "+"', provider);
 	}
-	if (typeof parts.contact !== 'string') fail('the contact is missing');
-	return assertUserAgent(`${parts.name}/${parts.version} (${parts.contact.trim()})`);
+	if (typeof parts.contact !== 'string') fail('the contact is missing', provider);
+	return assertUserAgent(`${parts.name}/${parts.version} (${parts.contact.trim()})`, provider);
 }
 
 /** Returns `value` trimmed, or throws `ConfigError` naming what is wrong. Accepts
@@ -58,29 +63,41 @@ export function createUserAgent(parts: UserAgentParts): string {
  *
  *  Wikimedia answers a request without a User-Agent, or with a generic one, with HTTP 403 and
  *  asks never to copy a browser's; MusicBrainz asks for the same `name/version ( contact )`
- *  form. */
-export function assertUserAgent(value: string): string {
-	if (typeof value !== 'string') fail('it must be a string');
+ *  form. `provider`, when given, is carried by the `ConfigError` and prefixes its message. */
+export function assertUserAgent(value: string, provider?: string): string {
+	if (typeof value !== 'string') fail('it must be a string', provider);
 	const text = value.trim();
-	if (text === '') fail('it is empty');
+	if (text === '') fail('it is empty', provider);
 	// Control characters could split the header; non-ASCII is refused by fetch implementations.
-	if (/[^\x20-\x7E]/.test(text)) fail('it contains control or non-ASCII characters');
-	if (BROWSER_TOKEN.test(text)) fail('it is a browser string, which identifies no application');
+	if (/[^\x20-\x7E]/.test(text)) fail('it contains control or non-ASCII characters', provider);
+	if (BROWSER_TOKEN.test(text)) fail('it is a browser string, which identifies no application', provider);
 
 	const product = /^([A-Za-z0-9._-]+)(?:\/([A-Za-z0-9._+-]+))?(.*)$/.exec(text);
 	const name = product?.[1];
-	if (product === null || name === undefined) fail('it must start with a product token');
+	if (product === null || name === undefined) fail('it must start with a product token', provider);
 	if (LIBRARY_PRODUCTS.has(name.toLowerCase())) {
-		fail(`"${name}" is the default of an HTTP library, not the name of an application`);
+		fail(`"${name}" is the default of an HTTP library, not the name of an application`, provider);
 	}
-	if (product[2] === undefined) fail('the version after the product name is missing ("name/version")');
+	if (product[2] === undefined) {
+		fail('the version after the product name is missing ("name/version")', provider);
+	}
 
-	const comment = /^\s*\(([^()]*)\)/.exec(product[3] ?? '');
-	if (comment === null) fail('the contact in parentheses is missing');
+	const rest = product[3] ?? '';
+	const comment = /^\s*\(([^()]*)\)/.exec(rest);
+	if (comment === null) {
+		// An opening parenthesis is there, so the contact is not missing: it holds another
+		// parenthesis or is never closed.
+		fail(
+			/^\s*\(/.test(rest)
+				? 'the contact must not contain parentheses and must be closed with ")"'
+				: 'the contact in parentheses is missing',
+			provider,
+		);
+	}
 	const contact = (comment[1] ?? '').trim();
-	if (contact === '') fail('the contact is empty');
+	if (contact === '') fail('the contact is empty', provider);
 	if (!CONTACT_URL.test(contact) && !CONTACT_EMAIL.test(contact)) {
-		fail('the contact is neither an http(s) URL nor an e-mail address');
+		fail('the contact is neither an http(s) URL nor an e-mail address', provider);
 	}
 	return text;
 }

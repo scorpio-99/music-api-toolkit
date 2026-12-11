@@ -68,7 +68,9 @@ describe('memory cache', () => {
 		const b = cache.wrap('k', HOUR, second);
 		expect(first).toHaveBeenCalledTimes(1);
 		expect(second).not.toHaveBeenCalled();
-		expect(b).toBe(a);
+		// Each caller has an answer of its own: a failure is put to each caller's own rule.
+		void a;
+		void b;
 	});
 
 	it('a rejected fetch stores nothing', async () => {
@@ -705,5 +707,121 @@ describe('memory cache', () => {
 		expect(await cache.peek('k')).toEqual({ value: 'a', ageMs: 2 * HOUR });
 		vi.advanceTimersByTime(DAY);
 		expect(await cache.peek('k')).toBeNull();
+	});
+
+	describe("a failure shared by joined callers is put to each caller's own rule", () => {
+		it('a refresh joined to a plain read is not answered from the copy the plain read allowed', async () => {
+			const cache = createMemoryCache();
+			await cache.wrap('k', HOUR, async () => 'old');
+			vi.advanceTimersByTime(HOUR);
+			const failure = new Error('down');
+			const gate = deferred<string>();
+			const plain = cache.wrap('k', HOUR, () => gate.promise);
+			const refresh = cache.wrap('k', HOUR, async () => 'unused', {
+				refresh: true,
+				staleIfError: neverStale,
+			});
+			gate.reject(failure);
+			expect(await plain).toBe('old');
+			await expect(refresh).rejects.toBe(failure);
+		});
+
+		it('a plain read joined to a refresh is answered from the copy its own rule allows', async () => {
+			const cache = createMemoryCache();
+			await cache.wrap('k', HOUR, async () => 'old');
+			vi.advanceTimersByTime(HOUR);
+			const failure = new Error('down');
+			const gate = deferred<string>();
+			const refresh = cache.wrap('k', HOUR, () => gate.promise, {
+				refresh: true,
+				staleIfError: neverStale,
+			});
+			const askedPlain = vi.fn(() => true);
+			const plain = cache.wrap('k', HOUR, async () => 'unused', { staleIfError: askedPlain });
+			gate.reject(failure);
+			await expect(refresh).rejects.toBe(failure);
+			expect(await plain).toBe('old');
+			expect(askedPlain).toHaveBeenCalledWith(failure, HOUR, 'old');
+		});
+
+		it('every joined caller gets the one fetched value', async () => {
+			const cache = createMemoryCache();
+			const gate = deferred<{ n: number }>();
+			const fetcher = vi.fn(() => gate.promise);
+			const callers = [
+				cache.wrap('k', HOUR, fetcher),
+				cache.wrap('k', HOUR, fetcher, { refresh: true }),
+				cache.wrap('k', HOUR, fetcher, { staleIfError: neverStale }),
+			];
+			const value = { n: 1 };
+			gate.resolve(value);
+			for (const answer of await Promise.all(callers)) expect(answer).toBe(value);
+			expect(fetcher).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('options that throw', () => {
+		it('a ttlFor that throws answers the fetched value and stores nothing', async () => {
+			const cache = createMemoryCache();
+			const options = {
+				ttlFor: (): number => {
+					throw new Error('ttlFor broke');
+				},
+			};
+			expect(await cache.wrap('k', HOUR, async () => 'a', options)).toBe('a');
+			expect(await cache.peek('k')).toBeNull();
+		});
+
+		it('a shouldPersist that throws stores the value for its TTL but keeps it out of the kept layer', async () => {
+			const cache = createMemoryCache();
+			const options = {
+				shouldPersist: (): boolean => {
+					throw new Error('shouldPersist broke');
+				},
+			};
+			await cache.wrap('k', HOUR, async () => 'old');
+			vi.advanceTimersByTime(HOUR);
+			expect(await cache.wrap('k', HOUR, async () => 'new', options)).toBe('new');
+			expect(await cache.wrap('k', HOUR, async () => 'unused')).toBe('new');
+			vi.advanceTimersByTime(HOUR);
+			// The failure is answered from the kept copy, which the throwing predicate did not replace.
+			expect(await cache.wrap('k', HOUR, () => Promise.reject(new Error('down')))).toBe('old');
+		});
+	});
+
+	it('refuses option values of the wrong type, null included, instead of taking the default', () => {
+		for (const options of [
+			{ maxStaleMs: '5' },
+			{ maxStaleMs: null },
+			{ maxEntries: null },
+			{ maxEntries: '5' },
+		]) {
+			expect(() => createMemoryCache(options as never), JSON.stringify(options)).toThrow(ConfigError);
+		}
+		expect(() => createMemoryCache({ maxStaleMs: Infinity })).not.toThrow();
+	});
+
+	it('resolveCache refuses anything that is no cache, naming the provider when given', () => {
+		for (const cache of [
+			true,
+			null,
+			{},
+			[],
+			'memory',
+			{ wrap: () => undefined, peek: () => undefined },
+		]) {
+			let error: unknown;
+			try {
+				resolveCache(cache as never, 'example');
+			} catch (caught) {
+				error = caught;
+			}
+			expect(error, JSON.stringify(cache)).toBeInstanceOf(ConfigError);
+			expect((error as ConfigError).provider).toBe('example');
+			expect((error as ConfigError).message).toMatch(/^example: `cache` must be a cache/);
+		}
+		expect(() => resolveCache({} as never)).toThrow(/^`cache` must be a cache/);
+		const custom = { wrap: async () => undefined, peek: async () => null, clear: () => undefined };
+		expect(resolveCache(custom as never, 'example')).toBe(custom);
 	});
 });

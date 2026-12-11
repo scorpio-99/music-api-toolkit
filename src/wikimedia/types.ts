@@ -110,7 +110,7 @@ export interface WikimediaReadOptions {
 	/** Default `normal`. Any other value than the three rejects with `TypeError`. */
 	priority?: WikimediaRequestPriority;
 	/** Overrides the client's `timeoutMs` for this request. Default: the client's; a positive
-	 *  number (`RangeError` otherwise). */
+	 *  number (`RangeError` otherwise, `null` included). */
 	timeoutMs?: number;
 }
 
@@ -139,6 +139,8 @@ export interface WikimediaClient {
 	 * `error` body — the Action API reports failures under HTTP 200 — and with `RateLimitError`
 	 * for the codes `ratelimited` and `maxlag`, which also start the pause. HTTP 404 rejects
 	 * with `HttpError` here: the endpoint itself is missing, which says nothing about a page.
+	 * Rejects with `TypeError`, before any request, when `params` is not an object or one of
+	 * its values is not a string.
 	 */
 	action<T>(host: string, params: Record<string, string>, options?: WikimediaReadOptions): Promise<T>;
 }

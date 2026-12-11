@@ -41,6 +41,17 @@ describe('resolveStaleOnError', () => {
 	);
 });
 
+describe('resolveStaleOnError with values JSON cannot show', () => {
+	it('refuses a bigint, a circular object and a symbol with the ConfigError, not a TypeError', () => {
+		const circular: Record<string, unknown> = {};
+		circular.self = circular;
+		for (const value of [10n, circular, Symbol('mode')]) {
+			expect(() => resolveStaleOnError(value, 'never', 'example')).toThrow(ConfigError);
+		}
+		expect(() => resolveStaleOnError(10n, 'never', 'example')).toThrow(/got bigint\.$/);
+	});
+});
+
 describe('staleOnErrorCovers', () => {
 	it('is the table of the three modes', () => {
 		expect(staleOnErrorCovers('never', false)).toBe(false);
@@ -80,6 +91,41 @@ describe('wrapWithStaleOnError', () => {
 		await expect(read(down, { staleOnError: 'never' })).rejects.toBe(failure);
 		await expect(read(down, { staleOnError: 'never', refresh: true })).rejects.toBe(failure);
 		expect(events).toEqual([]);
+	});
+
+	it('judges each joined caller by its own mode and reports each copy answer to its own caller', async () => {
+		const { read, events } = await seeded(['x']);
+		vi.setSystemTime(NOW + 2 * HOUR);
+		let fail!: (error: unknown) => void;
+		const held = new Promise<string[]>((_resolve, reject) => {
+			fail = reject;
+		});
+		const otherEvents: StaleAnswerEvent[] = [];
+		const plain = read(() => held, { staleOnError: 'reads' });
+		const refresh = read(down, { staleOnError: 'reads', refresh: true });
+		const second = read(down, { staleOnError: 'reads', onStale: (event) => otherEvents.push(event) });
+		fail(failure);
+		await expect(plain).resolves.toEqual(['x']);
+		// The refresh joined the plain read's request; under 'reads' its failure surfaces.
+		await expect(refresh).rejects.toBe(failure);
+		await expect(second).resolves.toEqual(['x']);
+		expect(events).toEqual([{ key: 'k', ageMs: 2 * HOUR, error: failure }]);
+		expect(otherEvents).toEqual([{ key: 'k', ageMs: 2 * HOUR, error: failure }]);
+	});
+
+	it('a plain read that joins a failing refresh is still answered from the copy', async () => {
+		const { read, events } = await seeded(['x']);
+		vi.setSystemTime(NOW + 2 * HOUR);
+		let fail!: (error: unknown) => void;
+		const held = new Promise<string[]>((_resolve, reject) => {
+			fail = reject;
+		});
+		const refresh = read(() => held, { staleOnError: 'reads', refresh: true });
+		const plain = read(down, { staleOnError: 'reads' });
+		fail(failure);
+		await expect(refresh).rejects.toBe(failure);
+		await expect(plain).resolves.toEqual(['x']);
+		expect(events).toHaveLength(1);
 	});
 
 	it("'reads' answers a plain read from the copy and reports it; a refresh rejects", async () => {
