@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HttpError, createMemoryCache, createQueueTicket, type Cache } from '../../src/core/index';
 import { createWikidataClient, type WikidataClient } from '../../src/wikidata/index';
 import type { WikimediaClient, WikimediaReadOptions } from '../../src/wikimedia/index';
-import type { FakeResponseInit } from '../core/helpers';
+import { DAY_MS, HOUR_MS, type FakeResponseInit } from '../core/helpers';
 import {
 	claims,
 	createHarness,
@@ -15,8 +15,6 @@ import {
 	sitelinksOf,
 } from './helpers';
 
-const HOUR_MS = 60 * 60 * 1000;
-const DAY_MS = 24 * HOUR_MS;
 const QID = 'Q9000001';
 const GENRE = 'Q9100001';
 const APPLE_ID = '1000000001';

@@ -7,6 +7,7 @@ import {
 	createRateLimiter,
 	type RateLimiter,
 } from '../../src/core/internal';
+import { expectPlatformTimers } from './helpers';
 
 /** The margin every spacing and window carries by default. */
 const M = DEFAULT_RATE_MARGIN_MS;
@@ -22,11 +23,24 @@ function acquireAll(limiter: RateLimiter, count: number, priority?: number): num
 
 describe('rate limiter', () => {
 	beforeEach(() => {
+		expectPlatformTimers();
 		vi.useFakeTimers();
 		vi.setSystemTime(1_000_000);
 	});
 	afterEach(() => {
+		// Spies on a driven timer go first: restored after the driven clock, they would put its
+		// functions back on `globalThis`.
+		vi.restoreAllMocks();
 		vi.useRealTimers();
+	});
+
+	it('the default margin is 5 ms on every spacing and every window', async () => {
+		expect(DEFAULT_RATE_MARGIN_MS).toBe(5);
+		const spaced = acquireAll(createRateLimiter({ minIntervalMs: 100 }), 2);
+		const windowed = acquireAll(createRateLimiter({ maxPerWindow: 1, windowMs: 1000 }), 2);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(spaced.map((at) => at - 1_000_000)).toEqual([0, 105]);
+		expect(windowed.map((at) => at - 1_000_000)).toEqual([0, 1005]);
 	});
 
 	it('keeps the minimum gap between dispatches', async () => {
@@ -241,7 +255,7 @@ describe('rate limiter', () => {
 		expect(turns).toEqual([1_005_000, 1_008_000]);
 	});
 
-	it('neither maxPerWindow nor minIntervalMs throws ConfigError', () => {
+	it('refuses a limiter without a budget, and a count or duration out of range, with ConfigError', () => {
 		expect(() => createRateLimiter({})).toThrow(ConfigError);
 		expect(() => createRateLimiter({ windowMs: 1000 })).toThrow(ConfigError);
 		expect(() => createRateLimiter({ minIntervalMs: 0 })).toThrow(ConfigError);
@@ -261,6 +275,7 @@ describe('rate limiter', () => {
 		expect(granted).toEqual([1_000_000]);
 		expect(two.blockedUntil()).toBe(0);
 	});
+
 	it('a system clock set back does not stall spacing', async () => {
 		const limiter = createRateLimiter({ minIntervalMs: 100 });
 		await limiter.acquire();

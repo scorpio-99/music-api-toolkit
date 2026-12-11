@@ -15,7 +15,10 @@ import {
 	APPLE_ID,
 	DAY_MS,
 	MBID_A,
+	NAME,
 	Q1,
+	SEARCH,
+	TEST_USER_AGENT,
 	claimValues,
 	claims,
 	createWorld,
@@ -25,10 +28,7 @@ import {
 	sitelinks,
 } from './fixtures';
 
-const SEARCH = `search:P2850=${APPLE_ID}`;
-const NAME = 'Example Artist';
 const START = Date.parse('2030-01-01T00:00:00Z');
-const USER_AGENT = 'example-app/1.0 (https://example.org/contact)';
 const silent = { debug: () => {}, warn: () => {} };
 
 afterEach(() => {
@@ -72,7 +72,7 @@ function shippedWorld(answer: (url: string) => FakeResponseInit | 'hang', latenc
 	vi.setSystemTime(START);
 	const sent: { kind: string; at: number }[] = [];
 	const wikimedia = createWikimediaClient({
-		userAgent: USER_AGENT,
+		userAgent: TEST_USER_AGENT,
 		fetch: (url) => {
 			sent.push({ kind: kindOf(url), at: Date.now() - START });
 			const answered = answer(url);
@@ -353,12 +353,12 @@ describe('calls issued together', () => {
 });
 
 describe('the default cache', () => {
-	it('keeps a stored result for as long as ttl.maxStaleMs lets it answer a failure', async () => {
+	it('keeps a stored result past its lifetime, so that it answers a failure within ttl.maxStaleMs', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(START);
 		let down = false;
 		const wikimedia: WikimediaClient = createWikimediaClient({
-			userAgent: USER_AGENT,
+			userAgent: TEST_USER_AGENT,
 			limits: { minIntervalMs: 0, requestsPerSecond: false, requestsPerMinute: false },
 			slowRequest: false,
 			fetch: async (url) => fakeResponse(down ? { status: 500, body: {} } : bridgedEverywhere(url)),

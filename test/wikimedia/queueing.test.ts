@@ -7,7 +7,7 @@ import {
 	type QueueTicket,
 } from '../../src/core/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
-import { fakeResponse, heldFetch } from '../core/helpers';
+import { fakeResponse, heldFetch, tick } from '../core/helpers';
 import {
 	ACTION_URL,
 	METRICS_URL,
@@ -19,10 +19,6 @@ import {
 } from './helpers';
 
 const START = Date.parse('2030-01-01T00:00:00Z');
-
-async function tick(ms = 0): Promise<void> {
-	await vi.advanceTimersByTimeAsync(ms);
-}
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -184,6 +180,25 @@ describe('queue bound', () => {
 		expect((await unbounded).ok).toBe(true);
 	});
 
+	it('lets a request wait as long as it takes when maxQueueMs is left out', async () => {
+		const held = heldFetch();
+		const client = createWikimediaClient({
+			userAgent: TEST_USER_AGENT,
+			fetch: held.fetch,
+			slowRequest: false,
+			timeoutMs: 7_200_000,
+		});
+		const first = settle(client.getJson(`${ACTION_URL}&n=1`));
+		const second = settle(client.getJson(`${ACTION_URL}&n=2`));
+		await tick(3_600_000);
+		expect(held.calls).toHaveLength(1);
+		held.calls[0]?.respond(fakeResponse({ body: {} }));
+		await tick(1_000);
+		expect(held.calls).toHaveLength(2);
+		held.calls[1]?.respond(fakeResponse({ body: {} }));
+		expect((await first).ok && (await second).ok).toBe(true);
+	});
+
 	it('the request budget starts when the request is sent: queue time is not part of timeoutMs', async () => {
 		const held = heldFetch();
 		const client = createWikimediaClient({
@@ -221,10 +236,13 @@ describe('stall breaker', () => {
 		expect(await rejectionOf(client.getJson(`${ACTION_URL}&n=2`))).toBeInstanceOf(NetworkError);
 		const refused = await rejectionOf(client.getJson(`${ACTION_URL}&n=3`));
 		expect(refused).toBeInstanceOf(StalledError);
-		expect((refused as StalledError).retryAfterMs).toBeLessThanOrEqual(10_000);
+		// The default cool-down: 10 s from the second stall.
+		expect((refused as StalledError).retryAfterMs).toBe(10_000);
 		expect(recorded.calls.filter((call) => call.url.includes('/w/api.php'))).toHaveLength(2);
 		expect((await settle(client.getJson(REST_URL))).ok).toBe(true);
-		await tick(10_000);
+		await tick(9_999);
+		expect(await rejectionOf(client.getJson(`${ACTION_URL}&n=3`))).toBeInstanceOf(StalledError);
+		await tick(1);
 		await rejectionOf(client.getJson(`${ACTION_URL}&n=4`));
 		expect(recorded.calls.filter((call) => call.url.includes('/w/api.php'))).toHaveLength(3);
 	});

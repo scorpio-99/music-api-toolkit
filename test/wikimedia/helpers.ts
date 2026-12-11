@@ -1,4 +1,5 @@
 import type { FetchInitLike, FetchLike, FetchResponseLike } from '../../src/core/index';
+import type { WikimediaClient } from '../../src/wikimedia/index';
 import { fakeResponse, type FakeResponseInit } from '../core/helpers';
 
 export const TEST_USER_AGENT = 'example-app/1.0 (https://example.org/contact)';
@@ -41,19 +42,16 @@ export function recordingFetch(
 	return { fetch, calls };
 }
 
-export type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
+/** The shared helpers, kept importable from here. */
+export { outcomeNow, rejectionOf, settle, type Outcome } from '../core/helpers';
 
-/** Observes `promise` without leaving a rejection unhandled while timers are advanced. */
-export function settle<T>(promise: Promise<T>): Promise<Outcome<T>> {
-	return promise.then(
-		(value) => ({ ok: true, value }) as const,
-		(error: unknown) => ({ ok: false, error }) as const,
-	);
-}
-
-/** The error a promise rejected with; fails when it resolved. */
-export async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
-	const outcome = await settle(promise);
-	if (outcome.ok) throw new Error('expected a rejection');
-	return outcome.error;
+/** `perLane` requests on each of the three lanes, queued together. */
+export function burst(client: WikimediaClient, perLane: number): Promise<unknown>[] {
+	const reads: Promise<unknown>[] = [];
+	for (let n = 0; n < perLane; n++) {
+		reads.push(client.getJson(`${ACTION_URL}&n=${n}`));
+		reads.push(client.getJson(`${REST_URL}${n}`));
+		reads.push(client.getJson(`${METRICS_URL}?n=${n}`));
+	}
+	return reads;
 }

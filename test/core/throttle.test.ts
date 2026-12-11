@@ -1,15 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	ConfigError,
+	DEFAULT_THROTTLE_BASE_DELAY_MS,
+	DEFAULT_THROTTLE_MAX_DELAY_MS,
+	DEFAULT_THROTTLE_MAX_PAUSE_MS,
+	DEFAULT_THROTTLE_MAX_WAIT_MS,
 	RateLimitError,
 	createQueueDeadline,
 	createRateLimiter,
 	createThrottle,
 } from '../../src/core/index';
-
-async function tick(ms = 0): Promise<void> {
-	await vi.advanceTimersByTimeAsync(ms);
-}
+import { tick } from './helpers';
 
 function refuse(remainingMs: number): RateLimitError {
 	return new RateLimitError('paused', {
@@ -81,6 +82,32 @@ describe('the shared pause', () => {
 		await tick(1_000);
 		vi.setSystemTime(Date.now() - 3_600_000);
 		expect(throttle.remainingMs()).toBe(2_000);
+	});
+});
+
+describe('the defaults', () => {
+	it('pauses 5 s, doubling up to 60 s, honours a Retry-After up to 300 s and lets a caller wait 10 s', async () => {
+		expect([
+			DEFAULT_THROTTLE_BASE_DELAY_MS,
+			DEFAULT_THROTTLE_MAX_DELAY_MS,
+			DEFAULT_THROTTLE_MAX_PAUSE_MS,
+			DEFAULT_THROTTLE_MAX_WAIT_MS,
+		]).toEqual([5_000, 60_000, 300_000, 10_000]);
+		const throttle = createThrottle();
+		const pauses: number[] = [];
+		for (let step = 0; step < 6; step++) {
+			const pause = throttle.throttled();
+			pauses.push(pause);
+			await tick(pause);
+		}
+		expect(pauses).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+		expect(createThrottle().throttled(Number.MAX_SAFE_INTEGER)).toBe(300_000);
+
+		const waiting = createThrottle();
+		waiting.throttled(10_000);
+		expect(() => waiting.admit(refuse)).not.toThrow();
+		waiting.throttled(10_001);
+		expect(() => waiting.admit(refuse)).toThrow(RateLimitError);
 	});
 });
 

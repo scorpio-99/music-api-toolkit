@@ -2,8 +2,10 @@ import { createMemoryCache, type Cache, type Logger } from '../../src/core/index
 import { createWikidataClient, type WikidataClient, type WikidataTtlConfig } from '../../src/wikidata/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import { fakeResponse, type FakeResponseInit } from '../core/helpers';
+import { TEST_USER_AGENT } from '../wikimedia/helpers';
 
-export const TEST_USER_AGENT = 'example-app/1.0 (https://example.org/contact)';
+/** The User-Agent of the Wikimedia tests: Wikidata reads go through that client. */
+export { TEST_USER_AGENT } from '../wikimedia/helpers';
 
 export interface Harness {
 	wikidata: WikidataClient;
@@ -88,11 +90,5 @@ export function labelsOf(byLanguage: Record<string, string>): Record<string, unk
 	return { labels };
 }
 
-export async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
-	try {
-		await promise;
-	} catch (error) {
-		return error;
-	}
-	throw new Error('expected a rejection');
-}
+/** The shared helper, kept importable from here. */
+export { rejectionOf } from '../core/helpers';

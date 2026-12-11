@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { editionOf, normalizeTitle, pageviewTitleSegment } from '../../src/wikipedia/article';
 import { wikipediaArticleUrl } from '../../src/wikipedia/index';
 
-describe('articleUrl', () => {
+describe('wikipediaArticleUrl', () => {
 	it('turns spaces into underscores', () => {
 		expect(wikipediaArticleUrl('en', 'The Example Band')).toBe(
 			'https://en.wikipedia.org/wiki/The_Example_Band',
@@ -10,17 +10,19 @@ describe('articleUrl', () => {
 	});
 
 	it('keeps slashes and colons readable', () => {
-		expect(wikipediaArticleUrl('en', 'AC/DC')).toBe('https://en.wikipedia.org/wiki/AC/DC');
+		expect(wikipediaArticleUrl('en', 'Sample/Band')).toBe('https://en.wikipedia.org/wiki/Sample/Band');
 		expect(wikipediaArticleUrl('de', 'Beispiel: Die Band')).toBe(
 			'https://de.wikipedia.org/wiki/Beispiel:_Die_Band',
 		);
 	});
 
 	it('percent-encodes everything else', () => {
-		expect(wikipediaArticleUrl('de', 'Die Ärzte')).toBe('https://de.wikipedia.org/wiki/Die_%C3%84rzte');
+		expect(wikipediaArticleUrl('de', 'Ältere Beispielband')).toBe(
+			'https://de.wikipedia.org/wiki/%C3%84ltere_Beispielband',
+		);
 		expect(wikipediaArticleUrl('en', 'Who? (band)')).toBe('https://en.wikipedia.org/wiki/Who%3F_(band)');
-		expect(wikipediaArticleUrl('en', "Guns N' Roses")).toBe(
-			"https://en.wikipedia.org/wiki/Guns_N'_Roses",
+		expect(wikipediaArticleUrl('en', "Rock N' Example")).toBe(
+			"https://en.wikipedia.org/wiki/Rock_N'_Example",
 		);
 		expect(wikipediaArticleUrl('ja', 'サンプル')).toBe(
 			'https://ja.wikipedia.org/wiki/%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB',
@@ -41,13 +43,13 @@ describe('articleUrl', () => {
 
 describe('pageview title segment', () => {
 	it('escapes the slash the article URL keeps', () => {
-		expect(pageviewTitleSegment('AC/DC')).toBe('AC%2FDC');
-		expect(wikipediaArticleUrl('en', 'AC/DC').endsWith('/AC/DC')).toBe(true);
+		expect(pageviewTitleSegment('Sample/Band')).toBe('Sample%2FBand');
+		expect(wikipediaArticleUrl('en', 'Sample/Band').endsWith('/Sample/Band')).toBe(true);
 	});
 
 	it('sends the underscore form', () => {
 		expect(pageviewTitleSegment('The Example Band')).toBe('The_Example_Band');
-		expect(pageviewTitleSegment('Die Ärzte')).toBe('Die_%C3%84rzte');
+		expect(pageviewTitleSegment('Ältere Beispielband')).toBe('%C3%84ltere_Beispielband');
 	});
 });
 
@@ -81,6 +83,6 @@ describe('title validation', () => {
 	});
 
 	it('keeps punctuation a title can carry', () => {
-		expect(normalizeTitle('AC/DC: Live (album)?')).toBe('AC/DC: Live (album)?');
+		expect(normalizeTitle('Sample/Band: Live (album)?')).toBe('Sample/Band: Live (album)?');
 	});
 });

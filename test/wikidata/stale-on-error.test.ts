@@ -8,7 +8,7 @@ import {
 } from '../../src/core/index';
 import { createWikidataClient, type WikidataClientConfig } from '../../src/wikidata/index';
 import { createWikimediaClient, type WikimediaClient } from '../../src/wikimedia/index';
-import { fakeResponse, type FakeResponseInit } from '../core/helpers';
+import { DAY_MS, fakeResponse, type FakeResponseInit } from '../core/helpers';
 import {
 	TEST_USER_AGENT,
 	claims,
@@ -21,7 +21,6 @@ import {
 	sitelinksOf,
 } from './helpers';
 
-const DAY = 24 * 60 * 60 * 1000;
 const Q = 'Q9000001';
 const EMPTY = 'Q9000002';
 
@@ -50,7 +49,7 @@ function world(config: Partial<WikidataClientConfig> = {}) {
 	});
 	const wikidata = createWikidataClient({
 		wikimedia,
-		cache: createMemoryCache({ maxStaleMs: 365 * DAY }),
+		cache: createMemoryCache({ maxStaleMs: 365 * DAY_MS }),
 		onStale: (event) => events.push(event),
 		...config,
 	});
@@ -67,7 +66,7 @@ describe('wikidata staleOnError', () => {
 	it("defaults to 'never': a failed read rejects although an older copy is stored", async () => {
 		const { wikidata, events, takeDown } = world();
 		await wikidata.getClaims(Q, 'P434');
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		takeDown();
 		expect(await rejectionOf(wikidata.getClaims(Q, 'P434'))).toBeInstanceOf(HttpError);
 		expect(events).toEqual([]);
@@ -80,13 +79,13 @@ describe('wikidata staleOnError', () => {
 			match: await wikidata.findEntityByExternalId('P2850', '1000000001'),
 			sitelinks: await wikidata.getSitelinks([Q], { languages: ['en'] }),
 		};
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		takeDown();
 		expect(await wikidata.getClaims(Q, 'P434')).toEqual(fresh.claims);
 		expect(await wikidata.findEntityByExternalId('P2850', '1000000001')).toEqual(fresh.match);
 		expect(await wikidata.getSitelinks([Q], { languages: ['en'] })).toEqual(fresh.sitelinks);
 		expect(events).toHaveLength(3);
-		expect(events.every((event) => event.ageMs === 8 * DAY && event.error instanceof HttpError)).toBe(
+		expect(events.every((event) => event.ageMs === 8 * DAY_MS && event.error instanceof HttpError)).toBe(
 			true,
 		);
 		expect(events.every((event) => event.key.startsWith('wikidata:'))).toBe(true);
@@ -104,15 +103,25 @@ describe('wikidata staleOnError', () => {
 	it('never answers from a stored miss, and never past ttl.maxStaleMs', async () => {
 		const { wikidata, takeDown } = world({
 			staleOnError: 'reads-and-refresh',
-			ttl: { maxStaleMs: 9 * DAY },
+			ttl: { maxStaleMs: 9 * DAY_MS },
 		});
 		expect(await wikidata.getClaims(EMPTY, 'P434')).toEqual([]);
 		await wikidata.getClaims(Q, 'P434');
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		takeDown();
 		expect(await rejectionOf(wikidata.getClaims(EMPTY, 'P434'))).toBeInstanceOf(HttpError);
 		expect(await wikidata.getClaims(Q, 'P434')).toHaveLength(1);
-		vi.setSystemTime(Date.now() + DAY + 1);
+		vi.setSystemTime(Date.now() + DAY_MS + 1);
+		expect(await rejectionOf(wikidata.getClaims(Q, 'P434'))).toBeInstanceOf(HttpError);
+	});
+
+	it('answers from a copy up to 30 days old by default, and not a millisecond older', async () => {
+		const { wikidata, takeDown } = world({ staleOnError: 'reads' });
+		await wikidata.getClaims(Q, 'P434');
+		vi.setSystemTime(Date.now() + 30 * DAY_MS);
+		takeDown();
+		expect(await wikidata.getClaims(Q, 'P434')).toHaveLength(1);
+		vi.setSystemTime(Date.now() + 1);
 		expect(await rejectionOf(wikidata.getClaims(Q, 'P434'))).toBeInstanceOf(HttpError);
 	});
 
@@ -159,7 +168,7 @@ describe('wikidata staleOnError', () => {
 			['no genre', () => wikidata.getGenres(Q, { languages: ['en'] })],
 		];
 		for (const [, read] of reads) await read();
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		down = true;
 		for (const [name, read] of reads) {
 			expect(await rejectionOf(read()), name).toBeInstanceOf(HttpError);
@@ -190,7 +199,7 @@ function assembled(config: Partial<WikidataClientConfig> = {}) {
 		action: async <T>(_host: string, params: Record<string, string>): Promise<T> => answer(params) as T,
 		getJson: async () => null,
 	};
-	const cache = createMemoryCache({ maxStaleMs: 365 * DAY });
+	const cache = createMemoryCache({ maxStaleMs: 365 * DAY_MS });
 	const wikidata = createWikidataClient({
 		wikimedia,
 		cache,
@@ -214,23 +223,23 @@ describe('wikidata staleOnError: assembled results and batches', () => {
 		const { wikidata, cache, events, takeDown } = assembled();
 		const fresh = await wikidata.getGenres(Q, { languages: ['en'] });
 		expect(fresh).toEqual([{ qid: 'Q11399', label: 'label Q11399' }]);
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		takeDown();
 
 		expect(await wikidata.getGenres(Q, { languages: ['en'] })).toEqual(fresh);
 		// One stale answer, the genre list's own, with its own age: the claims and labels it
 		// was built from were not answered from their copies.
 		expect(events.map((event) => [event.key, event.ageMs])).toEqual([
-			[`wikidata:genres:v1:en:8:${Q}`, 8 * DAY],
+			[`wikidata:genres:v1:en:8:${Q}`, 8 * DAY_MS],
 		]);
 		// Not stored again as a fresh value: the entry keeps its age.
-		expect((await cache.peek(`wikidata:genres:v1:en:8:${Q}`))?.ageMs).toBe(8 * DAY);
+		expect((await cache.peek(`wikidata:genres:v1:en:8:${Q}`))?.ageMs).toBe(8 * DAY_MS);
 	});
 
 	it("under 'never' an outage still rejects the genre list", async () => {
 		const { wikidata, events, takeDown } = assembled({ staleOnError: 'never' });
 		await wikidata.getGenres(Q, { languages: ['en'] });
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		takeDown();
 		expect(await rejectionOf(wikidata.getGenres(Q, { languages: ['en'] }))).toBeInstanceOf(NetworkError);
 		expect(events).toEqual([]);
@@ -239,7 +248,7 @@ describe('wikidata staleOnError: assembled results and batches', () => {
 	it('a batch that rejects reports none of the stale answers its caller never received', async () => {
 		const { wikidata, events, takeDown } = assembled();
 		await wikidata.getLabels(['Q1'], { languages: ['en'] });
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		takeDown();
 		// Q1 has an older copy, Q2 has none: the call rejects as a whole.
 		expect(await rejectionOf(wikidata.getLabels(['Q1', 'Q2'], { languages: ['en'] }))).toBeInstanceOf(
@@ -256,14 +265,14 @@ describe('wikidata staleOnError per read', () => {
 	it("a read's own mode replaces the client's, both ways", async () => {
 		const never = world();
 		const claims = await never.wikidata.getClaims(Q, 'P434');
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		never.takeDown();
 		expect(await never.wikidata.getClaims(Q, 'P434', { staleOnError: 'reads' })).toEqual(claims);
 		expect(never.events).toHaveLength(1);
 
 		const reads = world({ staleOnError: 'reads' });
 		await reads.wikidata.getClaims(Q, 'P434');
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		reads.takeDown();
 		expect(
 			await rejectionOf(reads.wikidata.getClaims(Q, 'P434', { staleOnError: 'never' })),
@@ -284,7 +293,7 @@ describe('wikidata staleOnError per read', () => {
 		const { wikidata, events, takeDown } = assembled();
 		await wikidata.getClaims(Q, 'P136');
 		await wikidata.getLabels(['Q11399'], { languages: ['en'] });
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		takeDown();
 		// No genre list of its own is stored: the parts' copies must not build one.
 		expect(
@@ -298,7 +307,7 @@ describe('wikidata staleOnError per read', () => {
 		await wikidata.getClaims(Q, 'P434');
 		await wikidata.findEntityByExternalId('P2850', '1000000001');
 		await wikidata.getSitelinks([Q], { languages: ['en'] });
-		vi.setSystemTime(Date.now() + 8 * DAY);
+		vi.setSystemTime(Date.now() + 8 * DAY_MS);
 		takeDown();
 		await wikidata.getClaims(Q, 'P434');
 		await wikidata.findEntityByExternalId('P2850', '1000000001');

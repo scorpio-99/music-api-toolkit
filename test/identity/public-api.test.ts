@@ -5,53 +5,33 @@ import {
 	disambiguateIdentitySameNameWith,
 	type IdentityBridgeConfig,
 } from '../../src/identity/index';
-import type { FakeResponseInit } from '../core/helpers';
+import { expectNoUnhandledRejection } from '../core/helpers';
 import {
 	APPLE_ID,
 	DAY_MS,
-	HOUR_MS,
 	MBID_A,
 	Q1,
-	claimValues,
+	SEARCH,
+	SITELINKS_RETRY_PAUSE_MS,
+	bridgedRoutes,
 	createWorld,
-	recordingCache,
+	driven,
 	searchHit,
+	shortLivedWorld,
 	sitelinks,
-	type Routes,
+	takeDown,
 	type World,
 } from './fixtures';
-
-const SEARCH = `search:P2850=${APPLE_ID}`;
-const DOWN: FakeResponseInit = { status: 500, body: {} };
 
 afterEach(() => {
 	vi.useRealTimers();
 });
 
-function bridged(): Routes {
-	return {
-		[SEARCH]: searchHit(Q1, 3),
-		[`sitelinks:${Q1}`]: sitelinks(Q1, { en: 'Example Artist' }),
-		[`claims:${Q1}:P434`]: claimValues('P434', MBID_A),
-	};
-}
-
-function takeDown(routes: Routes): void {
-	for (const kind of Object.keys(routes)) routes[kind] = DOWN;
-}
-
 describe('onStale', () => {
-	function world(routes: Routes, bridge: Partial<IdentityBridgeConfig>): World {
-		vi.useFakeTimers({ toFake: ['Date'] });
-		return createWorld(routes, {
-			cache: recordingCache({ maxStaleMs: 365 * DAY_MS }),
-			wikidataTtl: { readsMs: HOUR_MS },
-			bridge: { ttl: { linksMs: HOUR_MS }, ...bridge },
-		});
-	}
+	const world = shortLivedWorld;
 
 	it('names provider `identity`, kind `links`, the entry, its age and the failure, for both resolves', async () => {
-		const routes = bridged();
+		const routes = bridgedRoutes();
 		const events: StaleAnswerEvent[] = [];
 		const { bridge } = world(routes, { onStale: (event) => events.push(event) });
 		await bridge.resolveArtistLinks(APPLE_ID);
@@ -59,35 +39,42 @@ describe('onStale', () => {
 		vi.setSystemTime(Date.now() + DAY_MS);
 		takeDown(routes);
 		expect(await bridge.resolveArtistLinks(APPLE_ID)).toMatchObject({ stale: true });
-		expect(await bridge.resolveEntityLinks(Q1)).toMatchObject({ stale: true });
+		// The item's sitelinks read is retried once after its pause; the copy is that much older.
+		expect(await driven(() => bridge.resolveEntityLinks(Q1))).toMatchObject({ stale: true });
 		expect(events).toHaveLength(2);
 		expect(events.map(({ provider, kind, ageMs }) => ({ provider, kind, ageMs }))).toEqual([
 			{ provider: 'identity', kind: 'links', ageMs: DAY_MS },
-			{ provider: 'identity', kind: 'links', ageMs: DAY_MS },
+			{ provider: 'identity', kind: 'links', ageMs: DAY_MS + SITELINKS_RETRY_PAUSE_MS },
 		]);
 		expect(events[0]?.key).toMatch(new RegExp(`^identity:links:v1:[^:]+:${APPLE_ID}$`));
 		expect(events[1]?.key).toMatch(new RegExp(`^identity:links-qid:v1:[^:]+:${Q1}$`));
 		expect(events.every((event) => event.error instanceof HttpError)).toBe(true);
 	});
 
-	it('a callback that throws or rejects changes nothing', async () => {
+	it('a callback that throws or rejects changes nothing and leaves no rejection behind', async () => {
+		// A plain function: a `vi.fn` wrapper would handle the rejection itself.
 		for (const onStale of [
 			() => {
 				throw new Error('synthetic');
 			},
 			() => Promise.reject(new Error('synthetic')),
 		]) {
-			const routes = bridged();
-			const { bridge } = world(routes, { onStale });
-			await bridge.resolveArtistLinks(APPLE_ID);
-			vi.setSystemTime(Date.now() + DAY_MS);
-			takeDown(routes);
-			expect(await bridge.resolveArtistLinks(APPLE_ID)).toMatchObject({ status: 'found', stale: true });
+			await expectNoUnhandledRejection(async () => {
+				const routes = bridgedRoutes();
+				const { bridge } = world(routes, { onStale });
+				await bridge.resolveArtistLinks(APPLE_ID);
+				vi.setSystemTime(Date.now() + DAY_MS);
+				takeDown(routes);
+				expect(await bridge.resolveArtistLinks(APPLE_ID)).toMatchObject({
+					status: 'found',
+					stale: true,
+				});
+			});
 		}
 	});
 
 	it("is not called under 'never', where no stored copy answers", async () => {
-		const routes = bridged();
+		const routes = bridgedRoutes();
 		const onStale = vi.fn();
 		const { bridge } = world(routes, { onStale, staleOnError: 'never' });
 		await bridge.resolveArtistLinks(APPLE_ID);
@@ -106,7 +93,7 @@ describe('onStale', () => {
 
 describe('a lifetime of 0: resolved every call, never stored', () => {
 	it('`linksMs: 0` stores no links entry', async () => {
-		const world = createWorld(bridged(), { wikidataCache: false, bridge: { ttl: { linksMs: 0 } } });
+		const world = createWorld(bridgedRoutes(), { wikidataCache: false, bridge: { ttl: { linksMs: 0 } } });
 		await world.bridge.resolveArtistLinks(APPLE_ID);
 		await world.bridge.resolveArtistLinks(APPLE_ID);
 		expect(world.count('search:')).toBe(2);
@@ -133,7 +120,7 @@ describe('a lifetime of 0: resolved every call, never stored', () => {
 
 describe('the parts of a resolve never take an old copy from the Wikidata client', () => {
 	it("every Wikidata read of a resolve and of the titles asks with staleOnError 'never'", async () => {
-		const world = createWorld(bridged());
+		const world = createWorld(bridgedRoutes());
 		await world.bridge.resolveArtistLinks(APPLE_ID, { refresh: true });
 		await world.bridge.resolveEntityLinks(Q1, { refresh: true });
 		await world.bridge.getArticleTitles(APPLE_ID, { refresh: true });
@@ -145,7 +132,7 @@ describe('the parts of a resolve never take an old copy from the Wikidata client
 	});
 
 	it("findEntityByAppleId and disambiguateSameName keep the Wikidata client's own mode", async () => {
-		const world = createWorld(bridged());
+		const world = createWorld(bridgedRoutes());
 		await world.bridge.findEntityByAppleId(APPLE_ID);
 		await world.bridge.disambiguateSameName([
 			{ name: 'Example', appleArtistId: APPLE_ID },

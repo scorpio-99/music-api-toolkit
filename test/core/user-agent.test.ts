@@ -59,12 +59,20 @@ describe('user agent', () => {
 	});
 
 	it('rejects a missing version, a missing contact, an empty contact', () => {
-		expect(problemOf(() => assertUserAgent('gig-finder (dev@example.org)'))).toContain('version');
-		expect(problemOf(() => assertUserAgent('gig-finder/1.4.0'))).toContain('contact');
-		expect(problemOf(() => assertUserAgent('gig-finder/1.4.0 dev@example.org'))).toContain('contact');
-		expect(problemOf(() => assertUserAgent('gig-finder/1.4.0 ()'))).toContain('contact is empty');
-		expect(problemOf(() => assertUserAgent('gig-finder/1.4.0 (  )'))).toContain('contact is empty');
-		expect(problemOf(() => assertUserAgent('(dev@example.org)'))).toContain('product token');
+		expect(problemOf(() => assertUserAgent('gig-finder (dev@example.org)'))).toContain(
+			'the version after the product name is missing',
+		);
+		expect(problemOf(() => assertUserAgent('gig-finder/1.4.0'))).toContain(
+			'the contact in parentheses is missing',
+		);
+		expect(problemOf(() => assertUserAgent('gig-finder/1.4.0 dev@example.org'))).toContain(
+			'the contact in parentheses is missing',
+		);
+		expect(problemOf(() => assertUserAgent('gig-finder/1.4.0 ()'))).toContain('the contact is empty');
+		expect(problemOf(() => assertUserAgent('gig-finder/1.4.0 (  )'))).toContain('the contact is empty');
+		expect(problemOf(() => assertUserAgent('(dev@example.org)'))).toContain(
+			'it must start with a product token',
+		);
 	});
 
 	it('rejects a contact that is neither URL nor e-mail', () => {
@@ -75,6 +83,8 @@ describe('user agent', () => {
 			'https://',
 			'dev@localhost',
 			'@example.org',
+			// The host of a URL ends at its first `@`: whatever follows is no host of the URL.
+			'https://dev.team@example',
 		]) {
 			expect(problemOf(() => assertUserAgent(`gig-finder/1.4.0 (${contact})`))).toContain('neither');
 		}
@@ -131,29 +141,55 @@ describe('user agent', () => {
 			expect(problemOf(() => assertUserAgent(value))).toContain('control or non-ASCII');
 	});
 
-	it('createUserAgent rejects invalid name and version tokens', () => {
+	it('createUserAgent rejects invalid name and version tokens and a contact that is no string', () => {
 		const contact = 'dev@example.org';
 		for (const name of ['', 'gig finder', 'gig/finder', 'gig(finder)', 'gíg']) {
-			expect(problemOf(() => createUserAgent({ name, version: '1.0', contact }))).toContain('name');
+			expect(problemOf(() => createUserAgent({ name, version: '1.0', contact }))).toContain(
+				'the name must be a product token',
+			);
 		}
 		for (const version of ['', '1 0', '1/0', '(1)']) {
 			expect(problemOf(() => createUserAgent({ name: 'gig-finder', version, contact }))).toContain(
-				'version',
+				'the version must be a token',
 			);
 		}
 		expect(
 			problemOf(() => createUserAgent({ name: 'gig-finder', version: '1.0', contact: '' })),
-		).toContain('contact');
+		).toContain('the contact is empty');
+		for (const missing of [undefined, null, 42]) {
+			expect(
+				problemOf(() =>
+					createUserAgent({
+						name: 'gig-finder',
+						version: '1.0',
+						contact: missing as unknown as string,
+					}),
+				),
+			).toContain('the contact is missing');
+		}
 		expect(problemOf(() => createUserAgent({ name: 'curl', version: '8.0', contact }))).toContain(
 			'HTTP library',
 		);
 	});
 
+	it('createUserAgent checks each part on its own, not only the header it builds', () => {
+		// Each of these interpolates into a header `assertUserAgent` accepts, with a contact the
+		// caller never gave as the contact.
+		const contact = 'dev@example.org';
+		expect(assertUserAgent('gig/1 (x@example.org) other/1 (dev@example.org)')).toBeTypeOf('string');
+		expect(
+			problemOf(() => createUserAgent({ name: 'gig/1 (x@example.org) other', version: '1', contact })),
+		).toContain('the name must be a product token');
+		expect(
+			problemOf(() => createUserAgent({ name: 'gig', version: '1 (x@example.org) other/1', contact })),
+		).toContain('the version must be a token');
+	});
+
 	it('every rejection is a ConfigError whose message names the problem', () => {
 		const cases: [string, string][] = [
 			['', 'empty'],
-			['gig-finder', 'version'],
-			['gig-finder/1.0', 'contact'],
+			['gig-finder', 'the version after the product name is missing'],
+			['gig-finder/1.0', 'the contact in parentheses is missing'],
 			['gig-finder/1.0 (nobody)', 'neither'],
 			['Mozilla/5.0 (dev@example.org)', 'browser'],
 			['okhttp/4.9.2 (dev@example.org)', 'HTTP library'],

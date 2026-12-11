@@ -14,6 +14,18 @@ describe('the second budget on real timers', () => {
 			sent.push({ mono: performance.now(), wall: Date.now() });
 			return fakeResponse({ body: {} });
 		};
+		// The first requests of a process run the request path cold: compiled while measured, a
+		// late stamp shortens the span the limiter kept. One request per lane through another
+		// client (its own limits) warms that path first.
+		const warm = createWikimediaClient({
+			userAgent: TEST_USER_AGENT,
+			fetch: async () => fakeResponse({ body: {} }),
+		});
+		await Promise.all([
+			warm.getJson(`${ACTION_URL}&n=warm`),
+			warm.getJson(REST_URL),
+			warm.getJson(METRICS_URL),
+		]);
 		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch });
 
 		const reads: Promise<unknown>[] = [];

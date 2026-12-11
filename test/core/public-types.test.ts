@@ -11,8 +11,9 @@ import {
 } from '../../src/core/index';
 
 // The published declarations must compile in a project with neither the DOM lib nor Node's
-// types. The assertions are checked by `npm run typecheck` (this project has Node's types);
-// the scan below is what vitest itself can enforce.
+// types. The authority is `npm run typecheck:dist`, which compiles the built declarations
+// without either. The `expectTypeOf` cases are checked by `npm run typecheck` (vitest run does
+// not evaluate them); the scan below is the early warning vitest itself can enforce.
 
 const SRC = join(import.meta.dirname, '..', '..', 'src');
 
@@ -29,7 +30,21 @@ const PLATFORM_TYPES = [
 	'SubtleCrypto',
 	'Buffer',
 	'NodeJS',
+	'TextEncoder',
+	'TextDecoder',
+	'ReadableStream',
+	'Blob',
+	'FormData',
+	'BufferSource',
+	'DOMException',
+	'EventTarget',
 ];
+
+/** A type position: after `:`, `<`, `|`, `&`, `(`, `,`, `=`, `[`, or one of the type keywords. A
+ *  call (`URL(`) is a value, not a type. */
+const TYPE_POSITION = new RegExp(
+	`(?:[:<|&(,=[]\\s*|\\b(?:as|extends|implements|satisfies|typeof|keyof|readonly)\\s+)(?:${PLATFORM_TYPES.join('|')})\\b(?!\\s*\\()`,
+);
 
 function sourceFiles(dir: string): string[] {
 	return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -48,11 +63,30 @@ function codeOnly(source: string): string {
 }
 
 describe('public types', () => {
+	it('the scan finds a platform type in every type position it names, and no value use', () => {
+		for (const line of [
+			'let a: URL;',
+			'type B = Map<string, Response>;',
+			'type C = readonly URL[];',
+			'const d = x satisfies Response;',
+			'class E implements EventTarget {}',
+			'type F = [URL, number];',
+			'type G = string | ReadableStream;',
+			'const h = y as Blob;',
+		]) {
+			expect(TYPE_POSITION.test(line), line).toBe(true);
+		}
+		for (const line of [
+			'const a = new URL(base);',
+			'const b = URL(base);',
+			'new TextEncoder().encode(x);',
+		]) {
+			expect(TYPE_POSITION.test(line), line).toBe(false);
+		}
+	});
+
 	it('names no platform-only global type in a type position of src/', () => {
-		// A type position: after `:`, `<`, `|`, `&`, `(`, `,`, `=`, or `as`/`extends`/`typeof`.
-		const pattern = new RegExp(
-			`(?:[:<|&(,=]\\s*|\\b(?:as|extends|typeof|keyof)\\s+)(?:${PLATFORM_TYPES.join('|')})\\b(?!\\s*\\()`,
-		);
+		const pattern = TYPE_POSITION;
 		const leaks = sourceFiles(SRC).flatMap((file) =>
 			codeOnly(readFileSync(file, 'utf8'))
 				.split('\n')

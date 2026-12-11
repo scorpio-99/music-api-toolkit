@@ -1,41 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigError } from '../../src/core/internal';
-import { wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../../src/wikimedia/index';
 import { createWikipediaClient, wikipediaArticleUrl } from '../../src/wikipedia/index';
 import { entities, labelsOf } from '../wikidata/helpers';
 import { extractAnswer, fakeWikimedia, pageviewAnswer, paragraphs, prose } from '../wikipedia/fixtures';
-import { APPLE_ID, Q1, claimValues, createWorld, searchHit, sitelinks, type Routes } from './fixtures';
-
-const SEARCH = `search:P2850=${APPLE_ID}`;
-
-describe('edition names', () => {
-	it('reads an older or language-code name as the edition subdomain', () => {
-		expect(wikipediaEditionSubdomain('be-x-old')).toBe('be-tarask');
-		expect(wikipediaEditionSubdomain('nb')).toBe('no');
-		for (const edition of ['en', 'no', 'be-tarask', 'zh-min-nan', 'zh-classical', 'simple', 'toString']) {
-			expect(wikipediaEditionSubdomain(edition)).toBe(edition);
-		}
-	});
-
-	it.each([
-		['be-x-old', 'be-tarask'],
-		['be-tarask', 'be-tarask'],
-		['zh-classical', 'lzh'],
-		['zh-min-nan', 'nan'],
-		['zh-yue', 'yue'],
-		['bat-smg', 'sgs'],
-		['fiu-vro', 'vro'],
-		['roa-rup', 'rup'],
-		['no', 'nb'],
-		['nb', 'nb'],
-		['simple', 'en'],
-		['en', 'en'],
-		['pt', 'pt'],
-		['constructor', 'constructor'],
-	])('names the language of the %s edition: %s', (edition, language) => {
-		expect(wikipediaEditionLanguage(edition)).toBe(language);
-	});
-});
+import {
+	APPLE_ID,
+	Q1,
+	SEARCH,
+	claimValues,
+	createWorld,
+	searchHit,
+	sitelinks,
+	type Routes,
+} from './fixtures';
 
 describe('a bridge configured with an edition whose name is not its language', () => {
 	function routes(titles: Record<string, string>): Routes {

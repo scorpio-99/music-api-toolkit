@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError } from '../../src/core/index';
 import * as wikipediaModule from '../../src/wikipedia/index';
 import { createWikipediaClient, type WikipediaClientConfig } from '../../src/wikipedia/index';
-import { deferred, flush } from '../core/helpers';
+import { DAY_MS, deferred, expectNoUnhandledRejection, flush } from '../core/helpers';
 import {
 	at,
 	extractAnswer,
@@ -11,10 +11,10 @@ import {
 	paragraphs,
 	prose,
 	recordingCache,
+	textWorld,
 } from './fixtures';
 
 const NOW = at('2026-10-26T12:00:00Z');
-const DAY = 86_400_000;
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -31,38 +31,26 @@ describe('createWikipediaClient', () => {
 		).toThrow(/wikimedia/);
 	});
 
-	it.each<[string, Partial<WikipediaClientConfig>]>([
+	it.each<[string, unknown]>([
+		['no Wikimedia client', {}],
 		['an uppercase language', { languages: ['EN'] }],
 		['an empty language list', { languages: [] }],
 		['a zero extract length', { biography: { maxChars: 0 } }],
+		['a fractional extract length', { biography: { maxChars: 1.5 } }],
 		['a negative minimum length', { biography: { minLength: -1 } }],
 		['an empty sentence terminator', { biography: { sentenceTerminators: ['.', ''] } }],
 		['a negative TTL', { ttl: { biographyMs: -1 } }],
-		['a TTL of null', { ttl: { pageviewsMonthlyMs: null as unknown as number } }],
+		['a TTL of null', { ttl: { pageviewsMonthlyMs: null } }],
 		['an infinite TTL', { ttl: { biographyMs: Number.POSITIVE_INFINITY } }],
 		['a negative miss TTL', { ttl: { biographyMissMs: -1 } }],
 		['a pageview TTL that is no number', { ttl: { pageviewsDailyMs: Number.NaN } }],
-		['an unknown agent', { pageviews: { agent: 'robot' as 'spider' } }],
-		['a negative publishing lag', { pageviews: { dayPublishLagDays: -1 } }],
-		['an unknown access', { pageviews: { access: 'tablet' as 'desktop' } }],
-		['a malformed default window', { pageviews: { window: { kind: 'months', count: 0 } } }],
-	])('throws ConfigError for %s', (_name, extra) => {
-		const wikimedia = fakeWikimedia();
-		expect(() => createWikipediaClient({ wikimedia: wikimedia.client, ...extra })).toThrow(ConfigError);
-	});
-
-	it.each<[string, unknown]>([
-		['no Wikimedia client', {}],
-		['an empty language list', { languages: [] }],
-		['an uppercase language', { languages: ['EN'] }],
-		['a zero extract length', { biography: { maxChars: 0 } }],
-		['a negative minimum length', { biography: { minLength: -1 } }],
-		['an empty sentence terminator', { biography: { sentenceTerminators: [''] } }],
-		['a negative TTL', { ttl: { biographyMs: -1 } }],
-		['a negative publishing lag', { pageviews: { monthPublishLagDays: -1 } }],
+		['an unknown agent', { pageviews: { agent: 'robot' } }],
+		['a negative day publishing lag', { pageviews: { dayPublishLagDays: -1 } }],
+		['a negative month publishing lag', { pageviews: { monthPublishLagDays: -1 } }],
 		['an unknown access', { pageviews: { access: 'tablet' } }],
+		['a malformed default window', { pageviews: { window: { kind: 'months', count: 0 } } }],
 		['a clock that is no function', { now: 5 }],
-	])('names its provider on the ConfigError for %s', (name, extra) => {
+	])('throws a ConfigError naming its provider for %s', (name, extra) => {
 		const wikimedia = name === 'no Wikimedia client' ? {} : { wikimedia: fakeWikimedia().client };
 		let thrown: unknown;
 		try {
@@ -97,7 +85,12 @@ describe('createWikipediaClient', () => {
 		await wikipedia.getPageviews({ language: 'en', title: 'T' });
 		await wikipedia.getPageviews({ language: 'en', title: 'T' }, { window: { kind: 'days', count: 7 } });
 
-		expect(cache.writes.map((write) => write.ttlMs)).toEqual([7 * DAY, 7 * DAY, 7 * DAY, DAY]);
+		expect(cache.writes.map((write) => write.ttlMs)).toEqual([
+			7 * DAY_MS,
+			7 * DAY_MS,
+			7 * DAY_MS,
+			DAY_MS,
+		]);
 		expect(cache.keys().every((key) => key.startsWith('wikipedia:'))).toBe(true);
 	});
 
@@ -193,5 +186,71 @@ describe('the module surface', () => {
 			'resolveWikipediaPageviewWindow',
 			'wikipediaArticleUrl',
 		]);
+	});
+});
+
+describe('callbacks of the caller', () => {
+	it('a transform that throws or returns no string leaves the text and is reported', async () => {
+		const warnings: string[] = [];
+		const { wikipedia } = textWorld({
+			logger: { debug: () => {}, warn: (message) => warnings.push(message) },
+			biography: {
+				cleanup: {
+					en: {
+						transform: () => {
+							throw new Error('synthetic');
+						},
+					},
+					de: { transform: () => 7 as unknown as string },
+				},
+			},
+		});
+		const plain = (await textWorld().wikipedia.getBiography({ language: 'en', title: 'T' }))?.text;
+		expect(plain).toBeTruthy();
+		expect((await wikipedia.getBiography({ language: 'en', title: 'T' }))?.text).toBe(plain);
+		expect((await wikipedia.getBiography({ language: 'de', title: 'T' }))?.text).toBe(plain);
+		expect(warnings).toEqual([
+			'wikipedia: `cleanup.transform` threw; text left as it was',
+			'wikipedia: `cleanup.transform` returned no string; text left as it was',
+		]);
+	});
+
+	it('a logger that throws or rejects neither fails a read nor leaves a rejection behind', async () => {
+		await expectNoUnhandledRejection(async () => {
+			for (const logger of [
+				{
+					debug: () => {
+						throw new Error('synthetic logger');
+					},
+					warn: () => {
+						throw new Error('synthetic logger');
+					},
+				},
+				{
+					debug: () => Promise.reject(new Error('synthetic logger')) as unknown as void,
+					warn: () => Promise.reject(new Error('synthetic logger')) as unknown as void,
+				},
+			]) {
+				const wikimedia = fakeWikimedia({
+					// A missing page is logged at `debug`, an invalid title at `warn`.
+					action: (call) =>
+						extractAnswer({
+							title: call.params.titles ?? '',
+							missing: call.params.titles === 'Missing',
+							invalid: call.params.titles === 'Invalid',
+						}),
+					// No data for the title is logged at `debug`.
+					json: () => null,
+				});
+				const wikipedia = createWikipediaClient({
+					wikimedia: wikimedia.client,
+					now: () => NOW,
+					logger,
+				});
+				expect(await wikipedia.getBiography({ language: 'en', title: 'Missing' })).toBeNull();
+				expect(await wikipedia.getBiography({ language: 'en', title: 'Invalid' })).toBeNull();
+				expect((await wikipedia.getPageviews({ language: 'en', title: 'T' })).total).toBe(0);
+			}
+		});
 	});
 });

@@ -8,15 +8,8 @@ import {
 	type FetchResponseLike,
 } from '../../src/core/index';
 import { WikimediaApiError, createWikimediaClient } from '../../src/wikimedia/index';
-import { deferred, fakeResponse, heldFetch } from '../core/helpers';
+import { deferred, expectNoUnhandledRejection, fakeResponse, heldFetch, tick } from '../core/helpers';
 import { ACTION_URL, REST_URL, TEST_USER_AGENT, recordingFetch, rejectionOf, settle } from './helpers';
-
-/** The platform timer, kept from before any test installs a driven one. */
-const realSetTimeout = globalThis.setTimeout;
-
-async function tick(ms = 0): Promise<void> {
-	await vi.advanceTimersByTimeAsync(ms);
-}
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -424,34 +417,6 @@ describe('configuration: what is refused instead of ignored', () => {
 	});
 });
 
-describe('throttle: the pause after a throttle answer that names no Retry-After', () => {
-	it('starts at throttle.baseDelayMs and doubles up to throttle.maxDelayMs', async () => {
-		vi.setSystemTime(0);
-		const recorded = recordingFetch((_url, index) => (index < 2 ? { status: 503 } : { body: {} }));
-		const client = createWikimediaClient({
-			userAgent: TEST_USER_AGENT,
-			fetch: recorded.fetch,
-			slowRequest: false,
-			limits: { minIntervalMs: 0, requestsPerSecond: 1_000 },
-			throttle: { baseDelayMs: 2_000, maxDelayMs: 3_000 },
-		});
-		await rejectionOf(client.getJson(REST_URL));
-		const second = settle(client.getJson(REST_URL));
-		await tick(1_999);
-		expect(recorded.calls).toHaveLength(1);
-		await tick(1);
-		expect(recorded.calls).toHaveLength(2);
-		expect((await second).ok).toBe(false);
-		// The second consecutive throttle: 4 s doubled, cut to the 3 s ceiling.
-		const third = settle(client.getJson(REST_URL));
-		await tick(2_999);
-		expect(recorded.calls).toHaveLength(2);
-		await tick(1);
-		expect(recorded.calls).toHaveLength(3);
-		expect((await third).ok).toBe(true);
-	});
-});
-
 describe('a logger of the caller that fails', () => {
 	const throwing = {
 		debug: () => {
@@ -467,10 +432,7 @@ describe('a logger of the caller that fails', () => {
 	};
 
 	it('never replaces the outcome of a read and never leaves an unhandled rejection', async () => {
-		const unhandled: unknown[] = [];
-		const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
-		process.on('unhandledRejection', onUnhandled);
-		try {
+		await expectNoUnhandledRejection(async () => {
 			for (const logger of [throwing, rejecting]) {
 				vi.setSystemTime(0);
 				// The first Action answer is slow (a `debug` line) and fine; the second is a
@@ -515,12 +477,7 @@ describe('a logger of the caller that fails', () => {
 				await tick(100);
 				await after;
 			}
-			// An unhandled rejection is reported once the microtasks have drained.
-			await new Promise((resolve) => realSetTimeout(resolve, 20));
-			expect(unhandled).toEqual([]);
-		} finally {
-			process.off('unhandledRejection', onUnhandled);
-		}
+		});
 	});
 });
 

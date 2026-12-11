@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TIMEOUT_MS, MAX_TIMER_MS, TimeoutError, sleep, withTimeout } from '../../src/core/internal';
-import { deferred } from './helpers';
+import { deferred, expectNoUnhandledRejection } from './helpers';
 
 describe('timeout', () => {
 	beforeEach(() => {
@@ -67,9 +67,7 @@ describe('timeout', () => {
 	});
 
 	it('a late settle after the deadline changes nothing', async () => {
-		const unhandled = vi.fn();
-		process.on('unhandledRejection', unhandled);
-		try {
+		await expectNoUnhandledRejection(async () => {
 			const late = deferred<string>();
 			const first = withTimeout(100, () => late.promise);
 			const firstOutcome = expect(first).rejects.toBeInstanceOf(TimeoutError);
@@ -83,14 +81,7 @@ describe('timeout', () => {
 			await vi.advanceTimersByTimeAsync(100);
 			lateValue.resolve('too late');
 			await secondOutcome;
-
-			// Unhandled rejections are reported on a macrotask.
-			vi.useRealTimers();
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			expect(unhandled).not.toHaveBeenCalled();
-		} finally {
-			process.off('unhandledRejection', unhandled);
-		}
+		});
 	});
 
 	it('sleep resolves after the given time, not before', async () => {
@@ -103,9 +94,11 @@ describe('timeout', () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
-	it('the default budget is fifteen seconds', () => {
+	it('the default budget is fifteen seconds; the longest platform timer is 2^31 - 1 ms', () => {
 		expect(DEFAULT_TIMEOUT_MS).toBe(15_000);
+		expect(MAX_TIMER_MS).toBe(2_147_483_647);
 	});
+
 	it('sleep waits out a delay longer than the longest platform timer', async () => {
 		const done = vi.fn();
 		void sleep(MAX_TIMER_MS + 5000).then(done);

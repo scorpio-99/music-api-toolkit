@@ -46,6 +46,20 @@ describe('stall breaker', () => {
 		breaker.check();
 	});
 
+	it('rounds the cool-down left up to a whole millisecond, so a retry after it is never early', async () => {
+		const breaker = createStallBreaker({ failures: 1, cooldownMs: 1_000 });
+		await breaker.observe(stall).catch(() => undefined);
+		vi.advanceTimersByTime(2.5);
+		let error: unknown;
+		try {
+			breaker.check();
+		} catch (caught) {
+			error = caught;
+		}
+		expect((error as StalledError).retryAfterMs).toBe(998);
+		expect((error as Error).message).toMatch(/sent again in 998 ms$/);
+	});
+
 	it('an answer in between resets the count; so does any other failure', async () => {
 		const breaker = createStallBreaker({ failures: 2, cooldownMs: 1_000 });
 		await breaker.observe(stall).catch(() => undefined);

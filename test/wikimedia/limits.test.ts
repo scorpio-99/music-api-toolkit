@@ -1,18 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_RATE_MARGIN_MS } from '../../src/core/index';
 import { ConfigError } from '../../src/core/internal';
-import {
-	createWikimediaClient,
-	type WikimediaClient,
-	type WikimediaLimitsConfig,
-} from '../../src/wikimedia/index';
-import { fakeResponse, heldFetch } from '../core/helpers';
-import { ACTION_URL, METRICS_URL, REST_URL, TEST_USER_AGENT, recordingFetch, settle } from './helpers';
+import { createWikimediaClient, type WikimediaLimitsConfig } from '../../src/wikimedia/index';
+import { fakeResponse, heldFetch, settle, tick } from '../core/helpers';
+import { ACTION_URL, METRICS_URL, REST_URL, TEST_USER_AGENT, burst, recordingFetch } from './helpers';
 
 const START = Date.parse('2030-01-01T00:00:00Z');
-
-async function tick(ms = 0): Promise<void> {
-	await vi.advanceTimersByTimeAsync(ms);
-}
+/** What the rate limiter adds to every spacing. */
+const M = DEFAULT_RATE_MARGIN_MS;
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -22,17 +17,6 @@ beforeEach(() => {
 afterEach(() => {
 	vi.useRealTimers();
 });
-
-/** `perLane` requests on each lane, queued together. */
-function burst(client: WikimediaClient, perLane: number): Promise<unknown>[] {
-	const reads: Promise<unknown>[] = [];
-	for (let n = 0; n < perLane; n++) {
-		reads.push(client.getJson(`${ACTION_URL}&n=${n}`));
-		reads.push(client.getJson(`${REST_URL}${n}`));
-		reads.push(client.getJson(`${METRICS_URL}?n=${n}`));
-	}
-	return reads;
-}
 
 function held(limits: WikimediaLimitsConfig) {
 	const fetch = heldFetch();
@@ -188,4 +172,60 @@ describe('a budget is switched off with false', () => {
 			}
 		},
 	);
+});
+
+describe('the lane options take effect', () => {
+	/** How many requests of `url`'s lane are on the wire at once when six are asked for. */
+	async function heldAtOnce(limits: WikimediaLimitsConfig, url: string): Promise<number> {
+		const { client, calls } = held({ requestsPerSecond: false, ...limits });
+		const reads = Array.from({ length: 6 }, (_, n) => settle(client.getJson(`${url}&n=${n}`)));
+		await tick(1_000);
+		const atOnce = calls.length;
+		for (let turn = 0; turn < 10 && calls.length > 0; turn++) {
+			for (const call of calls.splice(0)) call.respond(fakeResponse({ body: {} }));
+			await tick(1_000);
+		}
+		await Promise.all(reads);
+		return atOnce;
+	}
+
+	it.each([
+		['actionConcurrency', 1, ACTION_URL],
+		['restConcurrency', 2, `${REST_URL}?x=1`],
+		['metricsConcurrency', 1, `${METRICS_URL}?x=1`],
+	] as const)(
+		'%s: runs %i request(s) of its lane at once by default, and a configured 3',
+		async (name, byDefault, url) => {
+			expect(await heldAtOnce({}, url)).toBe(byDefault);
+			expect(await heldAtOnce({ [name]: 3 }, url)).toBe(3);
+		},
+	);
+
+	it.each(['actionConcurrency', 'restConcurrency', 'metricsConcurrency'] as const)(
+		'%s: refuses what is not a positive integer, naming the option',
+		(name) => {
+			for (const value of [0, -1, 1.5, Number.NaN, '2']) {
+				expect(() =>
+					createWikimediaClient({
+						userAgent: TEST_USER_AGENT,
+						fetch: heldFetch().fetch,
+						limits: { [name]: value as never },
+					}),
+				).toThrow(`\`limits.${name}\``);
+			}
+		},
+	);
+
+	it('minIntervalMs: spaces the requests of a lane by the configured figure, start to start', async () => {
+		const recorded = recordingFetch();
+		const client = createWikimediaClient({
+			userAgent: TEST_USER_AGENT,
+			fetch: recorded.fetch,
+			limits: { minIntervalMs: 600, requestsPerSecond: false },
+		});
+		const reads = [0, 1, 2].map((n) => client.getJson(`${ACTION_URL}&n=${n}`));
+		await tick(10_000);
+		await Promise.all(reads);
+		expect(recorded.calls.map((call) => call.at - START)).toEqual([0, 600 + M, 2 * (600 + M)]);
+	});
 });

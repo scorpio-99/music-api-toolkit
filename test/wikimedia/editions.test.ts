@@ -17,3 +17,32 @@ describe('the Wikipedia edition table', () => {
 		}
 	});
 });
+
+describe('edition names', () => {
+	it('reads an older or language-code name as the edition subdomain', () => {
+		expect(wikipediaEditionSubdomain('be-x-old')).toBe('be-tarask');
+		expect(wikipediaEditionSubdomain('nb')).toBe('no');
+		for (const edition of ['en', 'no', 'be-tarask', 'zh-min-nan', 'zh-classical', 'simple', 'toString']) {
+			expect(wikipediaEditionSubdomain(edition)).toBe(edition);
+		}
+	});
+
+	it.each([
+		['be-x-old', 'be-tarask'],
+		['be-tarask', 'be-tarask'],
+		['zh-classical', 'lzh'],
+		['zh-min-nan', 'nan'],
+		['zh-yue', 'yue'],
+		['bat-smg', 'sgs'],
+		['fiu-vro', 'vro'],
+		['roa-rup', 'rup'],
+		['no', 'nb'],
+		['nb', 'nb'],
+		['simple', 'en'],
+		['en', 'en'],
+		['pt', 'pt'],
+		['constructor', 'constructor'],
+	])('names the language of the %s edition: %s', (edition, language) => {
+		expect(wikipediaEditionLanguage(edition)).toBe(language);
+	});
+});

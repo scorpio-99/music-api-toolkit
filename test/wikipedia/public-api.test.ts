@@ -6,11 +6,12 @@ import {
 	measureWikipediaPageviewSpike,
 	mergeWikipediaCleanupRules,
 	resolveWikipediaPageviewWindow,
-	type WikipediaArticle,
 	type WikipediaTtlConfig,
 } from '../../src/wikipedia/index';
 import {
-	at,
+	EN,
+	MONTHS,
+	NOW,
 	dailySeries,
 	extractAnswer,
 	fakeWikimedia,
@@ -18,15 +19,7 @@ import {
 	prose,
 	rejectionOf,
 } from './fixtures';
-
-const DAY = 24 * 60 * 60 * 1000;
-const NOW = at('2026-10-26T12:00:00Z');
-const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
-const MONTHS = pageviewAnswer([
-	['20260701', 100],
-	['20260801', 1000],
-	['20260901', 300],
-]);
+import { DAY_MS } from '../core/helpers';
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -253,7 +246,7 @@ describe('the stale signal names the module and the read', () => {
 		await wikipedia.getPageviews(EN, { window });
 		await wikipedia.getPageviewTotal([EN], { window, totalStore: 'total' });
 		fail = true;
-		vi.setSystemTime(NOW + 8 * DAY);
+		vi.setSystemTime(NOW + 8 * DAY_MS);
 		await wikipedia.getBiography(EN);
 		await wikipedia.getPageviews(EN, { window });
 		await wikipedia.getPageviewTotal([EN], { window, totalStore: 'total' });

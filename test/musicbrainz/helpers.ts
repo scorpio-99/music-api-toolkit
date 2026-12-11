@@ -13,7 +13,8 @@ export interface SentRequest {
 	at: number;
 }
 
-/** Every URL any test of the suite sent, for the suite-wide licence assertion. */
+/** Every URL a `recordingFetch` of the importing test file sent, for its licence assertion.
+ *  Requests sent through another fetch (`heldFetch`, the real-timer file) are not in it. */
 export const everyUrlSent: string[] = [];
 
 export function recordingFetch(
@@ -59,13 +60,4 @@ export function mbArtist(...relations: { type: string; url: string; ended?: bool
 			})),
 		},
 	};
-}
-
-export async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
-	try {
-		await promise;
-	} catch (error) {
-		return error;
-	}
-	throw new Error('expected a rejection');
 }

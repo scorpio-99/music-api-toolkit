@@ -5,6 +5,7 @@ import {
 	MBID_A,
 	Q1,
 	Q2,
+	SEARCH,
 	claimValues,
 	createWorld,
 	rejectionOf,
@@ -13,9 +14,8 @@ import {
 	sitelinks,
 	throttled,
 	wikidataRelation,
+	type Routes,
 } from './fixtures';
-
-const SEARCH = `search:P2850=${APPLE_ID}`;
 
 describe('getArticleTitles', () => {
 	it('costs 1 to 4 requests cold, by what the item has, and none warm', async () => {
@@ -215,5 +215,41 @@ describe('findEntityByAppleId', () => {
 		});
 		await world.bridge.findEntityByAppleId(APPLE_ID);
 		expect(world.sent).toEqual([SEARCH]);
+	});
+});
+
+describe('the article titles of an item already held', () => {
+	const routes = (): Routes => ({ [`sitelinks:${Q1}`]: sitelinks(Q1, { en: 'Example Artist' }) });
+
+	it('getEntityArticleTitles needs no Apple id: one sitelinks read, no search', async () => {
+		const { bridge, sent } = createWorld(routes());
+		expect(await bridge.getEntityArticleTitles(Q1)).toEqual({
+			qid: Q1,
+			titles: { en: 'Example Artist' },
+			homeLanguage: null,
+		});
+		expect(sent).toEqual([`sitelinks:${Q1}`]);
+	});
+
+	it('getArticleTitles answers the same with an Apple id next to the item', async () => {
+		const { bridge, sent } = createWorld(routes());
+		const withId = await bridge.getArticleTitles(APPLE_ID, { knownQid: Q1 });
+		expect(withId).toEqual(await bridge.getEntityArticleTitles(Q1));
+		expect(sent).toEqual([`sitelinks:${Q1}`]);
+	});
+
+	it('rejects with TypeError, before any request, without an Apple id or an item id', async () => {
+		const { bridge, sent } = createWorld(routes());
+		for (const options of [undefined, {}, { knownQid: null }, { knownQid: Q1 }]) {
+			expect(
+				await rejectionOf(bridge.getArticleTitles(null as never, options as never)),
+			).toBeInstanceOf(TypeError);
+		}
+		for (const qid of [null, '', 'not-an-item', 'Q', 42]) {
+			expect(await rejectionOf(bridge.getEntityArticleTitles(qid as never))).toBeInstanceOf(TypeError);
+		}
+		// An id that is given is still checked, item or not.
+		expect(await rejectionOf(bridge.getArticleTitles('abc', { knownQid: Q1 }))).toBeInstanceOf(TypeError);
+		expect(sent).toEqual([]);
 	});
 });

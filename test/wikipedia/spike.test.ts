@@ -2,14 +2,24 @@ import { describe, expect, it } from 'vitest';
 import {
 	createWikipediaClient,
 	measureWikipediaPageviewSpike,
-	type WikipediaArticle,
+	type WikipediaPageviewAccess,
+	type WikipediaPageviewAgent,
 	type WikipediaPageviewSeries,
 } from '../../src/wikipedia/index';
 import { deferred, flush, type Deferred } from '../core/helpers';
-import { at, dailySeries, daysBetween, fakeWikimedia, pageviewAnswer, rejectionOf } from './fixtures';
+import {
+	DE,
+	EN,
+	at,
+	dailySeries,
+	daysBetween,
+	fakeWikimedia,
+	pageviewAnswer,
+	rejectionOf,
+	NOW,
+	recordingCache,
+} from './fixtures';
 
-const EN: WikipediaArticle = { language: 'en', title: 'The Example Band' };
-const DE: WikipediaArticle = { language: 'de', title: 'Beispielband' };
 /** 60 days: the default 7 recent days and the 53 before them. */
 const WINDOW = { start: '20240101', end: '20240229' };
 
@@ -44,6 +54,11 @@ describe('measureWikipediaPageviewSpike', () => {
 
 	it('three times a baseline under the floor is no spike', () => {
 		expect(measureWikipediaPageviewSpike([steps(30, 10)])).toMatchObject({ ratio: 3, spiking: false });
+	});
+
+	it('the default floor is a recent daily average of 50, inclusive', () => {
+		expect(measureWikipediaPageviewSpike([steps(50, 10)])).toMatchObject({ ratio: 5, spiking: true });
+		expect(measureWikipediaPageviewSpike([steps(49, 10)])).toMatchObject({ ratio: 4.9, spiking: false });
 	});
 
 	it('a zero baseline has no ratio and is no spike', () => {
@@ -232,7 +247,7 @@ describe('measureWikipediaPageviewSpike', () => {
 });
 
 describe('getPageviewSpike', () => {
-	const NOW = at('2024-03-02T12:00:00Z');
+	const MARCH_NOW = at('2024-03-02T12:00:00Z');
 	/** What the client reads: the 60 days of both periods and the 7 days in front of them. */
 	const READ = { start: '20231225', end: WINDOW.end };
 	const days = daysBetween(READ.start, READ.end);
@@ -256,7 +271,7 @@ describe('getPageviewSpike', () => {
 				return gate.promise;
 			},
 		});
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => MARCH_NOW });
 
 		const pending = wikipedia.getPageviewSpike([EN, DE, EN], { priority: 'high' });
 		await flush();
@@ -289,7 +304,7 @@ describe('getPageviewSpike', () => {
 
 	it('sizes the window from the options and passes them to the measure', async () => {
 		const wikimedia = fakeWikimedia({ json: () => answer(300, 100) });
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => MARCH_NOW });
 		const spike = await wikipedia.getPageviewSpike([EN], {
 			recentDays: 3,
 			baselineDays: 10,
@@ -309,7 +324,7 @@ describe('getPageviewSpike', () => {
 			const wikimedia = fakeWikimedia({
 				json: () => answerOf((back) => (back === absent ? undefined : back < 7 ? 400 : 2)),
 			});
-			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => MARCH_NOW });
 			verdicts.push(await wikipedia.getPageviewSpike([EN]));
 		}
 		expect(verdicts[0]).toMatchObject({
@@ -328,7 +343,7 @@ describe('getPageviewSpike', () => {
 			const wikimedia = fakeWikimedia({
 				json: () => answerOf((back) => (back >= 32 ? undefined : back < 7 ? recent : 100)),
 			});
-			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => MARCH_NOW });
 			expect(await wikipedia.getPageviewSpike([EN])).toBeNull();
 			expect(await wikipedia.getPageviewSpike([EN], { minDaysWithData: 1 })).toBeNull();
 		}
@@ -339,9 +354,10 @@ describe('getPageviewSpike', () => {
 			const wikimedia = fakeWikimedia({
 				json: () => answerOf((back) => (back > oldest ? undefined : back < 7 ? 300 : 100)),
 			});
-			return createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW }).getPageviewSpike([
-				EN,
-			]);
+			return createWikipediaClient({
+				wikimedia: wikimedia.client,
+				now: () => MARCH_NOW,
+			}).getPageviewSpike([EN]);
 		};
 		// Data from the oldest day in front of the baseline, or from the baseline's first day.
 		expect(await from(66)).toMatchObject({ baselineDailyAverage: 100, ratio: 3 });
@@ -353,7 +369,7 @@ describe('getPageviewSpike', () => {
 		const wikimedia = fakeWikimedia({
 			json: () => answerOf((back) => (back === 66 ? 1 : back > 58 ? undefined : back < 7 ? 300 : 100)),
 		});
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => MARCH_NOW });
 		expect(await wikipedia.getPageviewSpike([EN])).toMatchObject({
 			baselineDailyAverage: (52 * 100) / 53,
 			spiking: true,
@@ -362,10 +378,26 @@ describe('getPageviewSpike', () => {
 
 	it('is null for no articles, without a request, and for an article without data', async () => {
 		const wikimedia = fakeWikimedia({ json: () => null });
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => MARCH_NOW });
 		expect(await wikipedia.getPageviewSpike([])).toBeNull();
 		expect(wikimedia.json).toEqual([]);
 		expect(await wikipedia.getPageviewSpike([EN])).toBeNull();
+	});
+
+	it('refuses wrong options for no articles as well, like the other pageview reads', async () => {
+		const wikimedia = fakeWikimedia({ json: () => null });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => MARCH_NOW });
+		for (const options of [
+			{ access: 'tablet' as never },
+			{ agent: 'robot' as never },
+			{ now: Number.NaN },
+		]) {
+			const spikeError = await rejectionOf(wikipedia.getPageviewSpike([], options));
+			const totalError = await rejectionOf(wikipedia.getPageviewTotal([], options));
+			expect(spikeError).toBeInstanceOf(totalError instanceof TypeError ? TypeError : RangeError);
+			expect((spikeError as Error).message).toBe((totalError as Error).message);
+		}
+		expect(wikimedia.json).toEqual([]);
 	});
 
 	it('rejects when an edition fails and does not send the next', async () => {
@@ -375,7 +407,7 @@ describe('getPageviewSpike', () => {
 				throw failure;
 			},
 		});
-		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => MARCH_NOW });
 		expect(await rejectionOf(wikipedia.getPageviewSpike([EN, DE]))).toBe(failure);
 		expect(wikimedia.json).toHaveLength(1);
 		// "Not spiking" on failure is one catch away.
@@ -384,5 +416,87 @@ describe('getPageviewSpike', () => {
 			.then((spike) => spike?.spiking ?? false)
 			.catch(() => false);
 		expect(verdict).toBe(false);
+	});
+});
+
+describe('getPageviewSpike: leadInDays', () => {
+	const windowOf = (url: string | undefined): string => (url ?? '').split('/daily/')[1] ?? '';
+
+	it('reads 7 days in front of both periods by default', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		await wikipedia.getPageviewSpike([EN]);
+		// 7 + 53 + 7 days, ending two days before "today".
+		expect(windowOf(wikimedia.json[0]?.url)).toBe('20260819/20261024');
+	});
+
+	it('sizes the window with the lead-in the call names, 0 included', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		await wikipedia.getPageviewSpike([EN], { leadInDays: 1 });
+		await wikipedia.getPageviewSpike([EN], { leadInDays: 0 });
+		await wikipedia.getPageviewSpike([EN], { recentDays: 7, baselineDays: 53, leadInDays: 30 });
+		expect(wikimedia.json.map((call) => windowOf(call.url))).toEqual([
+			'20260825/20261024',
+			'20260826/20261024',
+			'20260727/20261024',
+		]);
+	});
+
+	it.each([-1, 1.5, Number.NaN, '7'])('rejects %s with RangeError before any request', async (value) => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		expect(
+			await rejectionOf(wikipedia.getPageviewSpike([EN], { leadInDays: value as never })),
+		).toBeInstanceOf(RangeError);
+		expect(wikimedia.json).toHaveLength(0);
+	});
+});
+
+describe('getPageviewSpike: access and agent', () => {
+	it('reads the client defaults without a per-call value', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const wikipedia = createWikipediaClient({
+			wikimedia: wikimedia.client,
+			now: () => NOW,
+			pageviews: { access: 'desktop', agent: 'all-agents' },
+		});
+		await wikipedia.getPageviewSpike([EN]);
+		expect(wikimedia.json.map((call) => call.url)).toEqual([
+			expect.stringContaining('/en.wikipedia/desktop/all-agents/The_Example_Band/daily/'),
+		]);
+	});
+
+	it('honours a per-call access and agent, in the request and in the cache key', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const cache = recordingCache();
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache, now: () => NOW });
+
+		await wikipedia.getPageviewSpike([EN]);
+		await wikipedia.getPageviewSpike([EN], { access: 'mobile-web', agent: 'spider' });
+		await wikipedia.getPageviewSpike([EN], { access: 'mobile-web', agent: 'spider' });
+
+		const urls = wikimedia.json.map((call) => call.url);
+		expect(urls).toHaveLength(2);
+		expect(urls[0]).toContain('/en.wikipedia/all-access/user/The_Example_Band/daily/');
+		expect(urls[1]).toContain('/en.wikipedia/mobile-web/spider/The_Example_Band/daily/');
+		expect(cache.keys().map((key) => key.split(':').slice(5, 7).join(':'))).toEqual([
+			'all-access:user',
+			'mobile-web:spider',
+		]);
+	});
+
+	it('rejects an unknown per-call access or agent with TypeError before any request', async () => {
+		const wikimedia = fakeWikimedia({ json: () => pageviewAnswer([]) });
+		const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, now: () => NOW });
+		expect(
+			await rejectionOf(
+				wikipedia.getPageviewSpike([EN], { access: 'tablet' as WikipediaPageviewAccess }),
+			),
+		).toBeInstanceOf(TypeError);
+		expect(
+			await rejectionOf(wikipedia.getPageviewSpike([EN], { agent: 'robot' as WikipediaPageviewAgent })),
+		).toBeInstanceOf(TypeError);
+		expect(wikimedia.json).toEqual([]);
 	});
 });

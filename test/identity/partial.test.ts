@@ -1,25 +1,28 @@
-import { RateLimitError } from '../../src/core/index';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RateLimitError } from '../../src/core/index';
+import { tick } from '../core/helpers';
 import {
 	APPLE_ID,
 	DAY_MS,
+	DB_ERROR,
 	MBID_A,
 	Q1,
+	SEARCH,
+	SITELINKS_RETRY_PAUSE_MS,
+	agedWorld,
 	claimValues,
 	createWorld,
+	driven,
 	errorBody,
 	missingEntity,
 	musicBrainzDown,
-	recordingCache,
 	searchHit,
 	searchNone,
 	sitelinks,
 	throttled,
 } from './fixtures';
 
-const SEARCH = `search:P2850=${APPLE_ID}`;
 const SITELINKS = `sitelinks:${Q1}`;
-const DB_ERROR = 'internal_api_error_DBQueryError';
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -33,7 +36,7 @@ describe('the sitelinks read is essential', () => {
 		'asks twice for %s, answers "failed" and stores neither the sitelinks nor the links',
 		async (_what, body) => {
 			const world = createWorld({ [SITELINKS]: body });
-			const result = await world.bridge.resolveEntityLinks(Q1);
+			const result = await driven(() => world.bridge.resolveEntityLinks(Q1));
 			expect(result).toMatchObject({
 				status: 'failed',
 				partial: false,
@@ -71,13 +74,30 @@ describe('the sitelinks read is essential', () => {
 		const world = createWorld({
 			[SITELINKS]: [errorBody(DB_ERROR), sitelinks(Q1, { en: 'Example Artist' })],
 		});
-		await expect(world.bridge.resolveEntityLinks(Q1)).resolves.toMatchObject({
+		await expect(driven(() => world.bridge.resolveEntityLinks(Q1))).resolves.toMatchObject({
 			status: 'found',
 			partial: false,
 			links: { qid: Q1, titles: { en: 'Example Artist' } },
 		});
 		expect(world.count('sitelinks:')).toBe(2);
 		expect(world.writtenKeys('identity:links-qid:')).toHaveLength(1);
+	});
+
+	it('waits 400 ms before the retry', async () => {
+		vi.useFakeTimers();
+		const world = createWorld({
+			[SITELINKS]: [errorBody(DB_ERROR), sitelinks(Q1, { en: 'Example Artist' })],
+		});
+		const pending = world.bridge.resolveEntityLinks(Q1);
+		await tick(SITELINKS_RETRY_PAUSE_MS - 1);
+		expect(world.count('sitelinks:')).toBe(1);
+		await tick(50);
+		expect(world.count('sitelinks:')).toBe(2);
+		await tick(50);
+		await expect(pending).resolves.toMatchObject({ status: 'found' });
+		// On a driven clock the answer is read in the instant it is sent: the gap is the pause.
+		const [first = 0, second = 0] = world.sentAt;
+		expect(second - first).toBe(SITELINKS_RETRY_PAUSE_MS);
 	});
 
 	it('does not repeat a throttled sitelinks read: the request gate decides when to ask again', async () => {
@@ -169,16 +189,6 @@ describe('optional reads', () => {
 });
 
 describe('a stored complete copy past its lifetime', () => {
-	/** The Wikidata client stores nothing here, so every read of the later call reaches the
-	 *  fake network and the routes decide which of them fail. */
-	function agedWorld(routes: Parameters<typeof createWorld>[0]) {
-		vi.useFakeTimers({ toFake: ['Date'] });
-		return createWorld(routes, {
-			wikidataCache: false,
-			cache: recordingCache({ maxStaleMs: 365 * DAY_MS }),
-		});
-	}
-
 	it('fills the fields a partial result is missing, and keeps the titles just read', async () => {
 		const world = agedWorld({
 			[SEARCH]: searchHit(Q1, 3),

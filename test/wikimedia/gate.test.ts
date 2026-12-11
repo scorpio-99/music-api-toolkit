@@ -7,13 +7,14 @@ import {
 	type FetchResponseLike,
 } from '../../src/core/index';
 import { createWikimediaClient } from '../../src/wikimedia/index';
-import { fakeResponse, heldFetch, type FakeResponseInit } from '../core/helpers';
+import { fakeResponse, heldFetch, tick } from '../core/helpers';
 import {
 	ACTION_URL,
 	METRICS_URL,
 	REST_URL,
 	TEST_USER_AGENT,
 	recordingFetch,
+	burst,
 	rejectionOf,
 	settle,
 } from './helpers';
@@ -21,10 +22,6 @@ import {
 const START = Date.parse('2030-01-01T00:00:00Z');
 /** What the rate limiter adds to every spacing and window. */
 const M = DEFAULT_RATE_MARGIN_MS;
-
-async function tick(ms = 0): Promise<void> {
-	await vi.advanceTimersByTimeAsync(ms);
-}
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -218,16 +215,6 @@ function mostInWindow(times: number[], windowMs: number): number {
 }
 
 describe('the second budget', () => {
-	function burst(client: ReturnType<typeof createWikimediaClient>, perLane: number): Promise<unknown>[] {
-		const reads: Promise<unknown>[] = [];
-		for (let n = 0; n < perLane; n++) {
-			reads.push(client.getJson(`${ACTION_URL}&n=${n}`));
-			reads.push(client.getJson(`${REST_URL}${n}`));
-			reads.push(client.getJson(`${METRICS_URL}?n=${n}`));
-		}
-		return reads;
-	}
-
 	it('starts at most 4 requests in any second with all three lanes busy, in the default configuration', async () => {
 		const recorded = recordingFetch();
 		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch: recorded.fetch });
@@ -315,6 +302,35 @@ describe('the second budget', () => {
 		const minute = 60_000 + M;
 		expect(times).toEqual([0, 0, minute, minute, 2 * minute, 2 * minute]);
 	});
+	it('takes the second turn last, so that a turn taken before a long wait is not used at its end', async () => {
+		// The first answer, a 429 at 50 s, pauses every limiter until 130 s. The third request
+		// waits in the minute budget meanwhile. Taken before that wait, its second turn would be
+		// a minute old when it is sent, and the fourth request could start in the same
+		// millisecond: two requests inside one second at a budget of one.
+		const recorded = recordingFetch(
+			(_url, index) =>
+				new Promise<FetchResponseLike>((resolve) => {
+					if (index === 0) {
+						setTimeout(
+							() => resolve(fakeResponse({ status: 429, headers: { 'Retry-After': '80' } })),
+							50_000,
+						);
+					} else resolve(fakeResponse({ body: {} }));
+				}),
+		);
+		const client = createWikimediaClient({
+			userAgent: TEST_USER_AGENT,
+			fetch: recorded.fetch,
+			timeoutMs: 100_000,
+			throttle: { maxWaitMs: 200_000 },
+			limits: { minIntervalMs: 0, requestsPerSecond: 1, requestsPerMinute: 2, restConcurrency: 10 },
+		});
+		const reads = [0, 1, 2, 3].map((n) => settle(client.getJson(`${REST_URL}${n}`)));
+		await tick(400_000);
+		await Promise.all(reads);
+		const times = recorded.calls.map((call) => call.at - START).sort((a, b) => a - b);
+		expect(times).toEqual([0, 1_000 + M, 130_000, 131_000 + M]);
+	});
 });
 
 describe('pacing', () => {
@@ -367,317 +383,6 @@ describe('pacing', () => {
 		await tick(60_000 + M);
 		await Promise.all(reads);
 		expect(recorded.calls).toHaveLength(3);
-	});
-});
-
-describe('throttle answers', () => {
-	it('delays every later request, on both lanes and at both priorities, by the Retry-After of a 429', async () => {
-		const recorded = recordingFetch((_url, index) =>
-			index === 0 ? { status: 429, headers: { 'Retry-After': '2' } } : { body: {} },
-		);
-		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch: recorded.fetch });
-
-		const throttled = rejectionOf(client.getJson(`${ACTION_URL}&n=0`));
-		const queued = settle(client.getJson(`${ACTION_URL}&n=1`));
-		await tick(0);
-		const error = await throttled;
-		expect(error).toBeInstanceOf(RateLimitError);
-		expect((error as RateLimitError).retryAfterMs).toBe(2_000);
-
-		const later = [
-			settle(client.getJson(REST_URL, { priority: 'high' })),
-			settle(client.getJson(`${REST_URL}2`)),
-			settle(client.getJson(METRICS_URL, { priority: 'high' })),
-		];
-		await tick(1_999);
-		expect(recorded.calls).toHaveLength(1);
-		await tick(1_000);
-		expect((await Promise.all([queued, ...later])).every((outcome) => outcome.ok)).toBe(true);
-		expect(recorded.calls.slice(1).every((call) => call.at - START >= 2_000)).toBe(true);
-	});
-
-	it('honours a Retry-After given as an HTTP date', async () => {
-		const recorded = recordingFetch((_url, index) =>
-			index === 0
-				? { status: 503, headers: { 'Retry-After': 'Tue, 01 Jan 2030 00:00:03 GMT' } }
-				: { body: {} },
-		);
-		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch: recorded.fetch });
-
-		await rejectionOf(client.getJson(REST_URL));
-		const next = settle(client.getJson(`${REST_URL}2`));
-		await tick(2_999);
-		expect(recorded.calls).toHaveLength(1);
-		await tick(1);
-		expect((await next).ok).toBe(true);
-		expect((recorded.calls[1]?.at ?? 0) - START).toBe(3_000);
-	});
-
-	it('pauses 5 s without a Retry-After, 10 s on the next consecutive throttle, and starts over after an answer', async () => {
-		const statuses = [429, 503, 200, 429, 200];
-		const recorded = recordingFetch((_url, index) => ({ status: statuses[index] ?? 200, body: {} }));
-		const client = createWikimediaClient({
-			userAgent: TEST_USER_AGENT,
-			fetch: recorded.fetch,
-			slowRequest: false,
-		});
-
-		await rejectionOf(client.getJson(`${REST_URL}0`));
-
-		const second = rejectionOf(client.getJson(`${REST_URL}1`));
-		await tick(4_999);
-		expect(recorded.calls).toHaveLength(1);
-		await tick(1);
-		await second;
-		const secondAt = recorded.calls[1]?.at ?? 0;
-		expect(secondAt - START).toBe(5_000);
-
-		const third = settle(client.getJson(`${REST_URL}2`));
-		await tick(9_999);
-		expect(recorded.calls).toHaveLength(2);
-		await tick(1);
-		expect((await third).ok).toBe(true);
-		expect((recorded.calls[2]?.at ?? 0) - secondAt).toBe(10_000);
-
-		// The answered request reset the doubling: the next throttle pauses 5 s again.
-		await tick(1_000);
-		await rejectionOf(client.getJson(`${REST_URL}3`));
-		const fourthAt = recorded.calls[3]?.at ?? 0;
-		const fifth = settle(client.getJson(`${REST_URL}4`));
-		await tick(4_999);
-		expect(recorded.calls).toHaveLength(4);
-		await tick(1);
-		expect((await fifth).ok).toBe(true);
-		expect((recorded.calls[4]?.at ?? 0) - fourthAt).toBe(5_000);
-	});
-
-	it('does not double the pause for throttle answers of one burst', async () => {
-		const held = heldFetch();
-		const client = createWikimediaClient({
-			userAgent: TEST_USER_AGENT,
-			fetch: held.fetch,
-			limits: { minIntervalMs: 0, restConcurrency: 3 },
-		});
-
-		const burst = [1, 2, 3].map((n) => rejectionOf(client.getJson(`${REST_URL}${n}`)));
-		await tick(0);
-		for (const call of held.calls) call.respond(fakeResponse({ status: 429 }));
-		await Promise.all(burst);
-
-		void settle(client.getJson(`${REST_URL}4`));
-		await tick(4_999);
-		expect(held.calls).toHaveLength(3);
-		await tick(1);
-		expect(held.calls).toHaveLength(4);
-	});
-
-	it('rejects at once, without a request, when the pause is longer than the tolerated wait', async () => {
-		const recorded = recordingFetch((_url, index) =>
-			index === 0 ? { status: 429, headers: { 'Retry-After': '120' } } : { body: {} },
-		);
-		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch: recorded.fetch });
-
-		const first = rejectionOf(client.getJson(`${ACTION_URL}&n=0`));
-		// Already queued behind the request that draws the throttle.
-		const queued = rejectionOf(client.getJson(`${ACTION_URL}&n=1`));
-		await tick(0);
-		await first;
-		expect(await queued).toBeInstanceOf(RateLimitError);
-
-		const refused = await rejectionOf(client.getJson(REST_URL));
-		expect(refused).toBeInstanceOf(RateLimitError);
-		expect((refused as RateLimitError).retryAfterMs).toBe(120_000);
-		expect((refused as RateLimitError).message).toContain('en.wikipedia.org');
-		expect(recorded.calls).toHaveLength(1);
-
-		// Inside the tolerated wait the request queues again and is sent when the pause ends.
-		await tick(111_000);
-		const waiting = settle(client.getJson(REST_URL));
-		await tick(8_999);
-		expect(recorded.calls).toHaveLength(1);
-		await tick(1);
-		expect((await waiting).ok).toBe(true);
-		expect((recorded.calls[1]?.at ?? 0) - START).toBe(120_000);
-	});
-
-	it('rejects a request that was waiting for its turn when a long pause starts', async () => {
-		const held = heldFetch();
-		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch: held.fetch });
-
-		const first = rejectionOf(client.getJson(`${REST_URL}1`));
-		// Holds a REST slot and waits for the lane's spacing.
-		const spaced = rejectionOf(client.getJson(`${REST_URL}2`));
-		await tick(0);
-		expect(held.calls).toHaveLength(1);
-		held.calls[0]?.respond(fakeResponse({ status: 429, headers: { 'Retry-After': '300' } }));
-		await tick(0);
-		await first;
-		expect(await spaced).toBeInstanceOf(RateLimitError);
-		await tick(1_000);
-		expect(held.calls).toHaveLength(1);
-	});
-});
-
-describe('a throttle answer and the requests already past the lane queue', () => {
-	it('sends nothing inside the pause, also not the requests that hold a slot and wait for their spacing', async () => {
-		const recorded = recordingFetch(
-			(_url, index) =>
-				new Promise<FetchResponseLike>((resolve) => {
-					setTimeout(
-						() =>
-							resolve(
-								index === 0
-									? fakeResponse({ status: 429, headers: { 'Retry-After': '3' } })
-									: fakeResponse({ body: {} }),
-							),
-						100,
-					);
-				}),
-		);
-		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch: recorded.fetch });
-
-		// Three of them take the REST slots at once; the second and third wait for the 250 ms
-		// spacing when the first one's 429 arrives at 100 ms.
-		const reads = [1, 2, 3, 4].map((n) => settle(client.getJson(`${REST_URL}${n}`)));
-		await tick(30_000);
-		const outcomes = await Promise.all(reads);
-
-		expect(outcomes.map((outcome) => outcome.ok)).toEqual([false, true, true, true]);
-		const times = recorded.calls.map((call) => call.at - START);
-		expect(times).toHaveLength(4);
-		expect(times.filter((at) => at > 100 && at < 3_100)).toEqual([]);
-		expect(times[1]).toBe(3_100);
-	});
-
-	it('holds the waiters of the shared budgets through a short pause as well', async () => {
-		const recorded = recordingFetch(
-			(_url, index) =>
-				new Promise<FetchResponseLike>((resolve) => {
-					setTimeout(
-						() =>
-							resolve(
-								index === 0
-									? fakeResponse({ status: 503, headers: { 'Retry-After': '4' } })
-									: fakeResponse({ body: {} }),
-							),
-						100,
-					);
-				}),
-		);
-		const client = createWikimediaClient({
-			userAgent: TEST_USER_AGENT,
-			fetch: recorded.fetch,
-			// No lane spacing: the second request waits on the second budget alone.
-			limits: { minIntervalMs: 0, requestsPerSecond: 1, restConcurrency: 5 },
-		});
-
-		const reads = [1, 2, 3].map((n) => settle(client.getJson(`${REST_URL}${n}`)));
-		await tick(30_000);
-		await Promise.all(reads);
-		const times = recorded.calls.map((call) => call.at - START);
-		expect(times.filter((at) => at > 100 && at < 4_100)).toEqual([]);
-		expect(times).toEqual([0, 4_100, 5_100 + M]);
-	});
-});
-
-describe('an absurd Retry-After', () => {
-	it.each([
-		['seconds', '99999999999'],
-		['a number beyond any timer', '99999999999999999999'],
-		['a date decades ahead', 'Fri, 01 Jan 2100 00:00:00 GMT'],
-	])('closes the client for five minutes at most (%s)', async (_title, retryAfter) => {
-		const recorded = recordingFetch((_url, index) =>
-			index === 0 ? { status: 429, headers: { 'Retry-After': retryAfter } } : { body: {} },
-		);
-		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch: recorded.fetch });
-
-		const first = (await rejectionOf(client.getJson(REST_URL))) as RateLimitError;
-		expect(first).toBeInstanceOf(RateLimitError);
-		// The error reports what the server said; the pause is what is bounded.
-		expect(first.retryAfterMs).toBeGreaterThan(300_000);
-
-		// Longer than a caller should wait: refused at once, with what is left of the pause.
-		const refused = (await rejectionOf(client.getJson(`${REST_URL}2`))) as RateLimitError;
-		expect(refused).toBeInstanceOf(RateLimitError);
-		expect(refused.retryAfterMs).toBe(300_000);
-		expect(recorded.calls).toHaveLength(1);
-
-		await tick(289_999);
-		expect(await rejectionOf(client.getJson(`${REST_URL}3`))).toBeInstanceOf(RateLimitError);
-		await tick(1);
-		// Inside the tolerated wait now: queued and sent when the bounded pause ends.
-		const waiting = settle(client.getJson(`${REST_URL}4`));
-		await tick(9_999);
-		expect(recorded.calls).toHaveLength(1);
-		await tick(1);
-		expect((await waiting).ok).toBe(true);
-		expect((recorded.calls[1]?.at ?? 0) - START).toBe(300_000);
-	});
-
-	it('follows a configured bound, which also bounds the doubled back-off', async () => {
-		const answers: FakeResponseInit[] = [
-			{ status: 429, headers: { 'Retry-After': '3600' } },
-			{ status: 429 },
-		];
-		const recorded = recordingFetch((_url, index) => answers[index] ?? { body: {} });
-		const client = createWikimediaClient({
-			userAgent: TEST_USER_AGENT,
-			fetch: recorded.fetch,
-			throttle: { maxPauseMs: 30_000, baseDelayMs: 100_000, maxDelayMs: 100_000 },
-		});
-
-		await rejectionOf(client.getJson(REST_URL));
-		expect(((await rejectionOf(client.getJson(REST_URL))) as RateLimitError).retryAfterMs).toBe(30_000);
-		await tick(30_000);
-		// The second throttle names no Retry-After: the back-off step, bounded the same way.
-		await rejectionOf(client.getJson(REST_URL));
-		expect(recorded.calls).toHaveLength(2);
-		expect(((await rejectionOf(client.getJson(REST_URL))) as RateLimitError).retryAfterMs).toBe(30_000);
-		await tick(30_000);
-		await client.getJson(REST_URL);
-		expect(recorded.calls).toHaveLength(3);
-	});
-
-	it('does not stay closed when the system clock is set back during the pause', async () => {
-		const recorded = recordingFetch((_url, index) =>
-			index === 0 ? { status: 429, headers: { 'Retry-After': '120' } } : { body: {} },
-		);
-		const client = createWikimediaClient({ userAgent: TEST_USER_AGENT, fetch: recorded.fetch });
-		await rejectionOf(client.getJson(REST_URL));
-
-		vi.setSystemTime(START - 24 * 60 * 60 * 1000);
-		const refused = (await rejectionOf(client.getJson(REST_URL))) as RateLimitError;
-		expect(refused.retryAfterMs).toBeLessThanOrEqual(300_000);
-		await tick(300_000);
-		await client.getJson(REST_URL);
-		expect(recorded.calls).toHaveLength(2);
-	});
-});
-
-describe('the end of a pause', () => {
-	it('never refuses a request it let wait, when a timer fires a moment early', async () => {
-		const recorded = recordingFetch((_url, index) =>
-			index === 0 ? { status: 429, headers: { 'Retry-After': '0.3' } } : { body: {} },
-		);
-		const client = createWikimediaClient({
-			userAgent: TEST_USER_AGENT,
-			fetch: recorded.fetch,
-			throttle: { maxWaitMs: 100 },
-		});
-		await rejectionOf(client.getJson(ACTION_URL));
-		await tick(215);
-
-		// Platform timers may fire a millisecond before their time; every wait here does.
-		const realSetTimeout = globalThis.setTimeout;
-		vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler: () => void, ms?: number) =>
-			realSetTimeout(handler, Math.max(0, (ms ?? 0) - 1)),
-		);
-
-		// 85 ms of the pause are left: inside the tolerated wait, so the request is let in.
-		const waited = settle(client.getJson(`${ACTION_URL}&n=2`));
-		await tick(1_000);
-		expect(await waited).toEqual({ ok: true, value: {} });
-		expect((recorded.calls[1]?.at ?? 0) - START).toBeGreaterThanOrEqual(300);
 	});
 });
 
