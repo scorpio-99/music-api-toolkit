@@ -1,7 +1,6 @@
-import type { Logger } from '../core/index';
+import { redactText, type Logger } from '../core/index';
 import { ignoreRejection } from './callbacks';
 
-const REDACTED = '[redacted]';
 /** Tokens remembered at most. A client holds one at a time; the older ones are kept because an
  *  answer to a request sent before a renewal may still quote the token it was sent with. */
 const MAX_SECRETS = 8;
@@ -17,19 +16,14 @@ export interface SecretScrubber {
 	/** The remembered tokens, newest last: what core's request path takes out of the errors it
 	 *  throws (`JsonRequest.secrets`). */
 	list(): readonly string[];
-	/** `text` with every remembered token replaced. */
+	/** `text` with every remembered token replaced, in the spellings core's `redactText` looks
+	 *  for (as given, percent-encoded, base64), and with what `redactText` takes out by position
+	 *  (`Authorization: …`, `Bearer …`, `token=…`, URL queries). Its limits are `redactText`'s:
+	 *  another letter case or a token cut in two is not found. */
 	text(text: string): string;
 	/** A logger that scrubs the message and every string of the context, and that cannot fail
 	 *  the read it reports on: a logger that throws or returns a rejecting promise is ignored. */
 	logger(logger: Logger): Logger;
-}
-
-function replaceAll(text: string, secrets: readonly string[]): string {
-	let result = text;
-	for (const secret of secrets) {
-		if (result.includes(secret)) result = result.split(secret).join(REDACTED);
-	}
-	return result;
 }
 
 /** The per-client record of the tokens that must not leave it in an error or a log line. */
@@ -47,7 +41,7 @@ export function createSecretScrubber(): SecretScrubber {
 	}
 
 	function text(value: string): string {
-		return replaceAll(value, secrets);
+		return redactText(value, undefined, secrets);
 	}
 
 	/** A copy of a log context with its strings scrubbed. */

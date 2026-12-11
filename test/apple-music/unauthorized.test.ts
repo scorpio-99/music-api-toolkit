@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppleMusicError } from '../../src/apple-music/index';
-import { TimeoutError } from '../../src/core/index';
+import { ConfigError, TimeoutError } from '../../src/core/index';
 import { deferred, fakeResponse, flush, heldFetch } from '../core/helpers';
 import type { AppleMusicTokenRequest } from '../../src/apple-music/index';
 import { album, fakeFetch, page, testClient, unsignedToken } from './fixtures';
@@ -212,6 +212,52 @@ describe('apple-music 401 lane', () => {
 		expect(stuck.mock.calls).toEqual([
 			[{ rejectedToken: 'token-static', path: '/albums/1', renewed: false }],
 		]);
+	});
+});
+
+describe('apple-music token: what a supplier or a config hands over', () => {
+	it.each([[''], ['   '], [undefined], [5], [null]])(
+		'refuses a supplier that resolves with %j as a ConfigError, sends nothing and asks again next time',
+		async (value) => {
+			const fake = fakeFetch([OK]);
+			let calls = 0;
+			// A plain function: what it returns is what the client sees.
+			function getToken(): Promise<string> {
+				calls++;
+				return Promise.resolve((calls === 1 ? value : 'token-good') as string);
+			}
+			const client = testClient(fake.fetch, { getToken });
+			await expect(client.getAlbum('1')).rejects.toBeInstanceOf(ConfigError);
+			expect(fake.calls).toHaveLength(0);
+			await expect(client.getAlbum('1')).resolves.toMatchObject({ id: '5001' });
+			expect(fake.calls.map(bearer)).toEqual(['Bearer token-good']);
+		},
+	);
+
+	it('sends a token read from a file without its line break, static or supplied', async () => {
+		const fake = fakeFetch([OK]);
+		await testClient(fake.fetch, { token: 'tokentoken\n' }).getAlbum('1');
+		const supplied = fakeFetch([OK]);
+		await testClient(supplied.fetch, { getToken: () => '  supplied-token\r\n' }).getAlbum('1');
+		expect(bearer(fake.calls[0])).toBe('Bearer tokentoken');
+		expect(bearer(supplied.calls[0])).toBe('Bearer supplied-token');
+	});
+
+	it('asks for a new token when exactly the refresh margin is left', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const now = Math.floor(Date.now() / 1000);
+		const first = unsignedToken({ exp: now + 1000 }, 'first');
+		const second = unsignedToken({ exp: now + 100_000 }, 'second');
+		const fake = fakeFetch([OK]);
+		const getToken = vi.fn((request: AppleMusicTokenRequest) =>
+			request.reason === 'initial' ? first : second,
+		);
+		const client = testClient(fake.fetch, { getToken, tokenRefreshMarginMs: 300_000 });
+		await client.getAlbum('1');
+		vi.setSystemTime(Date.now() + 700_000);
+		await client.getAlbum('2');
+		expect(getToken.mock.calls).toEqual([[{ reason: 'initial' }], [{ reason: 'expiring' }]]);
 	});
 });
 

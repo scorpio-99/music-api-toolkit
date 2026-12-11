@@ -1,5 +1,5 @@
 import type { AppleMusicSearchOptions, AppleMusicSearchType, AppleMusicSuggestionsOptions } from './options';
-import { keepNamed, stampList } from './paging';
+import { assertCount, keepNamed, stampList } from './paging';
 import type { Transport } from './transport';
 import type {
 	AppleMusicAlbumResource,
@@ -69,6 +69,8 @@ function typesOf(types: readonly AppleMusicSearchType[] | undefined): readonly A
 
 export function createSearchMethods(transport: Transport): SearchMethods {
 	async function search(term: string, options?: AppleMusicSearchOptions): Promise<AppleMusicSearchResults> {
+		assertCount('limit', options?.limit, 1);
+		assertCount('offset', options?.offset, 0);
 		const trimmed = typeof term === 'string' ? term.trim() : '';
 		if (trimmed === '') return emptyResults();
 		const envelope = await transport.get({
@@ -82,6 +84,7 @@ export function createSearchMethods(transport: Transport): SearchMethods {
 			options,
 			ttlMs: transport.ttl.searchMs,
 			persist: false,
+			expect: 'results',
 		});
 		const results = (envelope as { results?: Record<string, unknown> } | null)?.results;
 		return {
@@ -118,6 +121,7 @@ export function createSearchMethods(transport: Transport): SearchMethods {
 			options,
 			ttlMs: transport.ttl.searchMs,
 			persist: false,
+			expect: 'results',
 		});
 		const entries = (envelope as { results?: { suggestions?: unknown } } | null)?.results?.suggestions;
 		if (!Array.isArray(entries)) return [];

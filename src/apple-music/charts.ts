@@ -1,5 +1,5 @@
 import type { AppleMusicChartsOptions } from './options';
-import { stampList } from './paging';
+import { assertCount, stampList } from './paging';
 import type { Transport } from './transport';
 import type {
 	AppleMusicAlbumResource,
@@ -38,15 +38,22 @@ function chartsOf<T extends { type: string }>(
 	type: T['type'],
 	transport: Transport,
 ): AppleMusicChart<T>[] {
-	return bucketsOf(envelope, key).map((bucket) => {
+	const charts: AppleMusicChart<T>[] = [];
+	for (const bucket of bucketsOf(envelope, key)) {
+		// A bucket without its id cannot be told from another chart of the same type.
+		if (typeof bucket.chart !== 'string' || bucket.chart === '') {
+			transport.logger.debug('apple-music: dropped a chart without an id', { type: key });
+			continue;
+		}
 		const chart: AppleMusicChart<T> = {
-			chart: typeof bucket.chart === 'string' ? bucket.chart : '',
+			chart: bucket.chart,
 			data: stampList<T>(bucket.data, type, transport.logger),
 		};
 		if (typeof bucket.name === 'string') chart.name = bucket.name;
 		if (typeof bucket.next === 'string') chart.next = bucket.next;
-		return chart;
-	});
+		charts.push(chart);
+	}
+	return charts;
 }
 
 export function createChartsMethods(transport: Transport): ChartsMethods {
@@ -56,6 +63,8 @@ export function createChartsMethods(transport: Transport): ChartsMethods {
 			throw new TypeError('apple-music: `types` is required for charts and must not be empty.');
 		}
 		const requested = types as AppleMusicChartsOptions['types'];
+		assertCount('limit', options.limit, 1);
+		assertCount('offset', options.offset, 0);
 		const envelope = await transport.get({
 			path: '/charts',
 			query: {
@@ -68,6 +77,7 @@ export function createChartsMethods(transport: Transport): ChartsMethods {
 			},
 			options,
 			ttlMs: transport.ttl.chartsMs,
+			expect: 'results',
 			shouldStore: (answer) =>
 				requested.some((type) =>
 					bucketsOf(answer, type).some(

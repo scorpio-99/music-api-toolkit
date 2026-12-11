@@ -39,6 +39,7 @@ export function createStorefrontMethods(transport: Transport): StorefrontMethods
 			path: `/storefronts/${storefront}`,
 			options: withoutStorefront(options),
 			ttlMs: transport.ttl.storefrontsMs,
+			expect: 'data',
 			miss: 'resource',
 		});
 		const entries = stampList<AppleMusicStorefrontResource>(
@@ -57,6 +58,7 @@ export function createStorefrontMethods(transport: Transport): StorefrontMethods
 			path: '/storefronts',
 			options: withoutStorefront(options),
 			ttlMs: transport.ttl.storefrontsMs,
+			expect: 'data',
 			shouldStore: (answer) => {
 				const data = (answer as { data?: unknown } | null)?.data;
 				return Array.isArray(data) && data.length > 0;

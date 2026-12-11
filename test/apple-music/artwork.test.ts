@@ -52,10 +52,19 @@ describe('appleMusicArtworkUrl', () => {
 		expect(appleMusicArtworkUrl(ARTWORK, 6000)).toBe('https://img.example.test/a/6000x6000bb.jpg');
 	});
 
-	it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])('throws RangeError for the size %s', (size) => {
-		expect(() => appleMusicArtworkUrl(ARTWORK, size)).toThrow(RangeError);
-		expect(() => appleMusicArtworkUrl(ARTWORK, { width: 100, height: size })).toThrow(RangeError);
+	it.each(['$&$&', 'gif', '../../x', ''])('throws TypeError for the format %j', (format) => {
+		expect(() => appleMusicArtworkUrl(ARTWORK, { width: 10, format: format as 'jpg' })).toThrow(
+			TypeError,
+		);
 	});
+
+	it.each([0, 0.5, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+		'throws RangeError for the size %s',
+		(size) => {
+			expect(() => appleMusicArtworkUrl(ARTWORK, size)).toThrow(RangeError);
+			expect(() => appleMusicArtworkUrl(ARTWORK, { width: 100, height: size })).toThrow(RangeError);
+		},
+	);
 
 	it('returns a template without placeholders unchanged', () => {
 		expect(appleMusicArtworkUrl('https://img.example.test/fixed.png', 300)).toBe(

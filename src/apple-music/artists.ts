@@ -107,7 +107,8 @@ export function createArtistMethods(transport: Transport): ArtistMethods {
 		view: V,
 		options?: AppleMusicCollectOptions & AppleMusicReadOptions,
 	): Promise<AppleMusicPage<AppleMusicArtistViewItem<V>>> {
-		const type = VIEW_TYPES[view];
+		// An own property only: `toString` or `__proto__` would find what every object inherits.
+		const type = Object.prototype.hasOwnProperty.call(VIEW_TYPES, view) ? VIEW_TYPES[view] : undefined;
 		if (type === undefined)
 			throw new TypeError(`apple-music: unknown artist view ${JSON.stringify(view)}.`);
 		const page = await collectPages<{ type: string }>(transport, {

@@ -1,23 +1,25 @@
 import { ConfigError } from '../core/index';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 
-/** The longest lifetime (`exp − iat`) Apple accepts for a developer token, about six months;
- *  per Apple documentation. A token signed for longer is answered with 401. */
+/** The longest lifetime (`exp − iat`) of a developer token, about six months; per Apple
+ *  documentation, unverified against the live API. */
 export const APPLE_MUSIC_MAX_TOKEN_LIFETIME_SECONDS = 15_777_000;
 
-/** The two WebCrypto operations signing needs. The platform's `crypto.subtle` satisfies it;
- *  declared structurally so the published types need neither the DOM lib nor Node's types. */
+/** The two WebCrypto operations signing needs. The platform's `crypto.subtle` satisfies it,
+ *  under the DOM lib and under Node's types; declared structurally so the published types need
+ *  neither. The byte arguments are `ArrayBuffer`s: the DOM lib's `BufferSource` does not take
+ *  a `Uint8Array` over an arbitrary buffer. The methods are in shorthand form: that is what lets
+ *  the platform's narrower `CryptoKey` parameter of `sign` satisfy `key: unknown`. */
 export interface AppleMusicSubtleCrypto {
 	importKey(
 		format: 'pkcs8',
-		keyData: Uint8Array,
+		keyData: ArrayBuffer,
 		algorithm: { name: string; namedCurve: string },
 		extractable: boolean,
 		keyUsages: string[],
 	): Promise<unknown>;
-	// `key` is whatever `importKey` resolved with: an opaque handle to this module.
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	sign(algorithm: { name: string; hash: string }, key: any, data: Uint8Array): Promise<ArrayBuffer>;
+	/** `key` is whatever `importKey` resolved with: an opaque handle to this module. */
+	sign(algorithm: { name: string; hash: string }, key: unknown, data: ArrayBuffer): Promise<ArrayBuffer>;
 }
 
 export interface AppleMusicDeveloperTokenOptions {
@@ -193,8 +195,12 @@ function resolveSubtle(subtle: AppleMusicSubtleCrypto | undefined): AppleMusicSu
 	return found;
 }
 
-/** What Apple issues for a Team ID and for a key ID alike. */
+/** What Apple issues for a Team ID and for a key ID alike: ten upper-case letters and digits. */
 const IDENTIFIER_LENGTH = 10;
+const IDENTIFIER_PATTERN = /^[A-Z0-9]{10}$/;
+
+/** The largest `iat` read as Unix seconds (the year 5138); above it the figure is milliseconds. */
+const MAX_ISSUED_AT_SECONDS = 1e11;
 
 function assertIdentifier(name: string, value: unknown): asserts value is string {
 	if (typeof value !== 'string' || value === '' || /\s/.test(value)) {
@@ -206,6 +212,23 @@ function assertIdentifier(name: string, value: unknown): asserts value is string
 			`apple-music: \`${name}\` must have ${String(IDENTIFIER_LENGTH)} characters, got ${String(value.length)}.`,
 		);
 	}
+	if (!IDENTIFIER_PATTERN.test(value)) {
+		throw new TypeError(`apple-music: \`${name}\` must be upper-case letters and digits.`);
+	}
+}
+
+/** `bytes` as an `ArrayBuffer` of exactly its own length. */
+function bufferOf(bytes: Uint8Array): ArrayBuffer {
+	const copy = new Uint8Array(bytes.byteLength);
+	copy.set(bytes);
+	return copy.buffer;
+}
+
+/** The failure of a foreign WebCrypto call as a cause that can carry no key material: its
+ *  name only. A polyfill may quote the key bytes in its message. */
+function causeOf(error: unknown): Error {
+	const name = (error as { name?: unknown } | null)?.name;
+	return new Error(typeof name === 'string' && name !== '' ? name : 'Error');
 }
 
 function originClaim(origin: string | readonly string[] | undefined): string[] | undefined {
@@ -246,15 +269,26 @@ export async function signAppleMusicDeveloperToken(
 			`apple-music: \`issuedAt\` must be a non-negative integer of Unix seconds, got ${String(issuedAt)}.`,
 		);
 	}
+	if (issuedAt > MAX_ISSUED_AT_SECONDS) {
+		throw new RangeError(
+			`apple-music: \`issuedAt\` is Unix SECONDS; ${String(issuedAt)} looks like milliseconds.`,
+		);
+	}
 	const origin = originClaim(options.origin);
 	const der = pkcs8FromPem(options.privateKeyPem);
 	const subtle = resolveSubtle(options.subtle);
 
 	let key: unknown;
 	try {
-		key = await subtle.importKey('pkcs8', der, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+		key = await subtle.importKey('pkcs8', bufferOf(der), { name: 'ECDSA', namedCurve: 'P-256' }, false, [
+			'sign',
+		]);
 	} catch (cause) {
-		throw new TypeError('apple-music: `privateKeyPem` is not a P-256 PKCS#8 key.', { cause });
+		throw new TypeError('apple-music: `privateKeyPem` is not a P-256 PKCS#8 key.', {
+			// The foreign error may quote key bytes (a polyfill): only its name is kept.
+			// eslint-disable-next-line preserve-caught-error
+			cause: causeOf(cause),
+		});
 	}
 
 	const header = { alg: 'ES256', kid: options.keyId, typ: 'JWT' };
@@ -271,10 +305,14 @@ export async function signAppleMusicDeveloperToken(
 		// signature format: nothing to unwrap. A DER-encoded signature here is what makes
 		// Apple answer 401 for tokens signed elsewhere.
 		signature = new Uint8Array(
-			await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, utf8Encode(signingInput)),
+			await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, bufferOf(utf8Encode(signingInput))),
 		);
 	} catch (cause) {
-		throw new TypeError('apple-music: `privateKeyPem` is not a P-256 PKCS#8 key.', { cause });
+		throw new TypeError('apple-music: `privateKeyPem` is not a P-256 PKCS#8 key.', {
+			// The foreign error may quote key bytes (a polyfill): only its name is kept.
+			// eslint-disable-next-line preserve-caught-error
+			cause: causeOf(cause),
+		});
 	}
 	if (signature.byteLength !== 64) {
 		throw new TypeError(

@@ -16,13 +16,15 @@ describe('apple-music albums', () => {
 		]);
 	});
 
-	it('unwraps the envelope and stamps the type without changing the cached answer', async () => {
+	it('unwraps the envelope and stamps the type; the result is frozen, so the cached answer cannot change', async () => {
 		const untyped = withoutType(album());
 		const fake = fakeFetch([{ body: page([untyped]) }]);
 		const client = testClient(fake.fetch);
 		const first = await client.getAlbum('5001');
 		expect(first).toEqual(album());
-		(first as { attributes: { name: string } }).attributes = { name: 'Changed By Caller' };
+		expect(() => {
+			(first as { attributes: { name: string } }).attributes = { name: 'Changed By Caller' };
+		}).toThrow(TypeError);
 		expect((await client.getAlbum('5001'))?.attributes.name).toBe('Test Album');
 	});
 

@@ -10,6 +10,37 @@ import type {
 } from '../../src/apple-music/index';
 import { fakeFetch, musicVideo, page, playlist, song, testClient, withoutType } from './fixtures';
 
+describe('apple-music playlists: track entries', () => {
+	it('drops a track whose type is neither songs nor music-videos', async () => {
+		const fake = fakeFetch([
+			{
+				body: page([
+					{
+						...playlist(),
+						relationships: {
+							tracks: {
+								data: [
+									song({ id: '1' }),
+									{ ...song({ id: '2' }), type: 'library-songs' },
+									{ ...song({ id: '3' }), type: 7 },
+									musicVideo({ id: '4' }),
+									withoutType(song({ id: '5' })),
+								],
+							},
+						},
+					},
+				]),
+			},
+		]);
+		const list = await testClient(fake.fetch).getPlaylistTracks('pl.test0001');
+		expect(list.data.map((track) => `${track.type}:${track.id}`)).toEqual([
+			'songs:1',
+			'music-videos:4',
+			'songs:5',
+		]);
+	});
+});
+
 describe('apple-music playlists', () => {
 	it('url-encodes the id and passes include and extend', async () => {
 		const fake = fakeFetch([{ body: page([playlist({ id: 'pl.test/0001' })]), repeat: true }]);

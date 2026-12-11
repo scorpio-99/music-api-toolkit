@@ -29,6 +29,7 @@ export function createGenreMethods(transport: Transport): GenreMethods {
 			path: '/genres',
 			options,
 			ttlMs: transport.ttl.genresMs,
+			expect: 'data',
 			shouldStore: (answer) => {
 				const data = (answer as { data?: unknown } | null)?.data;
 				return Array.isArray(data) && data.length > 0;

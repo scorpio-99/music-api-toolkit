@@ -185,6 +185,55 @@ describe('signAppleMusicDeveloperToken', () => {
 		expect(subtleSpy.importKey).not.toHaveBeenCalled();
 	});
 
+	it('refuses an identifier that is not ten upper-case letters and digits, without quoting it', async () => {
+		for (const value of ['team00000a', 'TÉAM00000Ä', 'TEAM-00001', 'ＴＥＡＭ０００００１'.slice(0, 10)]) {
+			const failure: unknown = await signAppleMusicDeveloperToken({ ...options, teamId: value }).catch(
+				(error: unknown) => error,
+			);
+			expect(failure, value).toBeInstanceOf(TypeError);
+			expect((failure as Error).message).not.toContain(value);
+		}
+	});
+
+	it.each([1.5, Number.NaN, Date.now(), 1e11 + 1])(
+		'throws RangeError for issuedAt %s',
+		async (issuedAt) => {
+			await expect(signAppleMusicDeveloperToken({ ...options, issuedAt })).rejects.toBeInstanceOf(
+				RangeError,
+			);
+		},
+	);
+
+	it('names milliseconds when issuedAt looks like them', async () => {
+		await expect(
+			signAppleMusicDeveloperToken({ ...options, issuedAt: 1_800_000_000_000 }),
+		).rejects.toThrow(/looks like milliseconds/);
+	});
+
+	it('never attaches a foreign WebCrypto error, which may quote key bytes, as the cause', async () => {
+		const failing: AppleMusicSubtleCrypto = {
+			importKey: async () => {
+				const error = new Error('bad key MIGHAgEAMBMGByqGSM49AgEGCCqGSM49');
+				error.name = 'DataError';
+				throw error;
+			},
+			sign: async () => new ArrayBuffer(64),
+		};
+		const failure = (await signAppleMusicDeveloperToken({ ...options, subtle: failing }).catch(
+			(error: unknown) => error,
+		)) as Error & { cause?: unknown };
+		expect(failure).toBeInstanceOf(TypeError);
+		expect(String((failure.cause as Error).message)).toBe('DataError');
+		expect(JSON.stringify(failure.cause)).not.toContain('MIGH');
+	});
+
+	it('accepts the platform crypto.subtle as an AppleMusicSubtleCrypto', () => {
+		// Node's types; the DOM lib's `SubtleCrypto` is checked by the same declaration shape
+		// (`ArrayBuffer` arguments, a `key` the platform types more narrowly).
+		const platform: AppleMusicSubtleCrypto = subtle;
+		expect(typeof platform.sign).toBe('function');
+	});
+
 	it('starts every message with the module prefix', async () => {
 		const failing: Partial<Parameters<typeof signAppleMusicDeveloperToken>[0]>[] = [
 			{ teamId: '' },

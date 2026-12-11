@@ -199,4 +199,15 @@ describe('apple-music artists', () => {
 		await expect(client.getArtist('1')).resolves.toBeNull();
 		await expect(client.getArtistView('1', 'not-a-view' as 'singles')).rejects.toBeInstanceOf(TypeError);
 	});
+
+	it.each(['toString', '__proto__', 'constructor', 'hasOwnProperty'])(
+		'rejects the inherited name %s as a view, before a request',
+		async (view) => {
+			const fake = fakeFetch([{ body: { data: [] }, repeat: true }]);
+			await expect(testClient(fake.fetch).getArtistView('1', view as 'singles')).rejects.toBeInstanceOf(
+				TypeError,
+			);
+			expect(fake.calls).toHaveLength(0);
+		},
+	);
 });

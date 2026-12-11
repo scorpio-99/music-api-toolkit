@@ -486,4 +486,55 @@ describe('a per-call cache.ttlMs', () => {
 		await client.getAlbum('5001', { cache: { ttlMs: 0 } });
 		expect(fake.calls).toHaveLength(2);
 	});
+
+	it('governs the read too: an entry stored for longer is fetched again once older than ttlMs', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const fake = fakeFetch([{ body: page([album()]), repeat: true }]);
+		const client = testClient(fake.fetch);
+		await client.getAlbum('5001');
+		// 0: fetched although a six-hour entry was stored a moment ago.
+		await client.getAlbum('5001', { cache: { ttlMs: 0 } });
+		expect(fake.calls).toHaveLength(2);
+		// Inside its own lifetime the stored entry answers.
+		await client.getAlbum('5001', { cache: { ttlMs: 1000 } });
+		expect(fake.calls).toHaveLength(2);
+		vi.setSystemTime(Date.now() + 1000);
+		await client.getAlbum('5001', { cache: { ttlMs: 1000 } });
+		expect(fake.calls).toHaveLength(3);
+		// The default read still trusts the entry it stored.
+		await client.getAlbum('5001');
+		expect(fake.calls).toHaveLength(3);
+	});
+
+	it("is still a plain read for staleOnError 'reads' when it forces the fetch", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const onStale = vi.fn();
+		const fake = fakeFetch([{ body: page([album()]) }, { status: 500, repeat: true }]);
+		const client = testClient(fake.fetch, { staleOnError: 'reads', onStale, retry: { attempts: 1 } });
+		await client.getAlbum('5001');
+		vi.setSystemTime(Date.now() + 2000);
+		await expect(client.getAlbum('5001', { cache: { ttlMs: 1000 } })).resolves.toMatchObject({
+			id: '5001',
+		});
+		expect(onStale).toHaveBeenCalledTimes(1);
+		await expect(client.getAlbum('5001', { refresh: true })).rejects.toBeInstanceOf(AppleMusicError);
+	});
+});
+
+describe('apple-music cache: a remembered miss', () => {
+	it('lives no longer than the resource lifetime when that is shorter than notFoundMs', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-03-14T12:00:00Z'));
+		const fake = fakeFetch([{ status: 404, repeat: true }]);
+		const client = testClient(fake.fetch, { ttl: { albumMs: 1000 } });
+		await expect(client.getAlbum('1')).resolves.toBeNull();
+		vi.setSystemTime(Date.now() + 999);
+		await client.getAlbum('1');
+		expect(fake.calls).toHaveLength(1);
+		vi.setSystemTime(Date.now() + 2);
+		await client.getAlbum('1');
+		expect(fake.calls).toHaveLength(2);
+	});
 });

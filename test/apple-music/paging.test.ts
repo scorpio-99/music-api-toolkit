@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { APPLE_MUSIC_MAX_PAGES } from '../../src/apple-music/index';
+import { redactUrl } from '../../src/core/index';
 import { BASE, album, fakeFetch, musicVideo, page, playlist, song, testClient } from './fixtures';
 
 const albums = (from: number, count: number): ReturnType<typeof album>[] =>
@@ -104,12 +105,20 @@ describe('apple-music paging', () => {
 		expect(result.data).toHaveLength(2);
 	});
 
-	it('refuses a next href for another storefront', async () => {
-		const fake = fakeFetch([{ body: page(albums(1, 2), '/v1/catalog/fr/artists/1/albums?offset=2') }]);
-		await expect(testClient(fake.fetch).getArtistAlbums('1', { maxPages: 2 })).rejects.toBeInstanceOf(
-			TypeError,
-		);
+	it.each([
+		['another storefront', '/v1/catalog/fr/artists/1/albums?offset=2'],
+		['the storefront alone', '/v1/catalog/us?offset=2'],
+	])('ends the walk at a next href for %s, keeping the pages read and the next', async (_, next) => {
+		const fake = fakeFetch([{ body: page(albums(1, 2), next) }]);
+		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const result = await testClient(fake.fetch, { logger }).getArtistAlbums('1', { maxPages: 2 });
+		expect(result.data.map((entry) => entry.id)).toEqual(['1', '2']);
+		expect(result.next).toBe(next);
 		expect(fake.calls).toHaveLength(1);
+		expect(logger.warn).toHaveBeenCalledWith(
+			'apple-music: a `next` the walk cannot follow was not followed',
+			{ next: next.slice(0, next.indexOf('?')) },
+		);
 	});
 
 	it('caches every page as its own entry', async () => {
@@ -145,6 +154,26 @@ describe('apple-music paging: a next that must not be followed', () => {
 				relationships: { tracks: { data: ids.map((id) => song({ id })), next } },
 			},
 		]);
+
+	it('reads a follow-up page that answers 404 as a list that is not whole', async () => {
+		const logger = { debug: vi.fn(), warn: vi.fn() };
+		const fake = fakeFetch([
+			{ body: withTracks(tracksNext(1), '1') },
+			{ status: 404, body: { errors: [{ code: '40400', title: 'Not Found' }] } },
+		]);
+		const list = await testClient(fake.fetch, { logger }).getPlaylistTracks('pl.test0001');
+		expect(list).toMatchObject({ truncated: true, next: tracksNext(1) });
+		expect(list.data.map((track) => track.id)).toEqual(['1']);
+
+		const relationship = fakeFetch([
+			{ body: page(albums(1, 2), '/v1/catalog/us/artists/1/albums?offset=2') },
+			{ status: 404 },
+		]);
+		const result = await testClient(relationship.fetch).getArtistAlbums('1', { maxPages: 3 });
+		expect(result).toMatchObject({ next: '/v1/catalog/us/artists/1/albums?offset=2' });
+		expect(result.missing).toBeUndefined();
+		expect(result.data.map((entry) => entry.id)).toEqual(['1', '2']);
+	});
 
 	it('stops at a page whose next points to itself', async () => {
 		const logger = { debug: vi.fn(), warn: vi.fn() };
@@ -250,10 +279,10 @@ describe('apple-music paging: a next that must not be followed', () => {
 			`${BASE}/us/playlists/pl.test0001?include=tracks`,
 		]);
 		expect(fake.calls.every((call) => call.headers.Authorization === `Bearer ${TOKEN}`)).toBe(true);
-		expect(logger.warn).toHaveBeenCalledWith(
-			'apple-music: a `next` outside the API was not followed',
-			expect.anything(),
-		);
+		// Foreign text by definition: logged without its query and userinfo.
+		expect(logger.warn).toHaveBeenCalledWith('apple-music: a `next` outside the API was not followed', {
+			next: redactUrl(next),
+		});
 
 		const relationship = fakeFetch([
 			{ body: page(albums(1, 2), next) },

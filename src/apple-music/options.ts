@@ -16,6 +16,8 @@ export interface AppleMusicTokenRequest {
 }
 
 export interface AppleMusicUnauthorizedEvent {
+	/** The rejected token in full, so that the observer can tell which one it was: the event
+	 *  must not be logged as it stands. */
 	rejectedToken: string;
 	/** Path of the request that was rejected, without its query. */
 	path: string;
@@ -117,7 +119,9 @@ export const APPLE_MUSIC_DEFAULT_RETRY: Readonly<AppleMusicRetryPolicy> = Object
 export type AppleMusicBatchResource = 'songs' | 'albums' | 'music-videos' | 'artists' | 'playlists';
 
 /** Ids Apple accepts in ONE request, per resource type. Above it the API answers 400 with
- *  code 40010 ("Too Many Ids"). */
+ *  code 40010 ("Too Many Ids"). Unverified against the live API and against Apple's current
+ *  reference, `artists` and `playlists` above all: should their cap be lower than listed, a
+ *  default chunk above it answers 400 — pass a smaller `chunkSize`. */
 export const APPLE_MUSIC_ID_CAPS: Readonly<Record<AppleMusicBatchResource, number>> = Object.freeze({
 	songs: 300,
 	albums: 100,
@@ -216,7 +220,8 @@ export interface AppleMusicClientConfig {
 	 *  runs before the request takes a place in the queue, so a supplier that hangs holds up
 	 *  only the requests waiting for it; at the deadline each of them rejects with
 	 *  `TimeoutError` (a request that still holds a token inside the refresh margin goes out
-	 *  with that one instead) and the next request asks again. */
+	 *  with that one instead) and the next request asks again. A `recheck` is waited for by
+	 *  no request. */
 	tokenTimeoutMs?: number;
 	/** Repeats of a throttled or failing request; the fields named here replace their defaults
 	 *  (`APPLE_MUSIC_DEFAULT_RETRY`: 3 attempts, 500 ms base, 10 s ceiling). Bounded because
@@ -235,16 +240,23 @@ export interface AppleMusicClientConfig {
 	 *  Right for a supplier that SIGNS a token on demand.
 	 *
 	 *  `'supplier'`: the supplier does. It is asked again (`reason: 'recheck'`, or `'expiring'`
-	 *  inside the margin) whatever `exp` says, at most once a minute, one call shared by the
-	 *  requests that are waiting; between two asks the held token is used without a call. A
+	 *  inside the margin) whatever `exp` says, at most once a minute. A `recheck` is not waited
+	 *  for: the request that starts it goes out with the held token, and the answer is held
+	 *  for the requests after it (a token revoked in between costs one 401 and its renewal).
+	 *  An `expiring` ask is waited for, one call shared by the requests that are waiting. A
 	 *  failed ask keeps the held token. Right for a supplier that HANDS OUT a token it does not
 	 *  sign (a server endpoint, a remote configuration, a store another part of the app
-	 *  renews): such a source can replace or revoke a token long before its `exp`, and the
-	 *  supplier should answer from its own memory, because it is on the path of a request once
-	 *  a minute. */
+	 *  renews): such a source can replace or revoke a token long before its `exp`. */
 	tokenFreshness?: 'expiry' | 'supplier';
-	/** Default `'https://api.music.apple.com'`. For tests and proxies. */
+	/** Default `'https://api.music.apple.com'`. For tests and proxies: the developer token is
+	 *  sent to this host. `https://host[:port][/path]` only (core's `assertBaseUrl`): no other
+	 *  scheme, no user name or password, query or fragment, no `.`/`..` segment; anything else
+	 *  is a `ConfigError`. Trailing slashes are dropped. */
 	baseUrl?: string;
+	/** `true` also accepts `http://` for a loopback host (`localhost`, `127.x.x.x`, `[::1]`) as
+	 *  `baseUrl`, for a local test server; every other host needs `https://` whatever this says.
+	 *  Default `false`. */
+	allowLoopbackHttp?: boolean;
 }
 
 export interface AppleMusicReadOptions {
@@ -259,8 +271,10 @@ export interface AppleMusicReadOptions {
 	 *  `staleOnError: 'reads-and-refresh'` it resolves with that answer instead). */
 	refresh?: boolean;
 	/** `false`: this call neither reads nor writes the cache and shares no request in flight.
-	 *  `{ ttlMs }`: this call's own time to live, a finite number >= 0 (0: fetched, not stored);
-	 *  anything else throws `RangeError` before any request. */
+	 *  `{ ttlMs }`: this call's own time to live, a finite number >= 0, for the read as well as
+	 *  for the write: a stored answer older than `ttlMs` is fetched again, whatever lifetime it
+	 *  was stored with, and the answer is stored for `ttlMs` (0: always fetched, not stored;
+	 *  what was stored before stays). Anything else throws `RangeError` before any request. */
 	cache?: false | { ttlMs: number };
 }
 
