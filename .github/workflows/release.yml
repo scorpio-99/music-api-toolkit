@@ -1,0 +1,51 @@
+name: Release
+
+# A version tag publishes that commit to npm with a provenance attestation. The registry side
+# (a trusted publisher for this repository and this workflow file, environment `npm`) is set up
+# on npmjs.com; no token is stored here.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No dependency cache in the publishing job: what is published is built from a clean install.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: The tag names the package version
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json $version"
+            exit 1
+          fi
+      - name: An npm that publishes through a trusted publisher (11.5.1 or later)
+        run: |
+          if ! node -e "const [a, b, c] = process.argv[1].split('.').map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)" "$(npm --version)"; then
+            npm install --global npm@11
+          fi
+          npm --version
+      - run: npm ci
+      - run: npm run check
+      # `check` has built and verified this tree; the lifecycle scripts would only build and check
+      # it a second time.
+      - run: npm publish --provenance --access public --ignore-scripts
