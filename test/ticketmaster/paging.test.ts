@@ -123,6 +123,14 @@ describe('ticketmasterMaxPagesFor', () => {
 		expect(ticketmasterMaxPagesFor(150)).toBe(6);
 		expect(ticketmasterMaxPagesFor(1)).toBe(1000);
 	});
+
+	it('rounds down at sizes that do not divide 1000, and counts a size above 200 as 200', () => {
+		expect(ticketmasterMaxPagesFor(7)).toBe(142);
+		expect(ticketmasterMaxPagesFor(3)).toBe(333);
+		expect(ticketmasterMaxPagesFor(199)).toBe(5);
+		expect(ticketmasterMaxPagesFor(130)).toBe(7);
+		expect(ticketmasterMaxPagesFor(300)).toBe(5);
+	});
 });
 
 describe('the deep-paging cap in the client', () => {

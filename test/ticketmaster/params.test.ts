@@ -63,7 +63,7 @@ describe('date-time parameters', () => {
 		const built = eventParams({ attractionId: 'A1', upcomingOnly: true }, DEFAULTS);
 		expect(built.params.startDateTime).toBe('2027-01-10T12:00:00Z');
 		expect(built.keyParams.startDateTime).toBeUndefined();
-		expect(built.keyParams.upcomingOnly).toBe('1');
+		expect(built.keyParams['~upcoming']).toBe('1');
 
 		const later = eventParams(
 			{ attractionId: 'A1', upcomingOnly: true },
@@ -80,7 +80,7 @@ describe('date-time parameters', () => {
 		);
 		expect(built.params.startDateTime).toBe('2027-01-10T12:00:00Z');
 		expect(built.keyParams).toMatchObject({ startDateTime: '2027-01-10T12:00:00Z' });
-		expect(built.keyParams.upcomingOnly).toBeUndefined();
+		expect(built.keyParams['~upcoming']).toBeUndefined();
 	});
 });
 
@@ -384,7 +384,7 @@ describe('configuration in cache keys', () => {
 		expect(key).not.toContain('hunter');
 	});
 
-	it('keeps a configured base URL credential out of every key the client asks for', async () => {
+	it('puts a configured base URL into every key the client asks for, and never the key', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(NOW);
 		try {
@@ -392,7 +392,7 @@ describe('configuration in cache keys', () => {
 			const fetch = vi.fn(async () => respond(200, eventsBody([rawEvent()])));
 			const client = createTicketmasterClient({
 				apiKey: 'synthetic-key',
-				baseUrl: 'https://user:hunter2@proxy.example/tm',
+				baseUrl: 'https://proxy.example/tm',
 				fetch,
 				cache: recorded.cache,
 				rateLimit: { maxPerSecond: 500, minSpacingMs: 0 },
@@ -401,10 +401,67 @@ describe('configuration in cache keys', () => {
 			await settle(client.countEventsByVenue(['V1']));
 			expect(recorded.keys.length).toBeGreaterThanOrEqual(2);
 			for (const key of recorded.keys) {
-				expect(key).toContain('~base=');
-				expect(key).not.toContain('hunter2');
+				expect(key).toContain(`~base=${encodeURIComponent('https://proxy.example/tm')}`);
 				expect(key).not.toContain('synthetic-key');
 			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('refuses a base URL that carries a credential, so none can reach a key or a request', () => {
+		expect(() =>
+			createTicketmasterClient({
+				apiKey: 'synthetic-key',
+				baseUrl: 'https://user:hunter2@proxy.example/tm',
+			}),
+		).toThrow(/user name or password/);
+	});
+});
+
+describe('what the image selection key holds', () => {
+	it("tells outOfBand 'none' from 'nearest': two clients on one cache keep their own answers", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(NOW);
+		try {
+			const recorded = recordingCache();
+			const images = [{ url: 'https://img.example/w640.jpg', width: 640, height: 360 }];
+			const fetch = vi.fn(async () => respond(200, rawEvent({ images })));
+			const common = { apiKey: 'synthetic-key', fetch, cache: recorded.cache };
+			const nearest = createTicketmasterClient({ ...common, images: [{ maxWidth: 300 }] });
+			const none = createTicketmasterClient({
+				...common,
+				images: [{ maxWidth: 300, outOfBand: 'none' }],
+			});
+			expect((await settle(nearest.getEvent('E1')))?.images).toHaveLength(1);
+			expect((await settle(none.getEvent('E1')))?.images).toHaveLength(0);
+			expect(fetch).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe('the key parts the client writes itself', () => {
+	it('cannot be posed by an extra parameter', () => {
+		expect(() => eventParams({ venueId: 'V1', extra: { '~upcoming': '1' } }, DEFAULTS)).toThrow(
+			TypeError,
+		);
+		expect(() => eventParams({ venueId: 'V1', extra: { ' ~images': 'all' } }, DEFAULTS)).toThrow(
+			TypeError,
+		);
+	});
+
+	it('keep an upcoming list and one with an extra parameter of the same name apart', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(NOW);
+		try {
+			const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent()])));
+			await settle(client.listEvents({ venueId: 'V1', upcomingOnly: true }));
+			await settle(client.listEvents({ venueId: 'V1', extra: { upcomingOnly: '1' } }));
+			await settle(client.listEvents({ venueId: 'V1' }, { maxItems: 100 }));
+			await settle(client.listEvents({ venueId: 'V1', extra: { maxItems: '100' } }));
+			expect(calls).toHaveLength(4);
 		} finally {
 			vi.useRealTimers();
 		}

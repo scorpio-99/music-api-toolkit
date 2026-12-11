@@ -467,3 +467,91 @@ describe('mbidsOf and attractions', () => {
 		});
 	});
 });
+
+describe('what the transform refuses to carry', () => {
+	it('drops a MusicBrainz id that is no UUID, and finds none in a longer hex run', () => {
+		expect(mbidsOf({ musicbrainz: [{ id: 'not-a-uuid' }] })).toEqual([]);
+		expect(mbidsOf({ musicbrainz: [{ id: 42 } as never] })).toEqual([]);
+		expect(
+			mbidsOf({ musicbrainz: [{ url: `https://musicbrainz.org/artist/${'a'.repeat(40)}` }] }),
+		).toEqual([]);
+		expect(mbidsOf({ musicbrainz: [{ url: `https://musicbrainz.org/artist/0${MBID}` }] })).toEqual([]);
+	});
+
+	it('reads an id written in capitals as the same id', () => {
+		expect(mbidsOf({ musicbrainz: [{ id: MBID.toUpperCase() }] })).toEqual([MBID]);
+		expect(MBID).toMatch(/[a-f]/);
+	});
+
+	it('drops coordinates that are not a number in range', () => {
+		const venue = (latitude: string, longitude: string) =>
+			toTicketmasterVenue(rawVenue({ location: { latitude, longitude } }));
+		expect(venue('999abc', '13.4').latitude).toBeUndefined();
+		expect(venue('52.5abc', '13.4').latitude).toBeUndefined();
+		expect(venue('95', '13.4').latitude).toBeUndefined();
+		expect(venue('52.5', '-181').longitude).toBeUndefined();
+		expect(venue(' 52.5 ', '13.4')).toMatchObject({ latitude: 52.5, longitude: 13.4 });
+	});
+
+	it('gives a venue or an attraction without a string id the empty id, never a number', () => {
+		expect(toTicketmasterVenue({} as never).id).toBe('');
+		expect(toTicketmasterAttraction(rawAttraction({ id: 7 as never })).id).toBe('');
+	});
+
+	it('keeps only http and https links', () => {
+		const event = toTicketmasterEvent(
+			rawEvent({
+				url: 'javascript:alert(1)',
+				images: [
+					{ url: 'data:image/png;base64,AAAA', width: 640 },
+					{ url: 'https://img.example/ok.jpg', width: 640 },
+				],
+				seatmap: { staticUrl: 'file:///etc/passwd' },
+				attractions: [
+					rawAttraction({
+						url: 'javascript:void(0)',
+						externalLinks: {
+							homepage: [{ url: 'javascript:alert(1)' }, { url: 'http://novalark.example' }],
+						},
+					}),
+				],
+				venue: rawVenue({ url: 'vbscript:x' }),
+			}),
+		);
+		expect(event.url).toBeUndefined();
+		expect(event.images.map((image) => image.url)).toEqual(['https://img.example/ok.jpg']);
+		expect(event.seatmapUrl).toBeUndefined();
+		expect(event.attractions[0]?.url).toBeUndefined();
+		expect(event.venue?.url).toBeUndefined();
+
+		const attraction = toTicketmasterAttraction(
+			rawAttraction({
+				url: 'javascript:void(0)',
+				externalLinks: {
+					homepage: [{ url: 'javascript:alert(1)' }, { url: 'http://novalark.example' }],
+				},
+			}),
+		);
+		expect(attraction.url).toBeUndefined();
+		expect(attraction.externalLinks).toEqual({ homepage: ['http://novalark.example'] });
+	});
+
+	it('keeps a link group named __proto__ as data, without touching the prototype', () => {
+		const externalLinks = JSON.parse(
+			'{"__proto__":[{"url":"https://a.example"}],"homepage":[{"url":"https://b.example"}]}',
+		) as TicketmasterRawExternalLinks;
+		const attraction = toTicketmasterAttraction(rawAttraction({ externalLinks }));
+		expect(Object.getPrototypeOf(attraction.externalLinks)).toBe(Object.prototype);
+		expect(Object.getOwnPropertyDescriptor(attraction.externalLinks, '__proto__')?.value).toEqual([
+			'https://a.example',
+		]);
+		expect(attraction.externalLinks?.homepage).toEqual(['https://b.example']);
+	});
+
+	it('ignores a link group that is not a list', () => {
+		const attraction = toTicketmasterAttraction(
+			rawAttraction({ externalLinks: { homepage: 'https://a.example' } as never }),
+		);
+		expect(attraction.externalLinks).toBeUndefined();
+	});
+});

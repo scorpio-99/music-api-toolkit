@@ -486,7 +486,7 @@ describe('countEventsByVenue: what is counted', () => {
 		await settle(client.countEventsByVenue(['V1']));
 		expect(calls[0]?.params.get('startDateTime')).toBe('2027-01-10T12:00:00Z');
 		expect(calls[0]?.params.get('sort')).toBe('date,asc');
-		expect(recorded.keys[0]).toContain('upcomingOnly=1');
+		expect(recorded.keys[0]).toContain('~upcoming=1');
 		expect(recorded.keys[0]).not.toContain('startDateTime');
 	});
 
@@ -661,5 +661,82 @@ describe('error classes', () => {
 		expect(paging).toBeInstanceOf(TicketmasterDeepPagingError);
 		expect(paging).toMatchObject({ size: 200, page: 5 });
 		expect(paging.message).toContain('page 5 at size 200');
+	});
+});
+
+describe('maxItems on the attraction path', () => {
+	it('asks for that many events, as listEvents does, and returns no more', async () => {
+		const { client, calls } = testClient(({ params }) =>
+			respond(200, eventsBody(page('E', Number(params.get('size'))), 300)),
+		);
+		const list = await settle(client.getEventsByAttraction('A1', { maxItems: 5 }));
+		expect(calls[0]?.params.get('size')).toBe('5');
+		expect(list.events).toHaveLength(5);
+		expect(list.truncated).toBe(true);
+
+		const viaArtist = await settle(
+			client.getEventsForArtist({ name: 'Nova Lark', attractionId: 'A2' }, { maxItems: 5 }),
+		);
+		expect(calls.at(-1)?.params.get('size')).toBe('5');
+		expect(viaArtist.events).toHaveLength(5);
+	});
+});
+
+describe('total of an attraction list', () => {
+	it('is the total of the one request for 50 ids or fewer', async () => {
+		const { client } = testClient(() => respond(200, eventsBody([rawEvent()], 1)));
+		expect((await settle(client.getEventsByAttraction(manyIds(50)))).total).toBe(1);
+	});
+
+	it('is left out across several requests, whose totals overlap', async () => {
+		// The same event belongs to attractions in both requests: their totals add up to 2.
+		const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent({ id: 'SHARED' })], 1)));
+		const list = await settle(client.getEventsByAttraction(manyIds(60)));
+		expect(calls).toHaveLength(2);
+		expect(list.events.map((entry) => entry.id)).toEqual(['SHARED']);
+		expect(list.total).toBeUndefined();
+	});
+});
+
+describe('a page with a record that is not an object', () => {
+	it('still counts as a full page: the next page is read', async () => {
+		const full = [...page('P0-', 99), null] as unknown as TicketmasterRawEvent[];
+		const { client, calls } = testClient(({ params }) =>
+			params.get('page') === null
+				? respond(200, eventsBody(full))
+				: respond(200, eventsBody(page('P1-', 3))),
+		);
+		const list = await settle(client.listEvents({ venueId: 'V1' }));
+		expect(calls).toHaveLength(2);
+		expect(list.events).toHaveLength(102);
+		expect(list.truncated).toBe(false);
+	});
+});
+
+describe('countEventsByVenue: an event at several venues', () => {
+	it('is credited to every asked venue it names, as getEventsByVenue would list it there', async () => {
+		const shared = rawEvent({ id: 'E1' });
+		shared._embedded = { ...shared._embedded, venues: [rawVenue({ id: 'VA' }), rawVenue({ id: 'VB' })] };
+		const { client } = testClient(() => respond(200, eventsBody([shared])));
+		const { counts } = await settle(client.countEventsByVenue(['VA', 'VB', 'VC']));
+		expect(counts).toEqual({ VA: 1, VB: 1, VC: 0 });
+	});
+
+	it('answers exactly the asked ids, whatever ids the response names', async () => {
+		const odd = rawEvent({ id: 'E1' });
+		odd._embedded = {
+			...odd._embedded,
+			venues: [
+				rawVenue({ id: 'constructor' }),
+				rawVenue({ id: 'toString' }),
+				rawVenue({ id: '__proto__' }),
+			],
+		};
+		const { client } = testClient(() => respond(200, eventsBody([odd])));
+		const { counts } = await settle(client.countEventsByVenue(['V1', '__proto__']));
+		expect(Object.keys(counts).sort()).toEqual(['V1', '__proto__']);
+		expect(Object.getPrototypeOf(counts)).toBe(Object.prototype);
+		expect(Object.getOwnPropertyDescriptor(counts, '__proto__')?.value).toBe(1);
+		expect(Object.hasOwn(counts, 'constructor')).toBe(false);
 	});
 });

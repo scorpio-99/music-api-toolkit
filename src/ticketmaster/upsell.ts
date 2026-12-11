@@ -1,32 +1,55 @@
+import { foldName } from '../core/index';
 import { eventLocalDay } from './dates';
 import type { TicketmasterCollapseUpsellOptions, TicketmasterEvent, TicketmasterEventPackage } from './model';
+import { hasWordCharacter, patternMatches, wordIndexOf } from './words';
 
 // Upsell listings (VIP packages, box seats, premium lounges, fast track, shuttle buses,
 // parking) are published as separate sibling EVENTS next to the standard ticket, often with
-// the package as the first attraction. The patterns below are naming habits observed in
-// listings, not API contract; both can be replaced.
+// the package as the first attraction. The patterns below are ENGLISH naming habits observed
+// in listings, a starting selection and not API contract; both can be replaced. With
+// listings billed in another language ("Carré Or", "Pack") they find nothing, and nothing is
+// folded: the safe side.
 
-/** Names an upsell listing carries. */
+/** Names an upsell listing carries (English naming habits; see above). */
 export const TICKETMASTER_UPSELL_PATTERN =
 	/\b(vip|box[ -]?seats?|premium|platinum|packages?|comfort seats?|vinyl room|lounge|suites?|upgrades?|hospitality|meet\s*&\s*greet|ticket not includ\w*|not incl|fast[ -]?track|shuttle\w*|parking)\b/i;
 
 /** Listings that are never a standalone ticket: lounge access, shuttle, parking, anything
- *  billed as "ticket not included". */
+ *  billed as "ticket not included" (English naming habits, like the upsell pattern). */
 export const TICKETMASTER_ADDON_PATTERN =
 	/\b(vinyl room|shuttle\w*|parking|ticket not includ\w*|not incl)\b/i;
 
-/** `test` on a caller's pattern: one with the `g` or `y` flag keeps a position between calls. */
-function matches(pattern: RegExp, text: string): boolean {
-	pattern.lastIndex = 0;
-	return pattern.test(text);
+const matches = patternMatches;
+
+/** The parts of a billed name: split at `|`, at a dash between spaces, and around
+ *  parentheses and brackets. A colon does not split ("Bach: Orchestral Suites" is a title). */
+function billingSegments(name: string): string[] {
+	return name
+		.split(/\s+[-\u2013\u2014]\s+|\||[()[\]]/)
+		.map((part) => part.trim())
+		.filter((part) => part !== '');
 }
 
-/** Whether an event name marks an upsell listing. */
+/** `pattern` with the `g` flag, for removing every match. */
+function globalOf(pattern: RegExp): RegExp {
+	return pattern.flags.includes('g') ? pattern : new RegExp(pattern.source, `${pattern.flags}g`);
+}
+
+/**
+ * Whether an event name bills an upsell: the marker stands in a billing segment of its own
+ * ("Nova Lark | VIP Packages", "Box Seats - Nova Lark", "Backstage Tour (Ticket not
+ * included)"), or the name is nothing but marker words ("VIP Packages"). A marker inside a
+ * title is not enough: "Bach: Orchestral Suites" and "Premium Sake Night with DJ Suite" are
+ * concerts, and a concert taken for an upsell is folded away or flagged.
+ */
 export function isTicketmasterUpsellName(
 	name: string,
 	pattern: RegExp = TICKETMASTER_UPSELL_PATTERN,
 ): boolean {
-	return matches(pattern, name);
+	if (!matches(pattern, name)) return false;
+	const segments = billingSegments(name);
+	if (segments.length > 1 && segments.some((segment) => matches(pattern, segment))) return true;
+	return !hasWordCharacter(name.replace(globalOf(pattern), ''));
 }
 
 // A venue the API sends without a name is known by its address line only; an add-on's place
@@ -64,8 +87,9 @@ export function ticketmasterPackageLabel(
 }
 
 // Day + city, not venue id: an add-on lives at a sibling venue of the arena and would never
-// meet its standard event by venue id. The VENUE day, because a show and its add-on can
-// straddle 00:00 UTC. An undated event has no key and is never grouped.
+// meet its standard event by venue id. The venue day where the API sends it (`localDate`;
+// else the UTC day of the instant), because a show and its add-on can straddle 00:00 UTC. An
+// undated event has no key and is never grouped.
 function groupKey(event: TicketmasterEvent): string | undefined {
 	if (event.start.dateUndetermined) return undefined;
 	const day = eventLocalDay(event);
@@ -74,28 +98,82 @@ function groupKey(event: TicketmasterEvent): string | undefined {
 }
 
 function attractionNames(event: TicketmasterEvent): string[] {
-	return event.attractions.map((attraction) => attraction.name.toLowerCase());
+	return event.attractions.map((attraction) => foldName(attraction.name));
+}
+
+/** Whether `name` holds `part` as whole words (after the fold). */
+function mentions(name: string, part: string): boolean {
+	return wordIndexOf(foldName(name), foldName(part)) !== -1;
 }
 
 // Day and city are given by the group; what is left is the artist. The upsell's own first
 // attraction is not trusted (it is frequently the package itself), so the two must share ANY
-// attraction, or the upsell's billed name must mention the standard's first attraction.
-// Listings without any lineup on either side (a club night) have only their titles: the
-// upsell's must contain the standard's.
+// attraction, or the upsell's billed name must name the standard's first attraction as whole
+// words. Listings without any lineup on either side (a club night) have only their titles:
+// the upsell's must hold the standard's.
 function belongsTo(upsell: TicketmasterEvent, standard: TicketmasterEvent): boolean {
 	if (upsell.attractions.length === 0 && standard.attractions.length === 0) {
-		const title = standard.name.trim().toLowerCase();
-		return title !== '' && upsell.name.toLowerCase().includes(title);
+		return mentions(upsell.name, standard.name);
 	}
 	const standardActs = new Set(attractionNames(standard));
 	if (attractionNames(upsell).some((name) => standardActs.has(name))) return true;
-	const headliner = standard.attractions[0]?.name.toLowerCase();
-	return headliner !== undefined && headliner !== '' && upsell.name.toLowerCase().includes(headliner);
+	const headliner = standard.attractions[0]?.name;
+	return headliner !== undefined && mentions(upsell.name, headliner);
+}
+
+/** How well `standard` fits `upsell` among several standards it belongs to: the same venue
+ *  first, then the same start time, then the longest title the upsell's name holds (an early
+ *  and a late show of one act on one day). */
+function fit(upsell: TicketmasterEvent, standard: TicketmasterEvent): [number, number, number] {
+	const sameVenue = upsell.venue?.id !== undefined && upsell.venue.id === standard.venue?.id;
+	const sameTime =
+		upsell.start.localTime !== undefined && upsell.start.localTime === standard.start.localTime;
+	const title = foldName(standard.name);
+	return [sameVenue ? 1 : 0, sameTime ? 1 : 0, mentions(upsell.name, title) ? title.length : 0];
+}
+
+/** The standard `upsell` is folded onto, or `undefined`. */
+function standardOf(
+	upsell: TicketmasterEvent,
+	group: readonly TicketmasterEvent[],
+): TicketmasterEvent | undefined {
+	let best: TicketmasterEvent | undefined;
+	let bestFit: [number, number, number] = [-1, -1, -1];
+	for (const standard of group) {
+		if (!belongsTo(upsell, standard)) continue;
+		const candidate = fit(upsell, standard);
+		const better = candidate.findIndex((value, index) => value !== bestFit[index]);
+		if (better !== -1 && (candidate[better] ?? 0) > (bestFit[better] ?? 0)) {
+			best = standard;
+			bestFit = candidate;
+		}
+	}
+	return best;
+}
+
+/** An upsell listing: a name with a marker that is billed as one (`isTicketmasterUpsellName`),
+ *  or whose lineup holds a package ("Northgate Premium") NEXT TO an act (a lineup of one act
+ *  whose name happens to hold a marker word is that act's concert), or that is a pure add-on
+ *  ("Lounge Access" at the lounge's own venue). */
+function isUpsell(event: TicketmasterEvent, upsellPattern: RegExp, addOnPattern: RegExp): boolean {
+	if (!matches(upsellPattern, event.name)) return false;
+	const packagesInLineup = event.attractions.filter((attraction) =>
+		matches(upsellPattern, attraction.name),
+	).length;
+	return (
+		isTicketmasterUpsellName(event.name, upsellPattern) ||
+		(packagesInLineup > 0 && packagesInLineup < event.attractions.length) ||
+		isPureAddOn(event, addOnPattern)
+	);
 }
 
 /**
  * Folds upsell listings onto the standard event of the same show (same venue day, same city,
- * same artist) as `packages`.
+ * same artist) as `packages`. A listing is an upsell when its name carries the marker and
+ * either BILLS it (`isTicketmasterUpsellName`: in a segment of its own, or nothing but marker
+ * words), or an entry of its lineup is a package, or it is a pure add-on; a marker word inside
+ * a title alone ("Orchestral Suites") makes no upsell. Of several standards of the show the one at
+ * the same venue, then at the same start time, then with the title the listing names wins.
  *
  * - An upsell without a standard sibling SURVIVES, flagged `isPackageListing`: usually the
  *   standard sale sold out and was delisted, and this is the only listing left of a real show.
@@ -124,7 +202,7 @@ export function collapseTicketmasterUpsells(
 		const key = groupKey(event);
 		keys.set(event, key);
 		if (key === undefined) continue;
-		if (matches(upsellPattern, event.name)) {
+		if (isUpsell(event, upsellPattern, addOnPattern)) {
 			upsells.add(event);
 			continue;
 		}
@@ -141,7 +219,7 @@ export function collapseTicketmasterUpsells(
 			continue;
 		}
 		const group = standardsByGroup.get(keys.get(event) ?? '') ?? [];
-		const standard = group.find((candidate) => belongsTo(event, candidate));
+		const standard = standardOf(event, group);
 		if (standard === undefined) {
 			if (dropOrphanAddOns && isPureAddOn(event, addOnPattern)) continue;
 			survivors.push(event.isPackageListing === true ? event : { ...event, isPackageListing: true });

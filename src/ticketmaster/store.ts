@@ -1,4 +1,4 @@
-import { HttpError, neverStale, staleOnErrorCovers } from '../core/index';
+import { HttpError, deepFreeze, neverStale, staleOnErrorCovers } from '../core/index';
 import type { Cache, StaleOnError } from '../core/index';
 import { createLru } from './lru';
 import type { TicketmasterStaleEvent, TicketmasterStaleKind } from './model';
@@ -142,7 +142,9 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 			ttlMs,
 			async () => {
 				try {
-					const result = await fetcher();
+					// Frozen before the cache keeps it (core's `deepFreeze` rule): every later
+					// reader shares the object, so none may change it.
+					const result = deepFreeze(await fetcher());
 					fetched = true;
 					return result;
 				} catch (error) {
@@ -166,7 +168,8 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 				quotaBound: true,
 			},
 		);
-		const outcome: Outcome<T> = { value, fromNetwork: fetched };
+		// And frozen as read back: an injected cache may hand out a copy of its own.
+		const outcome: Outcome<T> = { value: deepFreeze(value), fromNetwork: fetched };
 		if (failure !== undefined) outcome.answeredFailure = failure;
 		// A read the cache resolved without a fetched value after asking whether a copy may
 		// answer a failure IS such an answer: the request that just failed, or one the cache
@@ -219,7 +222,7 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 		const running = flights.get(key);
 		if (running !== undefined) return running.promise as Promise<StoreResult<T>>;
 		return start(key, true, async () => {
-			const value = await fetcher();
+			const value = deepFreeze(await fetcher());
 			if (ttlMs > 0) memo.set(key, { value, expiresAt: now() + ttlMs });
 			return { value, fromNetwork: true };
 		});

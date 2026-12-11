@@ -372,6 +372,50 @@ describe('a stored copy answering a failure', () => {
 		await expect(settle(short.client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
 	});
 
+	it('never answers a plain read past its TTL from a stored copy with maxStaleMs: 0', async () => {
+		const { client } = testClient(
+			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
+			{ retry: { attempts: 1 }, ttl: { maxStaleMs: 0 } },
+		);
+		await settle(client.getEventsByVenue('V1'));
+		vi.setSystemTime(NOW + 3 * HOUR + 1000);
+		await expect(settle(client.getEventsByVenue('V1'))).rejects.toMatchObject({ status: 500 });
+
+		vi.setSystemTime(NOW);
+		const stale = testClient(
+			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
+			{
+				retry: { attempts: 1 },
+			},
+		);
+		await settle(stale.client.getEventsByVenue('V1'));
+		vi.setSystemTime(NOW + 3 * HOUR + 1000);
+		expect((await settle(stale.client.getEventsByVenue('V1'))).events).toHaveLength(1);
+	});
+
+	it('never answers a failed resolve with a stored empty candidate list, inside maxStaleMs too', async () => {
+		const { client } = testClient(
+			firstThen(respond(200, attractionsBody([])), () => respond(500, {})),
+			{ retry: { attempts: 1 }, ttl: { attractionMissMs: HOUR } },
+		);
+		expect(await settle(client.resolveAttraction({ name: 'Nova Lark' }))).toBeNull();
+		vi.setSystemTime(NOW + 2 * HOUR);
+		await expect(settle(client.resolveAttraction({ name: 'Nova Lark' }))).rejects.toMatchObject({
+			status: 500,
+		});
+
+		vi.setSystemTime(NOW);
+		const filled = testClient(
+			firstThen(respond(200, attractionsBody([rawAttraction()])), () => respond(500, {})),
+			{ retry: { attempts: 1 }, ttl: { attractionCandidatesMs: HOUR } },
+		);
+		await settle(filled.client.resolveAttraction({ name: 'Nova Lark' }));
+		vi.setSystemTime(NOW + 2 * HOUR);
+		expect((await settle(filled.client.resolveAttraction({ name: 'Nova Lark' })))?.attraction.id).toBe(
+			'A1',
+		);
+	});
+
 	it('never answers from a stored copy with maxStaleMs: 0', async () => {
 		const { client } = testClient(
 			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
@@ -729,6 +773,8 @@ describe('TTL configuration', () => {
 			[2000, () => client.getVenue('V1')],
 			[3000, () => client.resolveAttraction({ name: 'Nova Lark', mbid: MBID })],
 			[4000, () => client.searchVenues('arena')],
+			[2000, () => client.getAttraction('A1')],
+			[4000, () => client.searchAttractions('nova')],
 		];
 		for (const [ttl, read] of reads) {
 			vi.setSystemTime(NOW);

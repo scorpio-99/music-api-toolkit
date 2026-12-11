@@ -4,29 +4,14 @@ import type {
 	TicketmasterAttractionSearchOptions,
 	TicketmasterReadOptions,
 	TicketmasterPage,
-	TicketmasterPageInfo,
 } from './model';
-import { assertPageAllowed, clampPageSize } from './paging';
+import { assertPageAllowed, clampPageSize, pageInfo } from './paging';
+import { resourceId } from './params';
 import type { TicketmasterParams } from './params';
-import type { TicketmasterRawAttraction, TicketmasterRawCollection, TicketmasterRawPage } from './raw';
+import type { TicketmasterRawAttraction, TicketmasterRawCollection } from './raw';
 import { toTicketmasterAttraction } from './transform';
 
 const SEARCH_PAGE_SIZE = 20;
-
-/** The `page` object of a collection, or one built from what was read when the API sent none. */
-export function pageInfo(
-	page: TicketmasterRawPage | undefined,
-	size: number,
-	number: number,
-	count: number,
-): TicketmasterPageInfo {
-	return {
-		size: page?.size ?? size,
-		number: page?.number ?? number,
-		totalElements: page?.totalElements ?? count,
-		totalPages: page?.totalPages ?? (count > 0 ? number + 1 : 0),
-	};
-}
 
 export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 	const { config, transport, store, keys } = context;
@@ -39,6 +24,7 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 		const number = options?.page ?? 0;
 		assertPageAllowed(size, number);
 		const params: TicketmasterParams = { locale: config.locale };
+		if (typeof keyword !== 'string') throw new TypeError('ticketmaster: the keyword must be a string.');
 		const segmentId = options?.segmentId === undefined ? config.segmentId : options.segmentId;
 		if (segmentId !== null && segmentId !== '') params.segmentId = segmentId;
 		params.keyword = keyword.trim();
@@ -70,12 +56,13 @@ export function createTicketmasterAttractionsApi(context: TicketmasterContext) {
 		id: string,
 		options?: TicketmasterReadOptions,
 	): Promise<TicketmasterAttraction | null> {
+		const attractionId = resourceId(id);
 		const { value } = await store.cached<TicketmasterAttraction | null>(
-			keys.imageKey('attraction', { id, locale: config.locale }),
+			keys.imageKey('attraction', { id: attractionId, locale: config.locale }),
 			config.ttl.venuesMs,
 			async () => {
 				const data = (await transport.get(
-					`/attractions/${encodeURIComponent(id)}.json`,
+					`/attractions/${encodeURIComponent(attractionId)}.json`,
 					{ locale: config.locale },
 					{ priority: options?.priority, retry: options?.retry, goneIsNull: true },
 				)) as TicketmasterRawAttraction | null;

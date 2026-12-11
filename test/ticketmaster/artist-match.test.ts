@@ -922,7 +922,7 @@ describe('the keyword fallback: upcomingOnly and maxItems', () => {
 		expect(calls.at(-1)?.params.get('startDateTime')).toBe('2027-01-10T12:00:00Z');
 		// The key holds the flag, never the instant.
 		const key = recorded.keys.find((entry) => entry.includes('artist-keyword-events'));
-		expect(key).toContain('upcomingOnly=1');
+		expect(key).toContain('~upcoming=1');
 		expect(key).not.toContain('startDateTime');
 	});
 
@@ -1026,5 +1026,82 @@ describe('genreRules', () => {
 				JSON.stringify(genreRules),
 			).toThrow(ConfigError);
 		}
+	});
+});
+
+describe('the keyword fallback: scope', () => {
+	it('applies the radius AND the country, as the attraction path sends both', async () => {
+		const events = [
+			rawEvent({
+				id: 'PARIS',
+				venue: rawVenue({
+					id: 'V1',
+					location: { latitude: '48.86', longitude: '2.35' },
+					country: { name: 'France', countryCode: 'FR' },
+				}),
+			}),
+			rawEvent({
+				id: 'STRASBOURG-DE-LISTED',
+				venue: rawVenue({
+					id: 'V2',
+					location: { latitude: '48.86', longitude: '2.36' },
+					country: { name: 'Germany', countryCode: 'DE' },
+				}),
+			}),
+		];
+		const { client } = testClient(router([], events));
+		const near = { latitude: 48.86, longitude: 2.35, radius: 20 };
+		const result = await settle(
+			client.getEventsForArtist({ name: 'Nova Lark' }, { near, countryCode: 'de' }),
+		);
+		expect(result.events.map((entry) => entry.id)).toEqual(['STRASBOURG-DE-LISTED']);
+	});
+});
+
+describe('a genre source that breaks its contract', () => {
+	it('that answers synchronously with an array is used like a promise of it', async () => {
+		const getArtistGenres = vi.fn(() => ['Jazz'] as unknown as Promise<string[]>);
+		const { client } = testClient(
+			router([candidate('A1', 'Nova', { classifications: genre('Metal') })]),
+			{ getArtistGenres },
+		);
+		expect(await settle(client.resolveAttraction({ name: 'Nova' }))).toBeNull();
+		expect(getArtistGenres).toHaveBeenCalledTimes(1);
+	});
+
+	it('that throws synchronously rejects the resolve, and is best effort in the fallback', async () => {
+		const getArtistGenres = vi.fn((): Promise<string[]> => {
+			throw new Error('genre source down');
+		});
+		const resolve = testClient(router([candidate('A1', 'Nova Lark')]), { getArtistGenres });
+		await expect(settle(resolve.client.resolveAttraction({ name: 'Nova' }))).rejects.toThrow(
+			'genre source down',
+		);
+
+		const fallback = testClient(router([], [rawEvent()]), { getArtistGenres });
+		const result = await settle(fallback.client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect(result.source).toBe('keyword');
+		expect(result.events).toHaveLength(1);
+	});
+
+	it('that answers something other than a list counts as no genres', async () => {
+		const getArtistGenres = vi.fn(async () => 'Jazz' as unknown as string[]);
+		const { client } = testClient(
+			router([candidate('A1', 'Nova', { classifications: genre('Metal') })]),
+			{ getArtistGenres },
+		);
+		expect((await settle(client.resolveAttraction({ name: 'Nova' })))?.attraction.id).toBe('A1');
+	});
+});
+
+describe('MusicBrainz ids with hex letters', () => {
+	it('match whatever the case the artist reference writes them in', () => {
+		const all = attractions(
+			candidate('A1', 'Someone Else', { externalLinks: { musicbrainz: [{ id: MBID }] } }),
+			candidate('A2', 'Nova Lark', { upcomingEvents: { _total: 90 } }),
+		);
+		expect(
+			matchTicketmasterAttraction(all, { name: 'Nova Lark', mbid: MBID.toUpperCase() }, []),
+		).toMatchObject({ matchedBy: 'musicbrainz', attraction: { id: 'A1' } });
 	});
 });

@@ -16,22 +16,21 @@ import type {
 	TicketmasterEvent,
 } from './model';
 import { maxItemsOf } from './paging';
-import { formatTicketmasterDateTime } from './params';
+import { assertGeoCircle, countryCodeOf, formatTicketmasterDateTime } from './params';
 import type { TicketmasterParams } from './params';
 import type { TicketmasterRawAttraction, TicketmasterRawCollection } from './raw';
 import type { StoreResult } from './store';
 import { toTicketmasterAttraction } from './transform';
+import { TICKETMASTER_TRIBUTE_PATTERN, isTicketmasterTributeAct } from './tribute';
+import { wordIndexOf } from './words';
 
 /** Candidates per resolve. Not 10: the window must hold the original behind every tribute
  *  act billing its name, or not even the identity match can find it. A bigger page costs the
  *  same one request. */
 const CANDIDATE_PAGE_SIZE = 50;
 
-/** Names a tribute or cover act carries. */
-const TRIBUTE_PATTERN =
-	/\b(?:tribut\w*|hommage|homage|cover\s?band|the music of|celebrating|celebration of|salute to|in the style of|experience)\b/i;
-
-const MBID_PATTERN = /^[0-9a-f-]{36}$/i;
+/** A MusicBrainz id: a UUID in its 8-4-4-4-12 form. */
+const MBID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** What the keyword fallback stores per name. */
 interface KeywordEvents {
@@ -53,16 +52,10 @@ export function isSameTicketmasterArtistName(attractionName: string, artistName:
 	return attraction === artist || attraction === `the ${artist}` || artist === `the ${attraction}`;
 }
 
-/** A tribute or cover act of `artistName`: its name carries a tribute marker and the asking
- *  artist's own name does not (an act really named "… Experience" still resolves to itself). */
-export function isTicketmasterTributeAct(attractionName: string, artistName: string): boolean {
-	return TRIBUTE_PATTERN.test(attractionName) && !TRIBUTE_PATTERN.test(artistName);
-}
-
 /** The artist's MusicBrainz id, lower-case; `null` for a missing or malformed one (ignored,
  *  not an error). */
 function mbidOf(artist: TicketmasterArtistRef): string | null {
-	const mbid = artist.mbid?.trim();
+	const mbid = typeof artist.mbid === 'string' ? artist.mbid.trim() : undefined;
 	return mbid !== undefined && MBID_PATTERN.test(mbid) ? mbid.toLowerCase() : null;
 }
 
@@ -71,14 +64,17 @@ function hasId(candidate: TicketmasterAttraction): boolean {
 	return typeof candidate.id === 'string' && candidate.id !== '';
 }
 
+/** The artist's name as whole words of the candidate's name: at its start (`name-prefix`) or
+ *  anywhere else (`name-contains`). Whole words, so "Low" is not found in "Lowell" and "Air"
+ *  not in "Fairground Attraction"; see `wordIndexOf` for scripts written without spaces. */
 function tierOf(candidate: TicketmasterAttraction, artistName: string): NameTier | null {
 	if (isSameTicketmasterArtistName(candidate.name, artistName)) return 'exact-name';
 	const name = foldName(candidate.name);
 	const artist = foldName(artistName);
 	if (artist === '' || name === '') return null;
-	if (name.startsWith(artist)) return 'name-prefix';
-	if (name.includes(artist)) return 'name-contains';
-	return null;
+	const at = wordIndexOf(name, artist);
+	if (at === 0) return 'name-prefix';
+	return at > 0 ? 'name-contains' : null;
 }
 
 function identityMatch(
@@ -96,11 +92,12 @@ function identityMatch(
 function nameCandidates(
 	candidates: readonly TicketmasterAttraction[],
 	artist: TicketmasterArtistRef,
+	tributePattern: RegExp | null,
 ): { candidate: TicketmasterAttraction; tier: NameTier }[] {
 	const mbid = mbidOf(artist);
 	const eligible: { candidate: TicketmasterAttraction; tier: NameTier }[] = [];
 	for (const candidate of candidates) {
-		if (isTicketmasterTributeAct(candidate.name, artist.name)) continue;
+		if (isTicketmasterTributeAct(candidate.name, artist.name, tributePattern)) continue;
 		if (mbid !== null && candidate.mbids.length > 0 && !candidate.mbids.includes(mbid)) continue;
 		const tier = tierOf(candidate, artist.name);
 		if (tier !== null) eligible.push({ candidate, tier });
@@ -113,51 +110,53 @@ function nameCandidates(
  *
  * 1. Identity: the first candidate whose MusicBrainz ids contain `artist.mbid` wins outright,
  *    before any name or genre rule. A namesake's attraction never carries the right id.
- * 2. Otherwise the name tiers (exact, prefix, contains) among the candidates that are no
- *    tribute act, are not provably another artist, and do not `ticketmasterGenresConflict` with
- *    `artistGenres`. The first non-empty tier decides; inside it the candidate with the most
- *    upcoming events wins (the touring act, not an inactive namesake).
- * 3. No tier: `null`. Never the first candidate: a wrong pick, once kept, delivers another
+ * 2. Otherwise the name tiers (exact, prefix, contains; the artist's name as whole words of
+ *    the candidate's) among the candidates that are no tribute act and are not provably
+ *    another artist. The first non-empty tier DECIDES; inside it the candidates that
+ *    `ticketmasterGenresConflict` with `artistGenres` are dropped, and of the rest the one with
+ *    the most upcoming events wins (the touring act, not an inactive namesake).
+ * 3. No tier, or the deciding tier emptied by the genre rule: `null`. Never a lower tier and
+ *    never the first candidate: the record that names the artist more closely is the evidence
+ *    that the looser hits are other acts, and a wrong pick, once kept, delivers another
  *    artist's tour.
  *
  * A candidate without an id (off contract) cannot be a match, but it still takes part:
  * when it is the pick of the deciding tier the answer is `null`, not the best of a lower tier.
- * The record that names the artist exactly is the evidence that the looser hits are other acts.
  *
  * `genreRules` default to `TICKETMASTER_DEFAULT_GENRE_RULES` (English genre names; see
- * `TicketmasterGenreRules`).
+ * `TicketmasterGenreRules`); `tributePattern` to `TICKETMASTER_TRIBUTE_PATTERN` (`null`:
+ * no candidate is treated as a tribute act).
  */
 export function matchTicketmasterAttraction(
 	candidates: readonly TicketmasterAttraction[],
 	artist: TicketmasterArtistRef,
 	artistGenres: readonly string[],
 	genreRules?: Partial<TicketmasterGenreRules> | ResolvedTicketmasterGenreRules,
+	tributePattern: RegExp | null = TICKETMASTER_TRIBUTE_PATTERN,
 ): TicketmasterAttractionMatch | null {
 	const identity = identityMatch(candidates, artist);
 	if (identity !== null) return identity;
 
-	const eligible = nameCandidates(candidates, artist).filter(
-		({ candidate }) =>
-			!ticketmasterGenresConflict(
+	const named = nameCandidates(candidates, artist, tributePattern);
+	const tier = TIERS.find((entry) => named.some((candidate) => candidate.tier === entry));
+	if (tier === undefined) return null;
+	let best: TicketmasterAttraction | undefined;
+	for (const { candidate, tier: candidateTier } of named) {
+		if (candidateTier !== tier) continue;
+		if (
+			ticketmasterGenresConflict(
 				artistGenres,
 				[candidate.classification?.genre, candidate.classification?.subGenre],
 				genreRules,
-			),
-	);
-	for (const tier of TIERS) {
-		let best: TicketmasterAttraction | undefined;
-		for (const entry of eligible) {
-			if (entry.tier !== tier) continue;
-			if (
-				best === undefined ||
-				(entry.candidate.upcomingEventsTotal ?? 0) > (best.upcomingEventsTotal ?? 0)
-			) {
-				best = entry.candidate;
-			}
+			)
+		) {
+			continue;
 		}
-		if (best !== undefined) return hasId(best) ? { attraction: best, matchedBy: tier } : null;
+		if (best === undefined || (candidate.upcomingEventsTotal ?? 0) > (best.upcomingEventsTotal ?? 0)) {
+			best = candidate;
+		}
 	}
-	return null;
+	return best !== undefined && hasId(best) ? { attraction: best, matchedBy: tier } : null;
 }
 
 /**
@@ -182,6 +181,24 @@ export function isTicketmasterNamesakeEvent(
 			ticketmasterGenresConflict(artistGenres, [attraction.genre, attraction.subGenre], genreRules),
 		)
 	);
+}
+
+/** A call argument, so a wrong shape is a `TypeError` before anything is sent. */
+function assertArtistRef(artist: TicketmasterArtistRef): void {
+	if (typeof artist !== 'object' || artist === null || typeof artist.name !== 'string') {
+		throw new TypeError('ticketmaster: an artist needs a `name` string.');
+	}
+	for (const field of ['mbid', 'attractionId'] as const) {
+		if (artist[field] !== undefined && typeof artist[field] !== 'string') {
+			throw new TypeError(`ticketmaster: \`artist.${field}\` must be a string.`);
+		}
+	}
+	if (
+		artist.genres !== undefined &&
+		(!Array.isArray(artist.genres) || artist.genres.some((genre) => typeof genre !== 'string'))
+	) {
+		throw new TypeError('ticketmaster: `artist.genres` must be an array of strings.');
+	}
 }
 
 export function createTicketmasterArtistApi(context: TicketmasterContext, events: TicketmasterEventsApi) {
@@ -240,7 +257,17 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 	}
 
 	function knownGenres(artist: TicketmasterArtistRef): readonly string[] | null {
-		return artist.genres !== undefined && artist.genres.length > 0 ? artist.genres : null;
+		return Array.isArray(artist.genres) && artist.genres.length > 0 ? artist.genres : null;
+	}
+
+	/** The caller's genre source as a promise of an array, whatever it does: a synchronous
+	 *  throw becomes a rejection, a plain array is taken as it is, anything that is not an
+	 *  array answers "no genres". */
+	async function askGenres(artist: TicketmasterArtistRef): Promise<readonly string[]> {
+		const source = config.getArtistGenres;
+		if (source === undefined) return [];
+		const genres: unknown = await source(artist);
+		return Array.isArray(genres) ? (genres as readonly string[]) : [];
 	}
 
 	/** The resolve, with the genres it had to ask for (`undefined` when it needed none), so a
@@ -253,17 +280,23 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		if (name === '') return { match: null };
 		const candidates = await loadCandidates(name, options);
 
+		const named = { ...artist, name };
 		// Identity needs no genres, so they are not fetched for it.
-		const identity = matchTicketmasterAttraction(candidates, { ...artist, name }, [], config.genreRules);
-		if (identity?.matchedBy === 'musicbrainz') return { match: identity };
-		if (nameCandidates(candidates, { ...artist, name }).length === 0) return { match: null };
+		const identity = identityMatch(candidates, named);
+		if (identity !== null) return { match: identity };
+		if (nameCandidates(candidates, named, config.tributePattern).length === 0) return { match: null };
 
 		// A rejection here REJECTS the resolve: a name-only pick made without the guard is
 		// exactly the wrong answer a caller would keep. An empty answer degrades to name-only.
-		const genres =
-			knownGenres(artist) ?? (config.getArtistGenres ? await config.getArtistGenres(artist) : []);
+		const genres = knownGenres(artist) ?? (await askGenres(artist));
 		return {
-			match: matchTicketmasterAttraction(candidates, { ...artist, name }, genres, config.genreRules),
+			match: matchTicketmasterAttraction(
+				candidates,
+				named,
+				genres,
+				config.genreRules,
+				config.tributePattern,
+			),
 			genres,
 		};
 	}
@@ -272,6 +305,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		artist: TicketmasterArtistRef,
 		options?: TicketmasterReadOptions,
 	): Promise<TicketmasterAttractionMatch | null> {
+		assertArtistRef(artist);
 		return (await resolve(artist, options)).match;
 	}
 
@@ -287,7 +321,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		// The same default as the attraction path: upcoming events unless the caller asks for
 		// all. The key carries the flag, not the instant (that would make every key unique).
 		const upcomingOnly = options?.upcomingOnly !== false;
-		const keyParams = nameParams(name, upcomingOnly ? { ...params, upcomingOnly: '1' } : params);
+		const keyParams = nameParams(name, upcomingOnly ? { ...params, '~upcoming': '1' } : params);
 		return store.cached<KeywordEvents>(
 			keys.imageKey('artist-keyword-events', keyParams),
 			config.ttl.eventsMs,
@@ -303,9 +337,10 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 							isSameTicketmasterArtistName(attraction.name, name),
 						),
 					),
-					// ONE page is read. A full page, or a total beyond it, means the search had
-					// more hits than were looked at.
-					truncated: batch.items.length >= pageSize || (batch.total ?? 0) > pageSize,
+					// ONE page is read. A full page (counted as the API sent it, records the
+					// transform skipped included), or a total beyond it, means the search had more
+					// hits than were looked at.
+					truncated: batch.received >= pageSize || (batch.total ?? 0) > pageSize,
 				};
 			},
 			{
@@ -320,8 +355,9 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 	}
 
 	// The keyword search is worldwide: the caller's scope is applied here, or a fallback artist
-	// leaks a global tour into a scoped list. An event without coordinates cannot prove it is
-	// in range.
+	// leaks a global tour into a scoped list. Both filters hold when both are given, as they do
+	// on the attraction path, where both go into the query. An event without coordinates
+	// cannot prove it is in range, one without a country code not that it is in the country.
 	function inScope(
 		event: TicketmasterEvent,
 		options: TicketmasterArtistEventsOptions | undefined,
@@ -330,11 +366,16 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		if (near !== undefined) {
 			const { latitude, longitude } = event.venue ?? {};
 			if (latitude === undefined || longitude === undefined) return false;
-			const radiusKm = near.unit === 'miles' ? near.radius * KM_PER_MILE : near.radius;
-			return ticketmasterDistanceKm(near.latitude, near.longitude, latitude, longitude) <= radiusKm;
+			// The same radius the attraction path sends: a whole number of at least 1.
+			const radius = Math.max(1, Math.round(near.radius));
+			const radiusKm = near.unit === 'miles' ? radius * KM_PER_MILE : radius;
+			if (ticketmasterDistanceKm(near.latitude, near.longitude, latitude, longitude) > radiusKm) {
+				return false;
+			}
 		}
-		if (options?.countryCode !== undefined && options.countryCode !== '') {
-			return event.venue?.countryCode?.toUpperCase() === options.countryCode.toUpperCase();
+		const country = countryCodeOf(options?.countryCode);
+		if (country !== undefined && event.venue?.countryCode?.trim().toUpperCase() !== country) {
+			return false;
 		}
 		return true;
 	}
@@ -343,8 +384,11 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		artist: TicketmasterArtistRef,
 		options?: TicketmasterArtistEventsOptions,
 	): Promise<TicketmasterArtistEvents> {
-		// Before the first request: the limit holds on every path, so a wrong one fails them all.
+		// Before the first request: the limit and the scope hold on every path, so a wrong one
+		// fails them all.
+		assertArtistRef(artist);
 		const limit = maxItemsOf(options?.maxItems);
+		if (options?.near !== undefined) assertGeoCircle(options.near);
 		const knownId = artist.attractionId?.trim();
 		if (knownId !== undefined && knownId !== '') {
 			const list = await events.getEventsByAttraction(knownId, options);
@@ -378,7 +422,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 			const genres =
 				askedGenres ??
 				knownGenres(artist) ??
-				(config.getArtistGenres ? await config.getArtistGenres(artist).catch(() => []) : []);
+				(await askGenres(artist).catch((): readonly string[] => []));
 			found = found.filter(
 				(event) =>
 					!isTicketmasterNamesakeEvent(event, name, genres, config.genreRules) &&

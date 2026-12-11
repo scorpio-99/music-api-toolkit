@@ -1,10 +1,12 @@
-import { resolveCache, resolveFetch } from '../core/index';
+import { deepFreeze, resolveCache, resolveFetch } from '../core/index';
+import { assertReadOptions } from './arguments';
 import { createTicketmasterArtistApi } from './artist-match';
 import { notifyCaller } from './callback';
 import { createTicketmasterAttractionsApi } from './attractions';
 import { resolveTicketmasterConfig } from './config';
 import type { TicketmasterClientConfig } from './config';
 import type { IndexedEvent, RememberedPackages, TicketmasterContext } from './context';
+import { TICKETMASTER_PROVIDER } from './errors';
 import { createTicketmasterEventsApi } from './events';
 import { createTicketmasterLimiter } from './limiter';
 import { createLru } from './lru';
@@ -143,7 +145,7 @@ export interface TicketmasterClient {
  */
 export function createTicketmasterClient(config: TicketmasterClientConfig): TicketmasterClient {
 	const resolved = resolveTicketmasterConfig(config);
-	const fetch = resolveFetch(config.fetch);
+	const fetch = resolveFetch(config.fetch, TICKETMASTER_PROVIDER);
 	const limiter = createTicketmasterLimiter(resolved.rateLimit);
 	const context: TicketmasterContext = {
 		config: resolved,
@@ -174,21 +176,34 @@ export function createTicketmasterClient(config: TicketmasterClientConfig): Tick
 		context.store.reset();
 	}
 
+	/** A read as the caller sees it: its options checked before anything else (a wrong
+	 *  `priority` or `retry` is refused on a cache hit too), and its answer deep-frozen (core's
+	 *  `deepFreeze` rule): the events in it are shared with the cache, the event index and
+	 *  every other caller. */
+	function read<A, O, R>(
+		method: (argument: A, options?: O) => Promise<R>,
+	): (argument: A, options?: O) => Promise<R> {
+		return async (argument, options) => {
+			assertReadOptions(options);
+			return deepFreeze(await method(argument, options));
+		};
+	}
+
 	return {
-		searchEvents: events.searchEvents,
-		listEvents: events.listEvents,
-		getEventsByAttraction: events.getEventsByAttraction,
-		getEventsNear: events.getEventsNear,
-		getEventsByVenue: events.getEventsByVenue,
-		getEvent: events.getEvent,
-		countEventsByVenue: events.countEventsByVenue,
-		searchAttractions: attractions.searchAttractions,
-		getAttraction: attractions.getAttraction,
-		searchVenues: venues.searchVenues,
-		getVenuesNear: venues.getVenuesNear,
-		getVenue: venues.getVenue,
-		resolveAttraction: artists.resolveAttraction,
-		getEventsForArtist: artists.getEventsForArtist,
+		searchEvents: read(events.searchEvents),
+		listEvents: read(events.listEvents),
+		getEventsByAttraction: read(events.getEventsByAttraction),
+		getEventsNear: read(events.getEventsNear),
+		getEventsByVenue: read(events.getEventsByVenue),
+		getEvent: read(events.getEvent),
+		countEventsByVenue: read(events.countEventsByVenue),
+		searchAttractions: read(attractions.searchAttractions),
+		getAttraction: read(attractions.getAttraction),
+		searchVenues: read(venues.searchVenues),
+		getVenuesNear: read(venues.getVenuesNear),
+		getVenue: read(venues.getVenue),
+		resolveAttraction: read(artists.resolveAttraction),
+		getEventsForArtist: read(artists.getEventsForArtist),
 		getQuota: context.transport.quota,
 		quotaBlockedUntil: limiter.quotaBlockedUntil,
 		reset,

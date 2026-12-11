@@ -22,14 +22,74 @@ export function formatTicketmasterDateTime(value: Date | number): string {
 	return `${new Date(value).toISOString().slice(0, 19)}Z`;
 }
 
-/** Trimmed, de-duplicated, SORTED and comma-joined: the same set of ids must give the same
- *  request and the same cache key whatever order the caller holds them in. */
-function idList(ids: string | readonly string[]): string {
-	const list = typeof ids === 'string' ? [ids] : ids;
-	return uniqueSorted(list).join(',');
+/** A date option of a call as the API takes it; `RangeError` naming the option for anything
+ *  that is not a valid `Date` or epoch-ms number. */
+function dateTimeParam(name: string, value: Date | number): string {
+	const ms = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : Number.NaN;
+	if (!Number.isFinite(ms) || !Number.isFinite(new Date(ms).getTime())) {
+		throw new RangeError(`ticketmaster: \`${name}\` must be a valid Date or epoch milliseconds.`);
+	}
+	return formatTicketmasterDateTime(ms);
 }
 
-export function uniqueSorted(ids: readonly string[]): string[] {
+/** The id of a single-resource read, trimmed. `TypeError` for an empty or blank one or a
+ *  non-string: it would be sent as `/events/.json`, cost a counted call, and come back as a
+ *  "gone" that is then stored. */
+export function resourceId(id: string): string {
+	const trimmed = typeof id === 'string' ? id.trim() : '';
+	if (trimmed === '') throw new TypeError('ticketmaster: an id must be a non-empty string.');
+	return trimmed;
+}
+
+/** A `countryCode` option: trimmed and upper-cased, so `de` and `DE` are one request and one
+ *  key; `undefined` for a missing or blank one. */
+export function countryCodeOf(value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'string') throw new TypeError('ticketmaster: `countryCode` must be a string.');
+	const code = value.trim().toUpperCase();
+	return code === '' ? undefined : code;
+}
+
+/** Refuses a geo circle the API cannot answer (a call argument, so `RangeError`; a wrong type
+ *  is a `TypeError`): a latitude outside -90..90, a longitude outside -180..180, a radius
+ *  that is not a positive number, a unit other than 'km' and 'miles'. */
+export function assertGeoCircle(circle: TicketmasterGeoCircle): void {
+	if (typeof circle !== 'object' || circle === null) {
+		throw new TypeError('ticketmaster: a geo circle must be an object.');
+	}
+	const { latitude, longitude, radius, unit } = circle;
+	if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(radius)) {
+		throw new RangeError('ticketmaster: a geo circle needs a finite latitude, longitude and radius.');
+	}
+	if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+		throw new RangeError(
+			`ticketmaster: a geo circle needs a latitude in -90..90 and a longitude in -180..180, got ${String(latitude)}, ${String(longitude)}.`,
+		);
+	}
+	if (radius <= 0) {
+		throw new RangeError(`ticketmaster: a geo circle needs a radius above 0, got ${String(radius)}.`);
+	}
+	if (unit !== undefined && unit !== 'km' && unit !== 'miles') {
+		throw new TypeError(`ticketmaster: a geo circle's \`unit\` is 'km' or 'miles', got ${String(unit)}.`);
+	}
+}
+
+/** Trimmed, de-duplicated, SORTED and comma-joined: the same set of ids must give the same
+ *  request and the same cache key whatever order the caller holds them in. */
+function idList(name: string, ids: string | readonly string[]): string {
+	const list = uniqueSorted(typeof ids === 'string' ? [ids] : ids, name);
+	// An empty filter is no filter: the API would answer with every event.
+	if (list.length === 0) throw new TypeError(`ticketmaster: \`${name}\` names no id.`);
+	return list.join(',');
+}
+
+/** The ids trimmed, without blanks and repeats, sorted. `TypeError` for a list that is not an
+ *  array of strings. */
+export function uniqueSorted(ids: readonly string[], name = 'ids'): string[] {
+	const list: unknown = ids;
+	if (!Array.isArray(list) || list.some((id) => typeof id !== 'string')) {
+		throw new TypeError(`ticketmaster: \`${name}\` must be a string or an array of strings.`);
+	}
 	return [...new Set(ids.map((id) => id.trim()).filter(Boolean))].sort();
 }
 
@@ -50,10 +110,8 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
  * against the live API"). `latlong` is deprecated and not used.
  */
 export function geoParams(circle: TicketmasterGeoCircle, coordinateDecimals: number): TicketmasterParams {
+	assertGeoCircle(circle);
 	const { latitude, longitude, radius } = circle;
-	if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(radius)) {
-		throw new RangeError('ticketmaster: a geo circle needs a finite latitude, longitude and radius.');
-	}
 	return {
 		geoPoint: `${String(roundCoordinate(latitude, coordinateDecimals))},${String(roundCoordinate(longitude, coordinateDecimals))}`,
 		radius: String(Math.max(1, Math.round(radius))),
@@ -74,7 +132,7 @@ export interface EventParams {
 	/** What is sent. */
 	params: TicketmasterParams;
 	/** What the cache key is built from: the same record, except that `upcomingOnly` is the
-	 *  flag instead of the instant (the instant would make every key unique). */
+	 *  flag `~upcoming` instead of the instant (the instant would make every key unique). */
 	keyParams: TicketmasterParams;
 	size: number;
 }
@@ -102,11 +160,15 @@ const RESERVED_PARAMS: ReadonlySet<string> = new Set([
 	'enddatetime',
 ]);
 
-/** Throws `TypeError` for an `extra` that names a reserved parameter (in any casing) or holds
- *  a value that is not a string. */
+/** Throws `TypeError` for an `extra` that names a reserved parameter (in any casing), starts
+ *  with `~` (the prefix of the key parts the client writes itself, so an `extra` entry can
+ *  never pose as one of them) or holds a value that is not a string. */
 function assertExtraParams(extra: Readonly<Record<string, string>>): void {
+	if (typeof extra !== 'object' || extra === null || Array.isArray(extra)) {
+		throw new TypeError('ticketmaster: `extra` must be an object of string values.');
+	}
 	for (const [name, value] of Object.entries(extra)) {
-		if (RESERVED_PARAMS.has(name.trim().toLowerCase())) {
+		if (RESERVED_PARAMS.has(name.trim().toLowerCase()) || name.trim().startsWith('~')) {
 			throw new TypeError(
 				`ticketmaster: \`extra.${name}\` is set by the client; use the typed option instead.`,
 			);
@@ -126,21 +188,22 @@ export function eventParams(query: TicketmasterEventQuery, defaults: EventParamD
 	if (segmentId !== null && segmentId !== '') params.segmentId = segmentId;
 	const keyword = query.keyword?.trim();
 	if (keyword !== undefined && keyword !== '') params.keyword = keyword;
-	if (query.attractionId !== undefined) params.attractionId = idList(query.attractionId);
-	if (query.venueId !== undefined) params.venueId = idList(query.venueId);
+	if (query.attractionId !== undefined) params.attractionId = idList('attractionId', query.attractionId);
+	if (query.venueId !== undefined) params.venueId = idList('venueId', query.venueId);
 	if (query.near !== undefined) Object.assign(params, geoParams(query.near, defaults.coordinateDecimals));
-	if (query.countryCode !== undefined && query.countryCode !== '') params.countryCode = query.countryCode;
-	if (query.endDateTime !== undefined) params.endDateTime = formatTicketmasterDateTime(query.endDateTime);
+	const countryCode = countryCodeOf(query.countryCode);
+	if (countryCode !== undefined) params.countryCode = countryCode;
+	if (query.endDateTime !== undefined) params.endDateTime = dateTimeParam('endDateTime', query.endDateTime);
 	if (query.sort !== undefined) params.sort = query.sort;
 	params.size = String(size);
 
 	const keyParams: TicketmasterParams = { ...params };
 	if (query.startDateTime !== undefined) {
-		params.startDateTime = formatTicketmasterDateTime(query.startDateTime);
+		params.startDateTime = dateTimeParam('startDateTime', query.startDateTime);
 		keyParams.startDateTime = params.startDateTime;
 	} else if (query.upcomingOnly === true) {
 		params.startDateTime = formatTicketmasterDateTime(defaults.now);
-		keyParams.upcomingOnly = '1';
+		keyParams['~upcoming'] = '1';
 	}
 	if (query.extra !== undefined) {
 		assertExtraParams(query.extra);
@@ -178,6 +241,7 @@ function pickSignature(pick: NonNullable<Exclude<TicketmasterImageSelection, str
 		ratios.join('+'),
 		pick.prefer === 'smallest' ? 'smallest' : 'largest',
 		pick.excludeFallback === true ? 'nofallback' : 'any',
+		pick.outOfBand === 'none' ? 'none' : 'nearest',
 	].join(',');
 }
 

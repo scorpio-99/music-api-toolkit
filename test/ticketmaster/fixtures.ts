@@ -17,8 +17,9 @@ import { fakeResponse } from '../core/helpers';
 
 export const API_KEY = 'synthetic-key-7f3a9c';
 export const BASE_URL = 'https://app.ticketmaster.com/discovery/v2';
-export const MBID = '11111111-2222-4333-8444-555555555555';
-export const OTHER_MBID = '99999999-8888-4777-8666-555555555555';
+/** Hex letters in both ids: a lower-casing or a digits-only pattern must show in the tests. */
+export const MBID = '1a1a1a1a-2b2b-4c3c-8d4d-5e5e5e5e5e5e';
+export const OTHER_MBID = '9f9f9f9f-8e8e-4d7d-8c6c-5b5b5b5b5b5b';
 /** The clock every client test starts at. */
 export const NOW = Date.parse('2027-01-10T12:00:00Z');
 

@@ -1,4 +1,5 @@
 import { foldName } from '../core/index';
+import { wordIndexOf } from './words';
 import type { TicketmasterGenreLabels } from './model';
 
 /**
@@ -23,7 +24,8 @@ import type { TicketmasterGenreLabels } from './model';
  * the genres your catalog uses.
  */
 export interface TicketmasterGenreRules {
-	/** The only genres allowed to REJECT: text looked for inside an artist label. An artist
+	/** The only genres allowed to REJECT: words looked for in an artist label (as whole words:
+	 *  `rap` is found in "Hip-Hop/Rap", not in "Music Therapy"). An artist
 	 *  filed under one of these is reliably not the act filed under a foreign family. Umbrella
 	 *  genres (Pop, Rock, Alternative, Indie, Folk, Singer/Songwriter) are absent from the
 	 *  default on purpose: the provider mixes those freely, and a rule that let any non-overlap
@@ -42,6 +44,7 @@ export const TICKETMASTER_DEFAULT_GENRE_RULES: TicketmasterGenreRules = Object.f
 	discriminativeMarkers: Object.freeze([
 		'hip-hop',
 		'hip hop',
+		'hiphop',
 		'rap',
 		'jazz',
 		'classical',
@@ -105,12 +108,15 @@ function rulesOf(rules: RulesInput): ResolvedTicketmasterGenreRules {
 	return 'markers' in rules ? rules : resolveTicketmasterGenreRules(rules);
 }
 
-/** True when at least one label contains a discriminative marker (substring, after the fold). */
+/** True when at least one label holds a discriminative marker as whole words, after the fold:
+ *  "Hip-Hop/Rap" holds `rap`, "Music Therapy" and "Trap" do not (see `wordIndexOf` for
+ *  scripts written without spaces, where any position is a word edge). */
 export function hasTicketmasterDiscriminativeGenre(genres: readonly string[], rules?: RulesInput): boolean {
 	const { markers } = rulesOf(rules);
 	return genres.some((genre) => {
+		if (typeof genre !== 'string') return false;
 		const label = foldName(genre);
-		return markers.some((marker) => label.includes(marker));
+		return markers.some((marker) => wordIndexOf(label, marker) !== -1);
 	});
 }
 
