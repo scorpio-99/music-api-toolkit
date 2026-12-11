@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError } from '../../src/core/index';
-import { wikipediaEditionSubdomain, wikipediaEditionLanguage } from '../../src/wikidata/index';
+import { ConfigError } from '../../src/core/internal';
+import { wikipediaEditionLanguage, wikipediaEditionSubdomain } from '../../src/wikimedia/index';
 import { createWikipediaClient, wikipediaArticleUrl } from '../../src/wikipedia/index';
 import { entities, labelsOf } from '../wikidata/helpers';
 import { extractAnswer, fakeWikimedia, pageviewAnswer, paragraphs, prose } from '../wikipedia/fixtures';

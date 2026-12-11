@@ -1,13 +1,22 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import * as appleMusicModule from '../src/apple-music/index';
 import { createAppleMusicClient } from '../src/apple-music/index';
+import * as coreModule from '../src/core/index';
 import { ConfigError, createMemoryCache } from '../src/core/index';
+import * as identityModule from '../src/identity/index';
 import { createIdentityBridge } from '../src/identity/index';
+import * as root from '../src/index';
+import * as musicBrainzModule from '../src/musicbrainz/index';
 import { createMusicBrainzClient } from '../src/musicbrainz/index';
+import * as ticketmasterModule from '../src/ticketmaster/index';
 import { createTicketmasterClient } from '../src/ticketmaster/index';
+import * as wikidataModule from '../src/wikidata/index';
 import { createWikidataClient } from '../src/wikidata/index';
+import * as wikimediaModule from '../src/wikimedia/index';
 import { createWikimediaClient } from '../src/wikimedia/index';
+import * as wikipediaModule from '../src/wikipedia/index';
 import { createWikipediaClient } from '../src/wikipedia/index';
 
 // Rules that hold across modules: one test per rule, so a module that drifts fails here.
@@ -52,6 +61,10 @@ describe('every factory refuses an option it does not read', () => {
 	it.each([
 		['apple-music', 'ttl', { albumsMs: 1 }],
 		['apple-music', 'retry', { maxAttempts: 2 }],
+		['wikimedia', 'limits', { requestPerSecond: 1 }],
+		['wikimedia', 'throttle', { baseMs: 1 }],
+		['wikimedia', 'slowRequest', { threshold: 1 }],
+		['musicbrainz', 'throttle', { maxCooldownWaitMs: 1 }],
 		['wikidata', 'ttl', { readMs: 1 }],
 		['wikipedia', 'ttl', { biographyTtlMs: 1 }],
 		['wikipedia', 'biography', { maxLength: 1 }],
@@ -73,6 +86,9 @@ describe('every factory refuses an option it does not read', () => {
 	it.each([
 		['apple-music', 'ttl'],
 		['apple-music', 'retry'],
+		['wikimedia', 'limits'],
+		['wikimedia', 'throttle'],
+		['musicbrainz', 'throttle'],
 		['wikidata', 'ttl'],
 		['wikipedia', 'ttl'],
 		['wikipedia', 'biography'],
@@ -122,6 +138,88 @@ function linesMatching(files: readonly string[], pattern: RegExp): string[] {
 			),
 	);
 }
+
+describe('the entry points', () => {
+	const providerModules = [
+		wikimediaModule,
+		wikidataModule,
+		wikipediaModule,
+		musicBrainzModule,
+		identityModule,
+		appleMusicModule,
+		ticketmasterModule,
+	];
+
+	it('the root carries every provider module whole and from core only the product surface', () => {
+		const fromProviders = new Set(providerModules.flatMap((module) => Object.keys(module)));
+		for (const name of fromProviders) expect(Object.keys(root), name).toContain(name);
+		const fromCore = Object.keys(root)
+			.filter((name) => !fromProviders.has(name))
+			.sort();
+		expect(fromCore).toEqual(
+			[
+				'ConfigError',
+				'HttpError',
+				'MusicApiError',
+				'NetworkError',
+				'ParseError',
+				'RateLimitError',
+				'StalledError',
+				'TimeoutError',
+				'createMemoryCache',
+				'createQueueTicket',
+				'createUserAgent',
+				'isConfigError',
+				'isHttpError',
+				'isMusicApiError',
+				'isNetworkError',
+				'isParseError',
+				'isRateLimitError',
+				'isStalledError',
+				'isTimeoutError',
+			].sort(),
+		);
+	});
+
+	it('core exports its building blocks and none of the internal helpers', () => {
+		const names = Object.keys(coreModule);
+		for (const name of Object.keys(root)) {
+			if (!providerModules.some((module) => name in module)) expect(names, name).toContain(name);
+		}
+		for (const internal of [
+			'resolveFetch',
+			'resolveCache',
+			'resolveStaleOnError',
+			'staleOnErrorCovers',
+			'safeLogger',
+			'silentLogger',
+			'isQueueTicket',
+			'createClock',
+			'elapsedMs',
+			'remainingMs',
+			'MAX_TIMER_MS',
+			'isStallError',
+			'foldName',
+			'decodeHtmlEntities',
+			'mapWithConcurrency',
+			'retry',
+			'httpRetryDelay',
+			'brandError',
+			'configFailure',
+		]) {
+			expect(names, internal).not.toContain(internal);
+			expect(Object.keys(root), internal).not.toContain(internal);
+		}
+	});
+
+	it('no name is exported by two provider modules (the root would drop it)', () => {
+		const seen = new Map<string, number>();
+		for (const module of providerModules) {
+			for (const name of Object.keys(module)) seen.set(name, (seen.get(name) ?? 0) + 1);
+		}
+		expect([...seen].filter(([, count]) => count > 1)).toEqual([]);
+	});
+});
 
 describe('the sources name things by their present names', () => {
 	// Names that were replaced by a provider-prefixed one. A bare mention in a comment sends a
@@ -186,6 +284,15 @@ describe('the sources name things by their present names', () => {
 		'distanceKm',
 		'dedupeVenues',
 		'maxPagesFor',
+		'WikidataResponseError',
+		'WikimediaRetryConfig',
+		'WikimediaLimits',
+		'WikimediaRequestPriority',
+		'MusicBrainzRequestPriority',
+		'DEFAULT_BACKOFF_MAX_MS',
+		'httpRetryDelay',
+		'maxCooldownWaitMs',
+		'maxCooldownMs',
 	];
 	// A word boundary on both sides, and not as a property (`attribution.articleUrl`, a result
 	// field, keeps its name): the replaced names were free-standing identifiers.

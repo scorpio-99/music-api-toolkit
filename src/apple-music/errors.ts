@@ -1,4 +1,4 @@
-import { HttpError, RateLimitError } from '../core/index';
+import { HttpError, RateLimitError } from '../core/internal';
 
 export const APPLE_MUSIC_PROVIDER = 'apple-music' as const;
 

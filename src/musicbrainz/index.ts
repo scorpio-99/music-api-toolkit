@@ -9,5 +9,4 @@ export type {
 	MusicBrainzClient,
 	MusicBrainzClientConfig,
 	MusicBrainzReadOptions,
-	MusicBrainzRequestPriority,
 } from './types';

@@ -1,4 +1,4 @@
-import { decodeHtmlEntities } from '../core/index';
+import { decodeHtmlEntities } from '../core/internal';
 import type { WikipediaArticle, WikipediaBiographyCleanupRules, WikipediaBiographyOptions } from './types';
 
 // Engine constraints for everything in this file: the code runs on Hermes and on older

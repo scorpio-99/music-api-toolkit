@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as CoreModule from '../../src/core/index';
+import type * as CoreModule from '../../src/core/internal';
 import type { Cache } from '../../src/core/index';
 import { DEFAULT_MEMORY_CACHE_MAX_BYTES } from '../../src/core/index';
 import { TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS } from '../../src/ticketmaster/index';
@@ -8,7 +8,7 @@ import { NOW, eventsBody, rawEvent, recordingCache, respond, settle, testClient 
 const made = vi.hoisted(() => ({ caches: [] as { cache: unknown; defaults: unknown }[] }));
 
 // The cache a client creates for itself is not reachable from outside: the factory is watched.
-vi.mock('../../src/core/index', async (importOriginal) => {
+vi.mock('../../src/core/internal', async (importOriginal) => {
 	const core = await importOriginal<typeof CoreModule>();
 	return {
 		...core,

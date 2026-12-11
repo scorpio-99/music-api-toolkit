@@ -1,5 +1,6 @@
 import { createClock, remainingMs, type Countdown } from './clock';
-import { TimeoutError } from './errors';
+import { assertKnownFields, configFailure } from './config';
+import { ConfigError, TimeoutError } from './errors';
 
 /**
  * The place in line of ONE logical call. Take one when the call starts (`createQueueTicket`)
@@ -48,9 +49,9 @@ export interface QueueDeadline {
 
 export interface QueueDeadlineOptions {
 	/** The module's short name: carried by the error and prefixing its message. */
-	provider?: string;
+	provider?: string | undefined;
 	/** What was not sent, for the message. Default `'request'`. */
-	subject?: string;
+	subject?: string | undefined;
 }
 
 /** Starts the clock of a `QueueDeadline`. `maxQueueMs` must be a positive number (`RangeError`
@@ -58,6 +59,12 @@ export interface QueueDeadlineOptions {
 export function createQueueDeadline(maxQueueMs: number, options?: QueueDeadlineOptions): QueueDeadline {
 	if (typeof maxQueueMs !== 'number' || !(maxQueueMs > 0)) {
 		throw new RangeError(`\`maxQueueMs\` must be a positive number, got ${String(maxQueueMs)}.`);
+	}
+	if (options !== undefined) {
+		if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+			throw new ConfigError('the queue deadline options must be an object.');
+		}
+		assertKnownFields(configFailure(), '', options, ['provider', 'subject']);
 	}
 	const clock = createClock();
 	const started: Countdown = { at: clock.now(), ms: maxQueueMs };
@@ -78,12 +85,12 @@ export function createQueueDeadline(maxQueueMs: number, options?: QueueDeadlineO
  *  the same as `{ priority: number }`. */
 export interface QueuePlace {
 	/** Lower numbers are served first. Default 0. A number; `NaN` is a `RangeError`. */
-	priority?: number;
+	priority?: number | undefined;
 	/** The logical call the waiter belongs to (see `QueueTicket`). Default: none, a call of
 	 *  its own. */
-	ticket?: QueueTicket;
+	ticket?: QueueTicket | undefined;
 	/** Default: none, the waiter waits for as long as it takes. */
-	deadline?: QueueDeadline;
+	deadline?: QueueDeadline | undefined;
 }
 
 export interface ResolvedPlace {

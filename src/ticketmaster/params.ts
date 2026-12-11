@@ -1,4 +1,4 @@
-import { redactUrl } from '../core/index';
+import { redactUrl } from '../core/internal';
 import { roundCoordinate } from './geo';
 import type {
 	TicketmasterCollapseUpsellOptions,

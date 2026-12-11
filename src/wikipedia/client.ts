@@ -1,4 +1,4 @@
-import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/index';
+import { ConfigError, resolveCache, resolveStaleOnError, safeLogger } from '../core/internal';
 import { editionOf } from './article';
 import { getBiography } from './biography';
 import type { WikipediaContext } from './context';

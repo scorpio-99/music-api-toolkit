@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, type Cache } from '../../src/core/index';
+import { ConfigError, type Cache } from '../../src/core/internal';
+import { createWikidataClient } from '../../src/wikidata/index';
 import {
-	createWikidataClient,
+	createWikimediaClient,
 	wikipediaEditionLanguage,
 	wikipediaEditionSubdomain,
-} from '../../src/wikidata/index';
-import { createWikimediaClient } from '../../src/wikimedia/index';
+} from '../../src/wikimedia/index';
 import { fakeResponse } from '../core/helpers';
 import {
 	TEST_USER_AGENT,

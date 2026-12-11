@@ -1,12 +1,12 @@
 import {
 	ConfigError,
-	DEFAULT_BACKOFF_MAX_MS,
+	DEFAULT_BACKOFF_MAX_DELAY_MS,
 	DEFAULT_TIMEOUT_MS,
 	assertBaseUrl,
 	resolveStaleOnError,
 	silentLogger,
-} from '../core/index';
-import type { Cache, FetchLike, Logger, StaleOnError, StallBreakerOptions } from '../core/index';
+} from '../core/internal';
+import type { Cache, FetchLike, Logger, StaleOnError, StallBreakerOptions } from '../core/internal';
 import { guardLogger } from './callback';
 import { TICKETMASTER_PROVIDER } from './errors';
 import { resolveTicketmasterGenreRules } from './genre-conflict';
@@ -570,7 +570,7 @@ export function resolveTicketmasterConfig(config: TicketmasterClientConfig): Res
 		retry: {
 			attempts: positiveInteger('retry.attempts', retry?.attempts, 2),
 			baseDelayMs: nonNegative('retry.baseDelayMs', retry?.baseDelayMs, 500),
-			maxDelayMs: nonNegative('retry.maxDelayMs', retry?.maxDelayMs, DEFAULT_BACKOFF_MAX_MS),
+			maxDelayMs: nonNegative('retry.maxDelayMs', retry?.maxDelayMs, DEFAULT_BACKOFF_MAX_DELAY_MS),
 			throttleAttempts: positiveInteger('retry.throttleAttempts', retry?.throttleAttempts, 4),
 			throttleBaseDelayMs: nonNegative('retry.throttleBaseDelayMs', retry?.throttleBaseDelayMs, 2000),
 		},

@@ -1,5 +1,6 @@
 import { neverStale, type Cache, type CacheWrapOptions } from './cache';
-import { ConfigError, HttpError } from './errors';
+import { callSafely } from './callback';
+import { ConfigError, isHttpError } from './errors';
 
 /**
  * Whether a read whose request FAILED may be answered from an older stored copy. One setting,
@@ -52,50 +53,72 @@ export function staleOnErrorCovers(mode: StaleOnError, refresh: boolean): boolea
 
 /** HTTP 401 or 403: the provider refused the credential. */
 function isCredentialFailure(error: unknown): boolean {
-	return error instanceof HttpError && (error.status === 401 || error.status === 403);
+	return isHttpError(error, 401) || isHttpError(error, 403);
 }
 
-/** A read was answered from an older stored copy because its request failed. */
+/** A read was answered from an older stored copy because its request failed: the one stale
+ *  signal of every client that caches (`onStale`). */
 export interface StaleAnswerEvent {
+	/** The module that answered: `wikidata`, `wikipedia`, `apple-music`, `identity`,
+	 *  `ticketmaster`. */
+	readonly provider: string;
+	/** The kind of read the copy answered (`sitelinks`, `biography`, `events:list`, …). An open
+	 *  list: each module names its kinds in the documentation of its `onStale`, and a release may
+	 *  add one. */
+	readonly kind: string;
 	/** The cache key of the copy. It names the provider, the kind of read and its subject, and
 	 *  never carries a secret. Its shape is internal and may change between releases. */
-	key: string;
+	readonly key: string;
 	/** Time since the copy was stored, at most the client's `ttl.maxStaleMs`. */
-	ageMs: number;
+	readonly ageMs: number;
 	/** The failure the copy answered: what the call would have rejected with. */
-	error: unknown;
+	readonly error: unknown;
 }
 
 export interface StaleOnErrorWrapOptions<T> extends Omit<CacheWrapOptions<T>, 'staleIfError'> {
-	/** The client's mode. */
+	/** The read's mode. */
 	staleOnError: StaleOnError;
 	/** The oldest copy that may answer a failure, in ms since it was stored; 0 = none. */
 	maxStaleMs: number;
+	/** The module that reads, for `StaleAnswerEvent.provider`. */
+	provider: string;
+	/** The kind of read, for `StaleAnswerEvent.kind`. */
+	kind: string;
 	/** `true` for a provider that takes a credential: a 401 or 403 is then never answered from
 	 *  a copy. Leave it out where those statuses say nothing about a credential. */
-	credentialed?: boolean;
+	credentialed?: boolean | undefined;
 	/** Values that say "nothing there" (an empty list, a zero series). A stored one never
 	 *  answers a failure; `null` and `undefined` need no naming, the cache refuses them. */
-	isMiss?: (value: T) => boolean;
+	isMiss?: ((value: T) => boolean) | undefined;
 	/** Failures no copy may answer, beyond the ones refused here. */
-	refuses?: (error: unknown) => boolean;
+	refuses?: ((error: unknown) => boolean) | undefined;
 	/** Told about every answer from an older copy, before the read resolves. What it throws,
 	 *  or rejects with, is dropped: it never fails the read. */
-	onStale?: (event: StaleAnswerEvent) => unknown;
+	onStale?: ((event: StaleAnswerEvent) => unknown) | undefined;
 }
 
-function notify(onStale: ((event: StaleAnswerEvent) => unknown) | undefined, event: StaleAnswerEvent): void {
-	if (onStale === undefined) return;
-	try {
-		const returned = onStale(event);
-		// A rejection nobody holds would end as an unhandled one.
-		if (returned instanceof Promise) returned.catch(() => undefined);
-		else if (typeof (returned as { then?: unknown } | null)?.then === 'function') {
-			(returned as PromiseLike<unknown>).then(undefined, () => undefined);
-		}
-	} catch {
-		// An observer cannot fail the read it observes.
-	}
+/** What decides whether a stored copy may answer a failed read, besides the copy itself. */
+export interface StaleCopyRule {
+	staleOnError: StaleOnError;
+	/** The read was made with `refresh`. */
+	refresh: boolean;
+	maxStaleMs: number;
+	/** See `StaleOnErrorWrapOptions.credentialed`. */
+	credentialed?: boolean | undefined;
+}
+
+/** The package-wide rule for a copy of age `ageMs` and a failure `error`: the mode covers the
+ *  read, the copy is inside `maxStaleMs`, and the failure is neither a rejected credential
+ *  (`credentialed`) nor an invalid call argument (`TypeError`, `RangeError`: it says nothing
+ *  about the provider). Whether the copy is a miss is the caller's to add. */
+export function staleCopyMayAnswer(error: unknown, ageMs: number, rule: StaleCopyRule): boolean {
+	return (
+		staleOnErrorCovers(rule.staleOnError, rule.refresh) &&
+		rule.maxStaleMs > 0 &&
+		ageMs <= rule.maxStaleMs &&
+		!(rule.credentialed === true && isCredentialFailure(error)) &&
+		!(error instanceof TypeError || error instanceof RangeError)
+	);
 }
 
 /**
@@ -118,8 +141,24 @@ export async function wrapWithStaleOnError<T>(
 	fetcher: () => Promise<T>,
 	options: StaleOnErrorWrapOptions<T>,
 ): Promise<T> {
-	const { staleOnError, maxStaleMs, credentialed, isMiss, refuses, onStale, ...wrapOptions } = options;
-	if (!staleOnErrorCovers(staleOnError, wrapOptions.refresh === true) || !(maxStaleMs > 0)) {
+	const {
+		staleOnError,
+		maxStaleMs,
+		provider,
+		kind,
+		credentialed,
+		isMiss,
+		refuses,
+		onStale,
+		...wrapOptions
+	} = options;
+	const rule: StaleCopyRule = {
+		staleOnError,
+		refresh: wrapOptions.refresh === true,
+		maxStaleMs,
+		credentialed,
+	};
+	if (!staleOnErrorCovers(staleOnError, rule.refresh) || !(maxStaleMs > 0)) {
 		return cache.wrap<T>(key, ttlMs, fetcher, { ...wrapOptions, staleIfError: neverStale });
 	}
 	let fetched = false;
@@ -136,9 +175,7 @@ export async function wrapWithStaleOnError<T>(
 		{
 			...wrapOptions,
 			staleIfError: (error, ageMs, copy) => {
-				if (!(ageMs <= maxStaleMs)) return false;
-				if (credentialed === true && isCredentialFailure(error)) return false;
-				if (error instanceof TypeError || error instanceof RangeError) return false;
+				if (!staleCopyMayAnswer(error, ageMs, rule)) return false;
 				if (refuses?.(error) === true || isMiss?.(copy) === true) return false;
 				permitted = { error, ageMs };
 				return true;
@@ -147,6 +184,9 @@ export async function wrapWithStaleOnError<T>(
 	);
 	// Resolved without a fetched value after the cache asked whether a copy may answer a
 	// failure: that copy is the answer.
-	if (!fetched && permitted !== undefined) notify(onStale, { key, ...permitted });
+	if (!fetched && permitted !== undefined && onStale !== undefined) {
+		const event: StaleAnswerEvent = { provider, kind, key, ...permitted };
+		callSafely(() => onStale(event));
+	}
 	return value;
 }

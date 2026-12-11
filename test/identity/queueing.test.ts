@@ -6,7 +6,7 @@ import {
 	createQueueTicket,
 	isQueueTicket,
 	type FetchResponseLike,
-} from '../../src/core/index';
+} from '../../src/core/internal';
 import { createIdentityBridge, type IdentityBridge } from '../../src/identity/index';
 import { createWikidataClient, type WikidataClient } from '../../src/wikidata/index';
 import { createWikimediaClient, type WikimediaClient } from '../../src/wikimedia/index';

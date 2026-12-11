@@ -1,4 +1,4 @@
-import { deepFreeze } from '../core/index';
+import { deepFreeze } from '../core/internal';
 import { TICKETMASTER_EVENT_CONTENT_MAX_AGE_MS } from './config';
 import type { TicketmasterContext } from './context';
 import { compareTicketmasterEventsByStart, undatedLast } from './dates';

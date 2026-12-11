@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, createQueueTicket, isQueueTicket } from '../../src/core/index';
+import { ConfigError, createQueueTicket, isQueueTicket } from '../../src/core/internal';
 import { createWikimediaClient } from '../../src/wikimedia/index';
 import { createWikipediaClient, type WikipediaArticle } from '../../src/wikipedia/index';
 import { fakeResponse } from '../core/helpers';

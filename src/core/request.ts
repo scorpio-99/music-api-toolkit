@@ -4,23 +4,21 @@ import { redactUrl } from './redact';
 import { parseRetryAfter } from './retry';
 import { DEFAULT_TIMEOUT_MS, withTimeout } from './timeout';
 
-export { redactText, redactUrl } from './redact';
-
 export interface JsonRequest {
 	/** Short module name, carried on every error. */
 	provider: string;
 	url: string;
 	/** Sent as they are. Default: none; the call adds no header of its own. */
-	headers?: Record<string, string>;
+	headers?: Record<string, string> | undefined;
 	/** Default `DEFAULT_TIMEOUT_MS` (15 000). Covers the request and the body read: without a
 	 *  budget a stalled connection holds its caller for as long as the platform lets it. */
-	timeoutMs?: number;
+	timeoutMs?: number | undefined;
 	/** Every token or key this request carries outside its URL (an `Authorization` header, a
 	 *  key header), as the plain values. Default: none. They are sent nowhere and stored
 	 *  nowhere: a `NetworkError` or `ParseError` this call throws has them taken out of its
 	 *  message and of every level of its `cause` (see `redactText` for the spellings that are
 	 *  recognised and for what is not). The query values of `url` need no entry here. */
-	secrets?: readonly string[];
+	secrets?: readonly string[] | undefined;
 }
 
 export interface JsonResponse {
@@ -145,6 +143,12 @@ function retryAfterHeader(headers: ResponseHeadersLike): string | null {
 	}
 }
 
+/** The pause a response's `Retry-After` names, in ms; `undefined` when the header is missing,
+ *  unusable or unreadable. */
+export function retryAfterMsOf(headers: ResponseHeadersLike): number | undefined {
+	return parseRetryAfter(retryAfterHeader(headers));
+}
+
 /** The error for a non-ok `response`: `RateLimitError` on 429, else `HttpError`; `retryAfterMs`
  *  read from its `Retry-After` (left out when the header is missing, unusable or unreadable),
  *  `url` redacted. `code` is the provider's error code, if the caller extracted one from
@@ -163,7 +167,7 @@ export function toHttpError(
 		status: response.status,
 		url,
 		code,
-		retryAfterMs: parseRetryAfter(retryAfterHeader(response.headers)),
+		retryAfterMs: retryAfterMsOf(response.headers),
 	};
 	return response.status === 429 ? new RateLimitError(message, options) : new HttpError(message, options);
 }

@@ -1,4 +1,4 @@
-import { decodeHtmlEntities } from '../core/index';
+import { decodeHtmlEntities } from '../core/internal';
 import type {
 	AppleMusicArtwork,
 	AppleMusicNested,

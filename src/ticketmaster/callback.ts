@@ -1,4 +1,4 @@
-import type { Logger } from '../core/index';
+import type { Logger } from '../core/internal';
 
 /** A thrown or rejected value as log text. Never throws: the value is the caller's, and its
  *  `message` getter or `toString` may throw in turn. */

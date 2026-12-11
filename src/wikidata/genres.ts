@@ -1,9 +1,9 @@
-import { cachedRead, partsContext, type WikidataContext } from './context';
+import { cachedRead, partOptions, type WikidataContext } from './context';
 import { getClaims, wikidataItemIdOf } from './claims';
 import { getLabels } from './entities';
 import { assertLanguage, assertQid } from './ids';
 import { genresKey } from './keys';
-import type { WikidataEntityLabel, WikidataReadOptions } from './types';
+import type { WikidataEntityLabel, WikidataGenresOptions } from './types';
 
 const GENRE_PROPERTY = 'P136';
 const DEFAULT_GENRE_LIMIT = 8;
@@ -11,8 +11,8 @@ const DEFAULT_GENRE_LIMIT = 8;
 export async function getGenres(
 	context: WikidataContext,
 	qid: string,
-	options: WikidataReadOptions & { languages: readonly string[]; limit?: number },
-): Promise<WikidataEntityLabel[]> {
+	options: WikidataGenresOptions,
+): Promise<readonly WikidataEntityLabel[]> {
 	assertQid(qid);
 	if (!Array.isArray(options?.languages) || options.languages.length === 0) {
 		throw new TypeError('wikidata: `languages` must be a non-empty array of language codes.');
@@ -26,18 +26,18 @@ export async function getGenres(
 	// A refresh reaches the claims: the assembled list is only as new as what it is built from.
 	// The labels of the genre items stay cached reads; a label is not what a refresh is after.
 	const { priority, refresh, ticket, maxQueueMs } = options;
-	const parts = partsContext(context);
 
-	return cachedRead(
+	return cachedRead<readonly WikidataEntityLabel[]>(
 		context,
+		'genres',
 		genresKey(languages, limit, qid),
 		async () => {
-			const claims = await getClaims(parts, qid, GENRE_PROPERTY, {
-				priority,
-				refresh,
-				ticket,
-				maxQueueMs,
-			});
+			const claims = await getClaims(
+				context,
+				qid,
+				GENRE_PROPERTY,
+				partOptions({ priority, refresh, ticket, maxQueueMs }),
+			);
 			const genreIds: string[] = [];
 			for (const claim of claims) {
 				const id = wikidataItemIdOf(claim.value);
@@ -45,7 +45,10 @@ export async function getGenres(
 			}
 			const kept = genreIds.slice(0, limit);
 			if (kept.length === 0) return [];
-			const labels = await getLabels(parts, kept, { languages, priority, ticket, maxQueueMs });
+			const labels = await getLabels(context, kept, {
+				...partOptions({ priority, ticket, maxQueueMs }),
+				languages,
+			});
 			const genres: WikidataEntityLabel[] = [];
 			for (const id of kept) {
 				const label = labels[id];

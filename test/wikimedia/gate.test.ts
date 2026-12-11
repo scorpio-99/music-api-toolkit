@@ -623,8 +623,7 @@ describe('an absurd Retry-After', () => {
 		const client = createWikimediaClient({
 			userAgent: TEST_USER_AGENT,
 			fetch: recorded.fetch,
-			maxCooldownMs: 30_000,
-			retry: { baseDelayMs: 100_000, maxDelayMs: 100_000 },
+			throttle: { maxPauseMs: 30_000, baseDelayMs: 100_000, maxDelayMs: 100_000 },
 		});
 
 		await rejectionOf(client.getJson(REST_URL));
@@ -663,7 +662,7 @@ describe('the end of a pause', () => {
 		const client = createWikimediaClient({
 			userAgent: TEST_USER_AGENT,
 			fetch: recorded.fetch,
-			maxCooldownWaitMs: 100,
+			throttle: { maxWaitMs: 100 },
 		});
 		await rejectionOf(client.getJson(ACTION_URL));
 		await tick(215);

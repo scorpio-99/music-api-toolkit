@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { safeLogger, silentLogger, type Logger } from '../../src/core/index';
+import { safeLogger, silentLogger, type Logger } from '../../src/core/internal';
 
 describe('safeLogger', () => {
 	it('passes message and context through to both methods', () => {

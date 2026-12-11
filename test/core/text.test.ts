@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeHtmlEntities, foldName } from '../../src/core/index';
+import { decodeHtmlEntities, foldName } from '../../src/core/internal';
 
 describe('text', () => {
 	it('foldName strips diacritics, case and outer whitespace', () => {

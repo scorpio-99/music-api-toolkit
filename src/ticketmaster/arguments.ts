@@ -1,4 +1,4 @@
-import { isQueueTicket } from '../core/index';
+import { isQueueTicket } from '../core/internal';
 import type { TicketmasterRetryOverride } from './model';
 
 const PRIORITIES: readonly string[] = ['high', 'normal', 'low'];

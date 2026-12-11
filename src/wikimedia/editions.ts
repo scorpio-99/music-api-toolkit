@@ -1,3 +1,22 @@
+// The Wikipedia editions: the one check of an edition code and THE table of the editions whose
+// names differ. Here because `wikimedia` is the lowest module every reader of Wikipedia editions
+// (wikidata, wikipedia, identity) shares.
+
+/** An edition or language code: lower-case letters and digits, groups joined by `-`
+ *  (`en`, `zh-min-nan`, `be-x-old`), at most 20 characters. */
+const EDITION_CODE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const EDITION_CODE_MAX_LENGTH = 20;
+
+/** Whether `value` has the form of a Wikipedia edition or Wikimedia language code (`en`,
+ *  `zh-min-nan`); says nothing about whether that edition exists. */
+export function isEditionCode(value: unknown): value is string {
+	return (
+		typeof value === 'string' &&
+		value.length <= EDITION_CODE_MAX_LENGTH &&
+		EDITION_CODE_PATTERN.test(value)
+	);
+}
+
 /**
  * THE table of Wikipedia editions whose names differ. An edition has three names, and they
  * differ for the editions listed here (a selection of the known cases; an edition missing from
@@ -7,9 +26,6 @@
  * content (`nan`: what a Wikidata label or a search is asked with). Every module that turns an
  * edition code into a key, a host or a site id reads it from here, so one configured code
  * means the same edition everywhere.
- *
- * It lives in this module only because `wikimedia`, the lowest module the readers of
- * Wikipedia editions share, exposes no such table.
  */
 
 /**

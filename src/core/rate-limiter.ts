@@ -1,4 +1,5 @@
 import { createClock, elapsedMs, remainingMs, type Countdown, type Instant } from './clock';
+import { assertKnownFields, configFailure } from './config';
 import { ConfigError } from './errors';
 import { resolvePlace, type QueuePlace } from './queue';
 import { MAX_TIMER_MS } from './timeout';
@@ -9,16 +10,18 @@ import { armDeadline, createWaitQueue, resolveAgingMs } from './wait-queue';
  *  leaving. */
 export const DEFAULT_RATE_MARGIN_MS = 5;
 
+const OPTION_FIELDS: readonly string[] = ['maxPerWindow', 'windowMs', 'minIntervalMs', 'marginMs', 'agingMs'];
+
 export interface RateLimiterOptions {
 	/** At most this many dispatches inside ANY span of `windowMs`, both ends included. Omit for
 	 *  spacing only. A positive integer. */
-	maxPerWindow?: number;
+	maxPerWindow?: number | undefined;
 	/** Default 1000. A positive number. */
-	windowMs?: number;
+	windowMs?: number | undefined;
 	/** Minimum gap between two dispatches, start to start. Default 0 (no spacing). */
-	minSpacingMs?: number;
+	minIntervalMs?: number | undefined;
 	/**
-	 * Added to `windowMs` and to a positive `minSpacingMs` before either is measured. Default
+	 * Added to `windowMs` and to a positive `minIntervalMs` before either is measured. Default
 	 * `DEFAULT_RATE_MARGIN_MS` (5); a non-negative number.
 	 *
 	 * Without it the budget holds on paper only: a clock that counts whole milliseconds reads a
@@ -28,11 +31,11 @@ export interface RateLimiterOptions {
 	 * it, measured again after every wake. `0` gives the bare arithmetic (a turn exactly
 	 * `windowMs` after the oldest), which is right only on a clock a test drives itself.
 	 */
-	marginMs?: number;
+	marginMs?: number | undefined;
 	/** A priority that has waiters and has seen others get a turn ahead of it for this long
 	 *  gets the next turn, whatever waits above it. Default `DEFAULT_AGING_MS` (10 000 ms); a
 	 *  positive number, or `false` for strict priority. */
-	agingMs?: number | false;
+	agingMs?: number | false | undefined;
 }
 
 export interface RateLimiter {
@@ -62,7 +65,7 @@ interface Waiter {
 	reject(error: Error): void;
 }
 
-/** Requires `maxPerWindow` or `minSpacingMs` (else `ConfigError`). Spacing is start to start:
+/** Requires `maxPerWindow` or `minIntervalMs` (else `ConfigError`). Spacing is start to start:
  *  the limiter does not wait for a request to finish, so a stalled one does not hold the turn
  *  behind it. Combine with `createSemaphore(1)` where strictly serial execution is wanted.
  *
@@ -71,24 +74,30 @@ interface Waiter {
  *  and `elapsedMs` for the two cases a clock can still break: a wall clock set forward, and a
  *  monotonic clock coarser than the margin). */
 export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
+	if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+		throw new ConfigError('the rate limiter options must be an object.');
+	}
+	assertKnownFields(configFailure(), '', options, OPTION_FIELDS);
 	const { maxPerWindow } = options;
 	const windowMs = options.windowMs ?? 1000;
-	const minSpacingMs = options.minSpacingMs ?? 0;
+	const minIntervalMs = options.minIntervalMs ?? 0;
 	if (maxPerWindow !== undefined && (!Number.isInteger(maxPerWindow) || maxPerWindow < 1)) {
 		throw new ConfigError(`\`maxPerWindow\` must be a positive integer, got ${String(maxPerWindow)}.`);
 	}
 	if (!(windowMs > 0) || !Number.isFinite(windowMs)) {
 		throw new ConfigError(`\`windowMs\` must be a positive number, got ${String(windowMs)}.`);
 	}
-	if (!(minSpacingMs >= 0) || !Number.isFinite(minSpacingMs)) {
-		throw new ConfigError(`\`minSpacingMs\` must be a non-negative number, got ${String(minSpacingMs)}.`);
+	if (!(minIntervalMs >= 0) || !Number.isFinite(minIntervalMs)) {
+		throw new ConfigError(
+			`\`minIntervalMs\` must be a non-negative number, got ${String(minIntervalMs)}.`,
+		);
 	}
 	const marginMs = options.marginMs ?? DEFAULT_RATE_MARGIN_MS;
 	if (!(marginMs >= 0) || !Number.isFinite(marginMs)) {
 		throw new ConfigError(`\`marginMs\` must be a non-negative number, got ${String(marginMs)}.`);
 	}
-	if (maxPerWindow === undefined && minSpacingMs === 0) {
-		throw new ConfigError('A rate limiter needs `maxPerWindow` or a positive `minSpacingMs`.');
+	if (maxPerWindow === undefined && minIntervalMs === 0) {
+		throw new ConfigError('A rate limiter needs `maxPerWindow` or a positive `minIntervalMs`.');
 	}
 	const agingMs = resolveAgingMs(options.agingMs, '');
 
@@ -98,7 +107,7 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	const clock = createClock();
 	/** What a dispatch must be older than to leave the window, and what two must be apart. */
 	const guardedWindowMs = windowMs + marginMs;
-	const guardedSpacingMs = minSpacingMs > 0 ? minSpacingMs + marginMs : 0;
+	const guardedIntervalMs = minIntervalMs > 0 ? minIntervalMs + marginMs : 0;
 	const queue = createWaitQueue<Waiter>(agingMs);
 	/** Dispatch times still inside the window, oldest first. Only kept with `maxPerWindow`. */
 	const dispatched: Instant[] = [];
@@ -112,7 +121,7 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	function waitAt(now: Instant): number {
 		let wait = remainingMs(paused, now);
 		if (lastDispatch !== undefined) {
-			wait = Math.max(wait, guardedSpacingMs - elapsedMs(lastDispatch, now));
+			wait = Math.max(wait, guardedIntervalMs - elapsedMs(lastDispatch, now));
 		}
 		if (maxPerWindow !== undefined) {
 			while (dispatched.length > 0 && elapsedMs(dispatched[0] as Instant, now) >= guardedWindowMs) {
@@ -214,10 +223,9 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 		if (!(ms > 0)) return;
 		// A second refusal that names an earlier end (or falls back to a default) must not cut
 		// short what the first one established.
-		if (ms > remainingMs(blocked, now)) blocked = { at: now, ms, error };
-		const refusal = blocked?.error ?? error;
+		if (blocked === undefined || ms > remainingMs(blocked, now)) blocked = { at: now, ms, error };
 		stopTimer();
-		for (const waiter of queue.drain()) waiter.reject(refusal);
+		for (const waiter of queue.drain()) waiter.reject(blocked.error);
 	}
 
 	return { acquire, pause, block, blockedUntil };

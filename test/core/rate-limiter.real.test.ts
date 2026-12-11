@@ -89,7 +89,7 @@ describe('rate limiter on real timers', () => {
 	}, 20_000);
 
 	it('keeps a one-per-gap spacing (the MusicBrainz shape: spacing only, one caller at a time)', async () => {
-		const runs = await atPhases(12, () => takeTurns({ minSpacingMs: 100 }, 12));
+		const runs = await atPhases(12, () => takeTurns({ minIntervalMs: 100 }, 12));
 		for (const stamps of runs) {
 			expect(smallestGap(stamps.map((stamp) => stamp.mono))).toBeGreaterThan(100);
 			expect(smallestGap(stamps.map((stamp) => stamp.wall))).toBeGreaterThanOrEqual(100);
@@ -104,7 +104,7 @@ describe('rate limiter on real timers', () => {
 
 	it('keeps window and spacing together (the Ticketmaster shape: N per window, spaced)', async () => {
 		const runs = await atPhases(12, () =>
-			takeTurns({ maxPerWindow: 4, windowMs: 200, minSpacingMs: 20 }, 40),
+			takeTurns({ maxPerWindow: 4, windowMs: 200, minIntervalMs: 20 }, 40),
 		);
 		for (const stamps of runs) {
 			const mono = stamps.map((stamp) => stamp.mono);
@@ -126,7 +126,7 @@ describe('rate limiter on real timers', () => {
 		const stamps: number[] = [];
 		await Promise.all(
 			Array.from({ length: 3 }, async () => {
-				const pacer = createRateLimiter({ minSpacingMs: 50 });
+				const pacer = createRateLimiter({ minIntervalMs: 50 });
 				await Promise.all(
 					Array.from({ length: 14 }, async () => {
 						await pacer.acquire();

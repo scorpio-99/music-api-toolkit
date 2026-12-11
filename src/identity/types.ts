@@ -1,7 +1,6 @@
-import type { Cache, Logger, QueueTicket, StaleOnError } from '../core/index';
+import type { Cache, Logger, QueueTicket, RequestPriority, StaleOnError } from '../core/internal';
 import type { MusicBrainzClient } from '../musicbrainz/index';
 import type { WikidataClient, WikidataExternalIdMatch } from '../wikidata/index';
-import type { WikimediaRequestPriority } from '../wikimedia/index';
 
 export interface IdentityBridgeConfig {
 	/** The Wikidata readers. Every Wikimedia request of the bridge goes through this client and
@@ -152,7 +151,7 @@ export type IdentityMusicBrainzMode =
 
 export interface IdentityReadOptions {
 	/** Default `normal`. */
-	priority?: WikimediaRequestPriority;
+	priority?: RequestPriority;
 	/**
 	 * `true`: go to the network. Stored answers are skipped — the bridge's own entries and the
 	 * Wikidata and MusicBrainz reads below them — and replaced by what comes back. A failure

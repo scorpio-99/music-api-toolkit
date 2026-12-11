@@ -7,10 +7,10 @@ import {
 	parseRetryAfter,
 	redactText,
 	redactUrl,
-} from '../../src/core/index';
+} from '../../src/core/internal';
 import { isMusicBrainzId, parseArtistUrlRelations } from '../../src/musicbrainz/parse';
 import { assertExternalIdValue, assertLanguage, isWikidataQid } from '../../src/wikidata/ids';
-import { editionOfSiteId } from '../../src/wikidata/editions';
+import { editionOfSiteId } from '../../src/wikimedia/editions';
 import { isWikimediaHost, parseWikimediaUrl } from '../../src/wikimedia/classify';
 
 /**

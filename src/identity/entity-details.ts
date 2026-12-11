@@ -1,4 +1,4 @@
-import { RateLimitError, StalledError, TimeoutError, sleep } from '../core/index';
+import { RateLimitError, StalledError, TimeoutError, sleep } from '../core/internal';
 import { isMusicBrainzId } from '../musicbrainz/index';
 import {
 	bestWikidataClaim,

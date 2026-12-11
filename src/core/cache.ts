@@ -2,21 +2,21 @@ export interface CacheWrapOptions<T> {
 	/** The caller wants the network: a fresh entry is skipped and the fetcher runs. Stored
 	 *  copies are NOT cleared first — a failed fetch may still be answered by one (failure rule
 	 *  below). A request already in flight for the key is joined. Default `false`. */
-	refresh?: boolean;
+	refresh?: boolean | undefined;
 	/** `false`: keep this key out of durable storage and give it no stale fallback. For
 	 *  high-cardinality keys (typed search terms, ad-hoc id sets) that would only churn a
 	 *  persistent store. Default `true`. Use one setting per key: the kept layer belongs to the
 	 *  key, not to the call. */
-	persist?: boolean;
+	persist?: boolean | undefined;
 	/** Return `false` for a value that is a valid answer but not a state worth keeping (an
 	 *  empty assembled list): it is held for its TTL in the running process, but it does not
 	 *  replace the kept copy a later failure or a later process start would be answered from. */
-	shouldPersist?: (value: T) => boolean;
+	shouldPersist?: ((value: T) => boolean) | undefined;
 	/** The TTL for this value, in place of `ttlMs`: a miss or an empty result usually deserves
 	 *  a shorter life than a hit. Called once per successful fetch. A result that is not a
 	 *  positive finite number returns the value WITHOUT storing it — the way to hand a caller
 	 *  an answer that must not be remembered (a partial result). What was stored before stays. */
-	ttlFor?: (value: T) => number;
+	ttlFor?: ((value: T) => number) | undefined;
 	/** Decides whether a stored copy may answer a failed fetch. `ageMs` is the time since that
 	 *  copy was stored, `value` is the copy. Return `false` to let the error surface:
 	 *  - for an error no old copy should paper over (a rejected credential),
@@ -28,11 +28,11 @@ export interface CacheWrapOptions<T> {
 	 *  Asked again on EVERY read the copy would answer because of a failure, not only on the
 	 *  read that failed (failure rule below). A predicate that throws counts as `false`.
 	 *  Default: every error, any age the cache still holds, any non-null value. */
-	staleIfError?: (error: unknown, ageMs: number, value: T) => boolean;
+	staleIfError?: ((error: unknown, ageMs: number, value: T) => boolean) | undefined;
 	/** The fetch spends a scarce shared budget (a daily quota). An implementation that
 	 *  revalidates stored copies in the background must pace that for this key instead of
 	 *  doing it on every cold read. Default `false`. */
-	quotaBound?: boolean;
+	quotaBound?: boolean | undefined;
 }
 
 /** A `staleIfError` for keys whose stored copy must never answer a failure. */
@@ -41,9 +41,9 @@ export function neverStale(): boolean {
 }
 
 export interface CachePeek<T> {
-	value: T;
-	/** Time since the value was stored. The caller compares it with its own TTL. */
-	ageMs: number;
+	readonly value: T;
+	/** Time since the value was stored, in ms. The caller compares it with its own TTL. */
+	readonly ageMs: number;
 }
 
 /**
@@ -91,10 +91,14 @@ export interface CachePeek<T> {
  * (`deepFreeze`, which states the rule).
  */
 export interface Cache {
+	/** The value stored under `key` while it is younger than `ttlMs` (or than `ttlFor(value)`),
+	 *  else what `fetcher` resolves with, stored for that long; concurrent calls for one key
+	 *  share one `fetcher` call. A failed fetch rejects unless the failure rule (4) lets a stored
+	 *  copy answer. `options` as documented on `CacheWrapOptions`. */
 	wrap<T>(key: string, ttlMs: number, fetcher: () => Promise<T>, options?: CacheWrapOptions<T>): Promise<T>;
 	/** The stored copy for `key`, whatever its age, without fetching and without counting as
 	 *  a use. `null` when nothing is stored. */
-	peek<T>(key: string): Promise<CachePeek<T> | null>;
+	peek<T = unknown>(key: string): Promise<CachePeek<T> | null>;
 	/** Drops every stored entry whose key starts with one of `prefixes`; requests in flight
 	 *  stay joinable and still store their result. Without an argument: drops everything and
 	 *  detaches the requests in flight (each still answers its callers, but is no longer

@@ -1,7 +1,8 @@
+import { isEditionCode } from '../wikimedia/internal';
+
 const QID_PATTERN = /^Q[1-9]\d*$/;
 const PROPERTY_PATTERN = /^P[1-9]\d*$/;
 const EXTERNAL_ID_PATTERN = /^[A-Za-z0-9._:-]+$/;
-const LANGUAGE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /** A Wikidata item id: `Q` and a positive number without leading zeros. */
 export function isWikidataQid(value: unknown): value is string {
@@ -29,7 +30,7 @@ export function assertExternalIdValue(value: unknown): asserts value is string {
 }
 
 export function assertLanguage(value: unknown): asserts value is string {
-	if (typeof value !== 'string' || !LANGUAGE_PATTERN.test(value)) {
+	if (!isEditionCode(value)) {
 		throw new TypeError('wikidata: expected a lower-case language code such as "en" or "zh-min-nan".');
 	}
 }

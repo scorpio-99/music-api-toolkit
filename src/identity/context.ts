@@ -6,7 +6,7 @@ import {
 	type Cache,
 	type Logger,
 	type StaleOnError,
-} from '../core/index';
+} from '../core/internal';
 import type { MusicBrainzClient, MusicBrainzReadOptions } from '../musicbrainz/index';
 import type { WikidataClient, WikidataReadOptions } from '../wikidata/index';
 import type { IdentityArtistLinks, IdentityArtistLinksResult, IdentityReadOptions } from './types';

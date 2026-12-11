@@ -1,7 +1,7 @@
 // The neutral model and the option types of the client. Everything here is plain data:
 // JSON-serialisable, no class instances, no provider resource shapes.
 
-import type { QueueTicket } from '../core/index';
+import type { QueueTicket } from '../core/internal';
 
 export type TicketmasterRequestPriority = 'high' | 'normal' | 'low';
 

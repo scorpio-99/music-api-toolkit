@@ -251,3 +251,62 @@ describe('wikidata staleOnError: assembled results and batches', () => {
 		expect(events.map((event) => event.key)).toEqual(['wikidata:label:v1:en,mul:Q1']);
 	});
 });
+
+describe('wikidata staleOnError per read', () => {
+	it("a read's own mode replaces the client's, both ways", async () => {
+		const never = world();
+		const claims = await never.wikidata.getClaims(Q, 'P434');
+		vi.setSystemTime(Date.now() + 8 * DAY);
+		never.takeDown();
+		expect(await never.wikidata.getClaims(Q, 'P434', { staleOnError: 'reads' })).toEqual(claims);
+		expect(never.events).toHaveLength(1);
+
+		const reads = world({ staleOnError: 'reads' });
+		await reads.wikidata.getClaims(Q, 'P434');
+		vi.setSystemTime(Date.now() + 8 * DAY);
+		reads.takeDown();
+		expect(
+			await rejectionOf(reads.wikidata.getClaims(Q, 'P434', { staleOnError: 'never' })),
+		).toBeInstanceOf(HttpError);
+		expect(reads.events).toEqual([]);
+	});
+
+	it('refuses a mode that is none with TypeError, before any request', async () => {
+		const { wikidata } = world();
+		for (const staleOnError of ['always', null, true]) {
+			expect(
+				await rejectionOf(wikidata.getClaims(Q, 'P434', { staleOnError: staleOnError as never })),
+			).toBeInstanceOf(TypeError);
+		}
+	});
+
+	it("the parts of a genre list are read under 'never' whatever the read asks for", async () => {
+		const { wikidata, events, takeDown } = assembled();
+		await wikidata.getClaims(Q, 'P136');
+		await wikidata.getLabels(['Q11399'], { languages: ['en'] });
+		vi.setSystemTime(Date.now() + 8 * DAY);
+		takeDown();
+		// No genre list of its own is stored: the parts' copies must not build one.
+		expect(
+			await rejectionOf(wikidata.getGenres(Q, { languages: ['en'], staleOnError: 'reads' })),
+		).toBeInstanceOf(NetworkError);
+		expect(events).toEqual([]);
+	});
+
+	it('names the module and the kind of read in every event', async () => {
+		const { wikidata, events, takeDown } = world({ staleOnError: 'reads' });
+		await wikidata.getClaims(Q, 'P434');
+		await wikidata.findEntityByExternalId('P2850', '1000000001');
+		await wikidata.getSitelinks([Q], { languages: ['en'] });
+		vi.setSystemTime(Date.now() + 8 * DAY);
+		takeDown();
+		await wikidata.getClaims(Q, 'P434');
+		await wikidata.findEntityByExternalId('P2850', '1000000001');
+		await wikidata.getSitelinks([Q], { languages: ['en'] });
+		expect(events.map(({ provider, kind }) => [provider, kind])).toEqual([
+			['wikidata', 'claims'],
+			['wikidata', 'external-id'],
+			['wikidata', 'sitelinks'],
+		]);
+	});
+});

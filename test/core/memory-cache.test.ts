@@ -5,7 +5,7 @@ import {
 	createMemoryCache,
 	neverStale,
 	resolveCache,
-} from '../../src/core/index';
+} from '../../src/core/internal';
 import { deferred } from './helpers';
 
 const MINUTE = 60_000;

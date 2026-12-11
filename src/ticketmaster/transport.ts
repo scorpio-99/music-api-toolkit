@@ -11,8 +11,8 @@ import {
 	retryAfterExceeds,
 	sleep,
 	toHttpError,
-} from '../core/index';
-import type { FetchLike, JsonResponse, QueueTicket } from '../core/index';
+} from '../core/internal';
+import type { FetchLike, JsonResponse, QueueTicket } from '../core/internal';
 import { assertRetryOverride } from './arguments';
 import { notifyCaller } from './callback';
 import type { ResolvedTicketmasterConfig } from './config';
@@ -315,7 +315,10 @@ export function createTicketmasterTransport(
 				if (!isTransientFailure(error) || !another || failures >= policy.attempts) throw error;
 				// Outside the turn: the slot is free during the wait.
 				await sleep(
-					backoffDelay(failures - 1, { baseMs: policy.baseDelayMs, maxMs: policy.maxDelayMs }),
+					backoffDelay(failures - 1, {
+						baseDelayMs: policy.baseDelayMs,
+						maxDelayMs: policy.maxDelayMs,
+					}),
 				);
 				continue;
 			}
@@ -396,8 +399,8 @@ export function createTicketmasterTransport(
 			if (!declined) {
 				await sleep(
 					backoffDelay(failures - 1, {
-						baseMs: policy.baseDelayMs,
-						maxMs: policy.maxDelayMs,
+						baseDelayMs: policy.baseDelayMs,
+						maxDelayMs: policy.maxDelayMs,
 						retryAfterMs: error.retryAfterMs,
 					}),
 				);

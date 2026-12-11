@@ -1,7 +1,9 @@
-import { MusicApiError, type MusicApiErrorOptions } from '../core/index';
+import { MusicApiError, brandError, hasErrorBrand, type MusicApiErrorOptions } from '../core/internal';
 
 export interface WikimediaApiErrorOptions extends MusicApiErrorOptions {
+	/** The Action API's error code (`no-such-entity`, `cirrussearch-too-busy-error`, …). */
 	code: string;
+	/** The host that answered (`www.wikidata.org`, `en.wikipedia.org`, …). */
 	host: string;
 }
 
@@ -16,7 +18,17 @@ export class WikimediaApiError extends MusicApiError {
 	constructor(message: string, options: WikimediaApiErrorOptions) {
 		super(message, options);
 		this.name = 'WikimediaApiError';
+		brandError(this, 'WikimediaApiError');
 		this.code = options.code;
 		this.host = options.host;
 	}
+}
+
+/** A `WikimediaApiError`, from either copy of the package (see core's `isMusicApiError`); with
+ *  `code`, only one that carries that Action API code. */
+export function isWikimediaApiError(value: unknown, code?: string): value is WikimediaApiError {
+	return (
+		hasErrorBrand(value, 'WikimediaApiError') &&
+		(code === undefined || (value as WikimediaApiError).code === code)
+	);
 }

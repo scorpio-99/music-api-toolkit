@@ -1,14 +1,53 @@
 import { redactText, redactUrl } from './redact';
 
+/** Where an error of this package keeps the names of its classes. `Symbol.for`: the ESM and the
+ *  CommonJS build are two copies of every class, so `instanceof` fails across them, while a
+ *  registered symbol is the same in both. */
+const ERROR_KINDS = Symbol.for('music-api-toolkit.error-kinds');
+
+/** Adds `name` to the class names `error` carries; every error class of the package calls it
+ *  in its constructor, after `super`, with its own class name (unique package-wide). */
+export function brandError(error: MusicApiError, name: string): void {
+	const kinds = (error as unknown as Record<symbol, unknown>)[ERROR_KINDS];
+	if (Array.isArray(kinds)) {
+		kinds.push(name);
+		return;
+	}
+	Object.defineProperty(error, ERROR_KINDS, { value: [name], enumerable: false, configurable: true });
+}
+
+/** Whether `value` is an error of this package of the class `name` or a subclass of it, from
+ *  whichever copy of the package (ESM or CommonJS) it was thrown. A getter that throws counts as
+ *  no brand. */
+export function hasErrorBrand(value: unknown, name: string): boolean {
+	if (typeof value !== 'object' || value === null) return false;
+	try {
+		const kinds = (value as Record<symbol, unknown>)[ERROR_KINDS];
+		return Array.isArray(kinds) && kinds.includes(name);
+	} catch {
+		return false;
+	}
+}
+
 export interface MusicApiErrorOptions {
-	/** The module's short name ('wikidata', 'apple-music', …). */
-	provider?: string;
+	/** The module that raises the error ('wikidata', 'apple-music', …); see
+	 *  `MusicApiError.provider`. */
+	provider?: string | undefined;
 	cause?: unknown;
 }
 
-/** Base of every error the library throws on purpose; `instanceof MusicApiError` separates
- *  them from programming errors. `provider` is the module's short name ('wikidata',
- *  'apple-music', …), absent for errors that belong to no provider. */
+/**
+ * Base of every error the library throws on purpose: `isMusicApiError` separates them from
+ * programming errors. Test an error with the `is…` guards (`isHttpError`, `isRateLimitError`,
+ * …), not with `instanceof`: the guards read a mark every error of the package carries, which
+ * holds when the package is loaded twice (an ESM and a CommonJS copy in one process), where
+ * `instanceof` against the other copy's class is `false`.
+ *
+ * `provider` is the module that raised the error: for HTTP, network and timeout errors the one
+ * that sent the request (`wikimedia` for every Wikimedia host), for `ParseError` the one that
+ * judged the answer, for `ConfigError` the one being configured; absent for an error of a core
+ * helper called on its own.
+ */
 export class MusicApiError extends Error {
 	readonly provider?: string;
 
@@ -18,6 +57,7 @@ export class MusicApiError extends Error {
 		// an `Error` subclass; without this `instanceof` fails there.
 		Object.setPrototypeOf(this, new.target.prototype);
 		this.name = 'MusicApiError';
+		brandError(this, 'MusicApiError');
 		this.provider = options?.provider;
 		// A runtime whose `Error` ignores the options bag would drop the cause.
 		if (options?.cause !== undefined && this.cause === undefined) {
@@ -30,19 +70,23 @@ export class MusicApiError extends Error {
 	}
 }
 
-/** Invalid configuration, detected when a factory or helper is called: a missing or
- *  browser-like User-Agent, no `fetch` available, a non-positive concurrency. Never retried. */
+/** Invalid configuration of a client factory or a core creator (`createMemoryCache`,
+ *  `createSemaphore`, …): an unknown option, a value out of its range, a missing or
+ *  browser-like User-Agent, no `fetch` available. Detected when the factory runs, before any
+ *  request; never retried. An invalid argument of a method call is a `TypeError` or
+ *  `RangeError` instead. */
 export class ConfigError extends MusicApiError {
 	constructor(message: string, options?: MusicApiErrorOptions) {
 		super(message, options);
 		this.name = 'ConfigError';
+		brandError(this, 'ConfigError');
 	}
 }
 
 export interface TimeoutErrorOptions extends MusicApiErrorOptions {
 	timeoutMs: number;
 	/** The request was never sent: it was still waiting for its turn. Default `false`. */
-	queued?: boolean;
+	queued?: boolean | undefined;
 }
 
 /** No complete answer (headers AND body) within `timeoutMs`, or, with `queued: true`, a
@@ -56,6 +100,7 @@ export class TimeoutError extends MusicApiError {
 	constructor(message: string, options: TimeoutErrorOptions) {
 		super(message, options);
 		this.name = 'TimeoutError';
+		brandError(this, 'TimeoutError');
 		this.timeoutMs = options.timeoutMs;
 		this.queued = options.queued === true;
 	}
@@ -76,6 +121,7 @@ export class StalledError extends MusicApiError {
 	constructor(message: string, options: StalledErrorOptions) {
 		super(message, options);
 		this.name = 'StalledError';
+		brandError(this, 'StalledError');
 		this.retryAfterMs = options.retryAfterMs;
 	}
 }
@@ -83,12 +129,12 @@ export class StalledError extends MusicApiError {
 export interface NetworkErrorOptions extends MusicApiErrorOptions {
 	/** The URL of the request that failed, as sent. Never stored: it only tells the constructor
 	 *  which query values and credentials to take out of the cause. */
-	url?: string;
+	url?: string | undefined;
 	/** Values that must not appear anywhere in the error: the token or key the request carried
 	 *  in a HEADER, which `url` cannot name. Never stored. Each is taken out of the message and
 	 *  of every level of the cause, as given, percent-encoded and in base64; `redactText` states
 	 *  what that does not catch. Default: none. */
-	secrets?: readonly string[];
+	secrets?: readonly string[] | undefined;
 }
 
 /** What tells `redactText` which values to take out: never stored on an error. */
@@ -172,15 +218,21 @@ export class NetworkError extends MusicApiError {
 			cause: summarizeCause(options?.cause, redaction, 0),
 		});
 		this.name = 'NetworkError';
+		brandError(this, 'NetworkError');
 	}
 }
 
 export interface HttpErrorOptions extends MusicApiErrorOptions {
+	/** The HTTP status received, or for a refusal without a response the status the pause it
+	 *  stands for began with. */
 	status: number;
 	/** Stored redacted, whatever is passed. */
 	url: string;
-	code?: string;
-	retryAfterMs?: number;
+	/** The provider's own error code, when the answer named one (`DIS1004`, `40403`, …). */
+	code?: string | undefined;
+	/** How long the provider asked the client to stay away, in ms (from `Retry-After`, or what
+	 *  is left of a pause in force). */
+	retryAfterMs?: number | undefined;
 }
 
 /** A response with a non-ok status that the calling module does not treat as a definitive
@@ -197,6 +249,7 @@ export class HttpError extends MusicApiError {
 	constructor(message: string, options: HttpErrorOptions) {
 		super(message, options);
 		this.name = 'HttpError';
+		brandError(this, 'HttpError');
 		this.status = options.status;
 		this.url = redactUrl(options.url);
 		this.code = options.code;
@@ -213,6 +266,7 @@ export class RateLimitError extends HttpError {
 	constructor(message: string, options: HttpErrorOptions) {
 		super(message, options);
 		this.name = 'RateLimitError';
+		brandError(this, 'RateLimitError');
 	}
 }
 
@@ -220,12 +274,14 @@ export interface ParseErrorOptions extends MusicApiErrorOptions {
 	/** Stored redacted, whatever is passed. */
 	url: string;
 	/** As `NetworkErrorOptions.secrets`: taken out of the cause. Never stored. */
-	secrets?: readonly string[];
+	secrets?: readonly string[] | undefined;
 }
 
-/** An ok response whose body is not valid JSON, or not the JSON value the endpoint answers
- *  with (a module says where it checks that). Says nothing about the resource, so it is
- *  an error (never cached), not a miss.
+/** An ok response whose body is not valid JSON, or not the document the endpoint promises (a
+ *  search cut short, an entity read that does not mention the asked item, a body without the
+ *  expected member): every module reports a malformed answer with this class, `provider`
+ *  naming the module that judged it. Says nothing about the resource, so it is an error (never
+ *  cached), not a miss.
  *
  *  `cause` is a summary of what is passed (name, message, code, as for `NetworkError`), never
  *  that object, with the query values of `url` and the `secrets` taken out. `requestJson`
@@ -239,6 +295,52 @@ export class ParseError extends MusicApiError {
 			cause: summarizeCause(options.cause, { url: options.url, secrets: options.secrets }, 0),
 		});
 		this.name = 'ParseError';
+		brandError(this, 'ParseError');
 		this.url = redactUrl(options.url);
 	}
+}
+
+/** An error of this package, from either copy of it (see `MusicApiError`). */
+export function isMusicApiError(value: unknown): value is MusicApiError {
+	return hasErrorBrand(value, 'MusicApiError');
+}
+
+/** A `ConfigError`, from either copy of the package. */
+export function isConfigError(value: unknown): value is ConfigError {
+	return hasErrorBrand(value, 'ConfigError');
+}
+
+/** An `HttpError` (a `RateLimitError` and every provider subclass included), from either copy
+ *  of the package; with `status`, only one whose `status` is that number. */
+export function isHttpError(value: unknown, status?: number): value is HttpError {
+	return (
+		hasErrorBrand(value, 'HttpError') && (status === undefined || (value as HttpError).status === status)
+	);
+}
+
+/** A `RateLimitError` (provider subclasses included), from either copy of the package. */
+export function isRateLimitError(value: unknown): value is RateLimitError {
+	return hasErrorBrand(value, 'RateLimitError');
+}
+
+/** A `TimeoutError`, from either copy of the package. `queued` tells a request that was never
+ *  sent from one the host did not answer in time. */
+export function isTimeoutError(value: unknown): value is TimeoutError {
+	return hasErrorBrand(value, 'TimeoutError');
+}
+
+/** A `NetworkError`, from either copy of the package. */
+export function isNetworkError(value: unknown): value is NetworkError {
+	return hasErrorBrand(value, 'NetworkError');
+}
+
+/** A `ParseError` (a malformed answer, whichever module judged it), from either copy of the
+ *  package. */
+export function isParseError(value: unknown): value is ParseError {
+	return hasErrorBrand(value, 'ParseError');
+}
+
+/** A `StalledError`, from either copy of the package. */
+export function isStalledError(value: unknown): value is StalledError {
+	return hasErrorBrand(value, 'StalledError');
 }

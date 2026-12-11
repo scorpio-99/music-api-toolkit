@@ -1,4 +1,11 @@
-import { HttpError, RateLimitError, toHttpError, type JsonResponse, type MusicApiError } from '../core/index';
+import {
+	HttpError,
+	RateLimitError,
+	retryAfterMsOf,
+	toHttpError,
+	type JsonResponse,
+	type MusicApiError,
+} from '../core/internal';
 import { WikimediaApiError } from './errors';
 
 export const WIKIMEDIA_PROVIDER = 'wikimedia';
@@ -76,8 +83,9 @@ export function classifyWikimediaResponse(target: WikimediaTarget, response: Jso
 		if (status === 429 || status === 503) {
 			// 503 is Wikimedia's other way of saying "slow down" and pauses the gate like a
 			// 429, so it carries the same class: a caller branches on one thing.
+			// `toHttpError` already gives a 429 its class.
 			const throttle =
-				error instanceof RateLimitError
+				status === 429
 					? error
 					: new RateLimitError(error.message, {
 							provider: WIKIMEDIA_PROVIDER,
@@ -109,7 +117,7 @@ export function classifyWikimediaResponse(target: WikimediaTarget, response: Jso
 		const code = errorCodeOf(response.data);
 		if (code !== undefined) {
 			if (THROTTLE_CODES.has(code)) {
-				const { retryAfterMs } = toHttpError(request, response);
+				const retryAfterMs = retryAfterMsOf(response.headers);
 				return {
 					kind: 'throttled',
 					// `status` stays the one received (200): the throttle is in the body.

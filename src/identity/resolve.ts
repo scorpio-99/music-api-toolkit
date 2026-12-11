@@ -1,4 +1,4 @@
-import { deepFreeze, neverStale, staleOnErrorCovers } from '../core/index';
+import { deepFreeze, neverStale, staleOnErrorCovers } from '../core/internal';
 import { isMusicBrainzId, wikidataIdFromMusicBrainzRelations } from '../musicbrainz/index';
 import { isWikidataQid, type WikidataReadOptions } from '../wikidata/index';
 import { appleArtistUrls, assertAppleArtistId } from './apple-urls';

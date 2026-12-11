@@ -23,7 +23,7 @@ import {
 	type StallBreaker,
 	type Throttle,
 	type ThrottleRefusal,
-} from '../core/index';
+} from '../core/internal';
 import {
 	APPLE_MUSIC_PROVIDER,
 	AppleMusicError,
@@ -548,8 +548,8 @@ export function createTransport(config: TransportConfig): Transport {
 			return { kind: 'fail' };
 		}
 		const delayMs = backoffDelay(attempt, {
-			baseMs: retry.baseDelayMs,
-			maxMs: retry.maxDelayMs,
+			baseDelayMs: retry.baseDelayMs,
+			maxDelayMs: retry.maxDelayMs,
 			jitterMs: retry.jitterMs,
 			retryAfterMs,
 		});
@@ -786,6 +786,8 @@ export function createTransport(config: TransportConfig): Transport {
 							? 'reads-and-refresh'
 							: config.staleOnError,
 					maxStaleMs: ttl.maxStaleMs,
+					provider: 'apple-music',
+					kind: 'catalog',
 					credentialed: true,
 					// An ok answer that only travels as a throw is no failure to answer.
 					refuses: (error) => error instanceof Unstored,

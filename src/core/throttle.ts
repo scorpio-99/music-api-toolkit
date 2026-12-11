@@ -15,20 +15,20 @@ export interface ThrottleOptions {
 	 *  further throttle answer and starts at this figure again after the first answer that is
 	 *  not one. Default `DEFAULT_THROTTLE_BASE_DELAY_MS` (5 000); a non-negative number, `0`:
 	 *  no pause without a `Retry-After`. */
-	baseDelayMs?: number;
+	baseDelayMs?: number | undefined;
 	/** The ceiling of that doubling. Default `DEFAULT_THROTTLE_MAX_DELAY_MS` (60 000); a
 	 *  non-negative number. */
-	maxDelayMs?: number;
+	maxDelayMs?: number | undefined;
 	/** The longest pause ONE answer starts, whatever its `Retry-After` says. Default
 	 *  `DEFAULT_THROTTLE_MAX_PAUSE_MS` (300 000); a positive number. A mistaken or hostile
 	 *  header (a date decades ahead) would otherwise close the client for the life of the
 	 *  process; after the bounded pause the next request is sent, and a server that still
 	 *  declines starts the next pause. */
-	maxPauseMs?: number;
+	maxPauseMs?: number | undefined;
 	/** The longest a request waits for a pause to end. A request that would wait longer is not
 	 *  sent: it is refused at once, before queueing and wherever it waits. Default
 	 *  `DEFAULT_THROTTLE_MAX_WAIT_MS` (10 000); a non-negative number, `0` never waits. */
-	maxWaitMs?: number;
+	maxWaitMs?: number | undefined;
 }
 
 /** The refusal of a request a pause keeps back for longer than `maxWaitMs`, given what is left
@@ -76,20 +76,38 @@ export interface Throttle {
 
 const OPTION_FIELDS: readonly string[] = ['baseDelayMs', 'maxDelayMs', 'maxPauseMs', 'maxWaitMs'];
 
+/** Where a throttle is configured, for its error messages. */
+export interface ThrottleContext {
+	/** Carried by every `ConfigError` and error of the throttle, and prefixes its message. */
+	provider?: string | undefined;
+	/** The option the throttle options were passed as (`throttle`): the messages then name
+	 *  `throttle.maxPauseMs` instead of `maxPauseMs`. */
+	field?: string | undefined;
+}
+
 /** A throttle; a wrong option is a `ConfigError` carrying `provider`. */
-export function createThrottle(options?: ThrottleOptions, context?: { provider?: string }): Throttle {
+export function createThrottle(options?: ThrottleOptions, context?: ThrottleContext): Throttle {
 	const provider = context?.provider;
 	const prefix = provider === undefined ? '' : `${provider}: `;
+	const where = context?.field === undefined ? '' : `${context.field}.`;
 	function fail(message: string): never {
 		throw new ConfigError(`${prefix}${message}`, { provider });
 	}
 	if (options !== undefined) {
 		if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-			fail('the throttle options must be an object.');
+			fail(
+				context?.field === undefined
+					? 'the throttle options must be an object.'
+					: `\`${context.field}\` must be an object.`,
+			);
 		}
 		for (const field of Object.keys(options)) {
 			if (!OPTION_FIELDS.includes(field)) {
-				fail(`unknown throttle option \`${field}\`; the options are ${OPTION_FIELDS.join(', ')}.`);
+				fail(
+					context?.field === undefined
+						? `unknown throttle option \`${field}\`; the options are ${OPTION_FIELDS.join(', ')}.`
+						: `unknown option \`${where}${field}\`; the options are ${OPTION_FIELDS.join(', ')}.`,
+				);
 			}
 		}
 	}
@@ -97,7 +115,7 @@ export function createThrottle(options?: ThrottleOptions, context?: { provider?:
 		const ms = value === undefined ? fallback : value;
 		if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || (positive && ms === 0)) {
 			fail(
-				`\`${name}\` must be a ${positive ? 'positive' : 'non-negative'} number, got ${typeof ms === 'number' ? String(ms) : typeof ms}.`,
+				`\`${where}${name}\` must be a ${positive ? 'positive' : 'non-negative'} number, got ${typeof ms === 'number' ? String(ms) : ms === null ? 'null' : typeof ms}.`,
 			);
 		}
 		return ms;

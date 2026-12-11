@@ -1,4 +1,4 @@
-import { foldName } from '../core/index';
+import { foldName } from '../core/internal';
 import type { TicketmasterContext } from './context';
 import type {
 	TicketmasterReadOptions,

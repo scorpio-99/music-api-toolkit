@@ -1,4 +1,4 @@
-import type { ResponseHeadersLike } from '../core/index';
+import type { ResponseHeadersLike } from '../core/internal';
 import type { TicketmasterQuotaSnapshot, TicketmasterRateLimitEvent } from './model';
 
 /** A header as a number; `NaN` when it is absent or empty (`Number(null)` would read as 0 and

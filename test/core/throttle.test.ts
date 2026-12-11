@@ -141,7 +141,7 @@ describe('waiting and refusing', () => {
 
 	it('a governed limiter holds its waiters through a short pause and rejects them through `turn` for a long one', async () => {
 		const throttle = createThrottle({ maxWaitMs: 5_000 });
-		const limiter = createRateLimiter({ minSpacingMs: 100, marginMs: 0 });
+		const limiter = createRateLimiter({ minIntervalMs: 100, marginMs: 0 });
 		throttle.govern(limiter);
 		await limiter.acquire();
 		let firstAt = -1;
@@ -164,7 +164,7 @@ describe('waiting and refusing', () => {
 
 	it('`turn` passes other rejections of the limiter through', async () => {
 		const throttle = createThrottle();
-		const limiter = createRateLimiter({ minSpacingMs: 100 });
+		const limiter = createRateLimiter({ minIntervalMs: 100 });
 		const own = new Error('blocked for another reason');
 		limiter.block(Date.now() + 10_000, own);
 		await expect(throttle.turn(limiter, refuse)).rejects.toBe(own);

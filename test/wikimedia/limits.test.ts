@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError } from '../../src/core/index';
-import { createWikimediaClient, type WikimediaClient, type WikimediaLimits } from '../../src/wikimedia/index';
+import { ConfigError } from '../../src/core/internal';
+import {
+	createWikimediaClient,
+	type WikimediaClient,
+	type WikimediaLimitsConfig,
+} from '../../src/wikimedia/index';
 import { fakeResponse, heldFetch } from '../core/helpers';
 import { ACTION_URL, METRICS_URL, REST_URL, TEST_USER_AGENT, recordingFetch, settle } from './helpers';
 
@@ -30,7 +34,7 @@ function burst(client: WikimediaClient, perLane: number): Promise<unknown>[] {
 	return reads;
 }
 
-function held(limits: WikimediaLimits) {
+function held(limits: WikimediaLimitsConfig) {
 	const fetch = heldFetch();
 	const client = createWikimediaClient({
 		userAgent: TEST_USER_AGENT,

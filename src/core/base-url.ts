@@ -5,11 +5,11 @@ export interface BaseUrlOptions {
 	/** The module's short name: the error's `provider` and the prefix of its message. */
 	provider: string;
 	/** The option's name in the message. Default `'baseUrl'`. */
-	field?: string;
+	field?: string | undefined;
 	/** `true` accepts `http:` for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`): a
 	 *  local test server or proxy, where nothing leaves the device. Every other host needs
 	 *  `https:` whatever this says. Default `false`. */
-	allowLoopbackHttp?: boolean;
+	allowLoopbackHttp?: boolean | undefined;
 }
 
 const URL_SHAPE = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)(.*)$/;
