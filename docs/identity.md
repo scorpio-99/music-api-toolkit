@@ -162,6 +162,7 @@ let a newly bridged artist be found sooner, lower both, or call with `refresh`.
 | `resolveEntityLinks(qid, options?)`            | The same shape for an item id you already hold (no search)       | `IdentityReadOptions`                               | never                |
 | `getArticleTitles(appleArtistId, options?)`    | `IdentityArticleTitles \| null`: `{ qid, titles, homeLanguage }` | `IdentityArticleTitlesOptions`                      | never                |
 | `getEntityArticleTitles(qid, options?)`        | The same for an item id you already hold (no search)             | `IdentityReadOptions`                               | never                |
+| `prefetchEntityArticleTitles(qids, options?)`  | `IdentityArticleTitlesPrefetch`: `{ failed, error? }`            | `IdentityReadOptions`                               | never                |
 | `findEntityByAppleId(appleArtistId, options?)` | `WikidataExternalIdMatch \| null`: `{ qid, sitelinkCount }`      | `IdentityReadOptions`                               | never                |
 | `disambiguateSameName(artists, options?)`      | A copy of the list, same-name entries cleaned up                 | `IdentitySameNameOptions` and `IdentityReadOptions` | never                |
 
@@ -169,6 +170,32 @@ let a newly bridged artist be found sooner, lower both, or call with `refresh`.
 as a string: as a number it has already lost digits). `qid` is a Wikidata item id (`Q` and
 digits). Use `getArticleTitles` for lists and grids and `resolveArtistLinks` for the one artist a
 person is looking at (with `priority: 'high'`).
+
+`prefetchEntityArticleTitles` is for a list whose item ids you stored: it reads the sitelinks of
+all of them, up to 50 ids per request, into the entries the title lookups read, so each
+`getArticleTitles(id, { knownQid })` or `getEntityArticleTitles(qid)` after it sends only the
+origin claims it needs, if any. Await it before the lookups: a lookup that starts first sends its
+own sitelinks request.
+
+```ts
+import { createIdentityBridge } from 'music-api-toolkit/identity';
+import { createWikidataClient } from 'music-api-toolkit/wikidata';
+import { createWikimediaClient } from 'music-api-toolkit/wikimedia';
+
+const wikimedia = createWikimediaClient({ userAgent: 'example-app/1.0 (https://example.org/contact)' });
+const bridge = createIdentityBridge({ wikidata: createWikidataClient({ wikimedia }) });
+
+const stored = [
+  { appleArtistId: '1000000001', qid: 'Q1000001' },
+  { appleArtistId: '1000000002', qid: 'Q1000002' },
+];
+const { failed } = await bridge.prefetchEntityArticleTitles(stored.map((artist) => artist.qid));
+if (failed.length > 0) console.warn(`${String(failed.length)} items are read one by one`);
+for (const artist of stored) {
+  const titles = await bridge.getArticleTitles(artist.appleArtistId, { knownQid: artist.qid });
+  console.log(titles?.titles);
+}
+```
 
 ### Read options
 
@@ -249,6 +276,7 @@ repeat of a failed sitelinks read, and nothing the clients below do on their own
 | The name match, when it opens                      | 1 name search, 1 P434 read per exact-name candidate, 1 P2850 read, 4 to 6 more. |
 | `getArticleTitles`                                 | 1 to 4, see below; 1 fewer with `knownQid`.                                     |
 | `getEntityArticleTitles`                           | 1 to 3: as `getArticleTitles` without the search.                               |
+| `prefetchEntityArticleTitles`                      | 1 per 50 ids; none when every id has a fresh entry.                             |
 | `disambiguateSameName`                             | 1 Apple id search per entry that shares its name with another and has an id.    |
 
 - **The detail reads of one item:** the sitelinks, P434, P571 (then P2031 when P571 is empty),
@@ -274,6 +302,14 @@ repeat of a failed sitelinks read, and nothing the clients below do on their own
   `homeWikiByCountry` that is not one of `languages`. With the default table and
   `languages: ['en']` that is every artist with an article in another edition of the table.
   `homeWikiByCountry: false` pins the cost to 2.
+- After `prefetchEntityArticleTitles` of the item: 0 for an item with articles in `languages`
+  only, else its 1 or 2 origin claims.
+
+`prefetchEntityArticleTitles` cuts the list (repeats counted once) into chunks of 50 ids, the
+most `wbgetentities` takes from an anonymous client, and reads each chunk with the wikidata
+client's `getSitelinks`, asking for the same editions as the single read (`languages` plus every
+edition of `homeWikiByCountry`). Only the ids without a fresh entry are sent, so a chunk costs
+one request or none; with `refresh` every id is sent.
 
 All Wikidata reads run in the Wikimedia client's Action lane, one at a time by default, so a cold
 full resolve is a serial chain of requests and a cold list of thirty artists a much longer one.
@@ -296,6 +332,12 @@ wikidata client).
   for no item, an item without any sitelink, or an item without an article in the configured
   editions.
 - **`disambiguateSameName`** never rejects for a provider failure.
+- **`prefetchEntityArticleTitles`** never rejects for a provider failure: a chunk whose request
+  fails stores nothing, its ids are listed in `failed` (with the first failure as `error`, and a
+  warning to the logger), and the other chunks are stored all the same. It rejects with
+  `TypeError` for a list that is not an array of item ids or an invalid `ticket`, and with
+  `RangeError` for an invalid `maxQueueMs`, before any request; a `TypeError` or `RangeError`
+  raised below it rejects too.
 
 Every message the bridge throws starts with `identity: `.
 
@@ -676,7 +718,9 @@ built from is made with `staleOnError: 'never'`: the bridge's setting governs th
 results. With `cache: false` or `ttl.linksMs: 0` nothing is stored, so nothing is ever stale.
 
 The underlying Wikidata reads have their own cache in the wikidata client (`ttl.readsMs`, 7 days
-by default). The musicbrainz client stores nothing; the bridge caches its two lookups. Pass a
+by default). `prefetchEntityArticleTitles` writes only there, into the sitelinks entries the
+title lookups and the resolves read; with a wikidata client created with `cache: false` it only
+spends requests. The musicbrainz client stores nothing; the bridge caches its two lookups. Pass a
 `Cache` of your own to the bridge and to the wikidata client to persist across launches (the
 contract is described in [core](core.md#the-cache-contract)). The stale answer needs that
 cache's `peek` to return a copy past its lifetime.
@@ -688,7 +732,7 @@ cache's `peek` to return a copy past its lifetime.
 | `createIdentityBridge`                                              | `ConfigError` for a missing `wikidata` client or an invalid option.               |
 | `resolveArtistLinks`, `resolveEntityLinks`                          | `TypeError` or `RangeError` for misuse only. Provider failures are in the result. |
 | `getArticleTitles`, `getEntityArticleTitles`, `findEntityByAppleId` | `TypeError` or `RangeError` for misuse; any error of the clients below.           |
-| `disambiguateSameName`                                              | Never for a provider failure.                                                     |
+| `disambiguateSameName`, `prefetchEntityArticleTitles`               | Never for a provider failure.                                                     |
 | `disambiguateIdentitySameNameWith`                                  | `TypeError` for invalid options; never for a failed lookup.                       |
 
 The `error` on a result, and the rejection of the titles methods, is whatever the failing read
@@ -810,7 +854,8 @@ same names).
 ### Client type
 
 - `IdentityBridge`: the object the factory returns: `resolveArtistLinks`, `resolveEntityLinks`,
-  `getArticleTitles`, `getEntityArticleTitles`, `findEntityByAppleId`, `disambiguateSameName`.
+  `getArticleTitles`, `getEntityArticleTitles`, `prefetchEntityArticleTitles`,
+  `findEntityByAppleId`, `disambiguateSameName`.
 
 ### Config and option types
 
@@ -836,6 +881,8 @@ same names).
 - `IdentityMatchedBy`: `'apple-id' | 'musicbrainz' | 'known-qid' | 'name'`.
 - `IdentityArticleTitles`: `{ qid, titles, homeLanguage }`, the answer of `getArticleTitles` and
   `getEntityArticleTitles`.
+- `IdentityArticleTitlesPrefetch`: `{ failed, error? }`, the answer of
+  `prefetchEntityArticleTitles`, read-only.
 
 ### Helpers
 

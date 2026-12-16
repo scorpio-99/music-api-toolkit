@@ -6,6 +6,7 @@ export { IDENTITY_DEFAULT_HOME_WIKI_BY_COUNTRY } from './home-wiki';
 export type {
 	IdentityArticleTitles,
 	IdentityArticleTitlesOptions,
+	IdentityArticleTitlesPrefetch,
 	IdentityArtistLinks,
 	IdentityArtistLinksResult,
 	IdentityBridge,

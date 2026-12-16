@@ -14,6 +14,7 @@ import {
 	wikidataYearOf,
 	type WikidataEntitySitelinks,
 	type WikidataReadOptions,
+	type WikidataSitelinksOptions,
 } from '../wikidata/internal';
 import { IDENTITY_PROVIDER, MUSICBRAINZ_ARTIST_ID_PROPERTY, type IdentityContext } from './context';
 import { isProgrammingError } from './log';
@@ -47,6 +48,16 @@ function mbidOf(value: unknown): string | null {
 	return isMusicBrainzId(value) ? value.toLowerCase() : null;
 }
 
+/** The one sitelinks read of the bridge: every edition it may answer with. The editions are
+ *  part of the wikidata client's key, so the single reads and the prefetch share entries only
+ *  through this. */
+export function sitelinksReadOf(
+	context: IdentityContext,
+	read: WikidataReadOptions,
+): WikidataSitelinksOptions {
+	return { ...read, languages: context.sitelinkLanguages };
+}
+
 /** The sitelinks of one item in every edition the bridge may answer with. `null`: no such
  *  item. Rejects with `ParseError` when the answer does not mention the item (the Wikidata
  *  client already does; this holds for any client the bridge is handed). */
@@ -55,10 +66,7 @@ export async function readSitelinks(
 	qid: string,
 	read: WikidataReadOptions,
 ): Promise<WikidataEntitySitelinks | null> {
-	const answers = await context.wikidata.getSitelinks([qid], {
-		...read,
-		languages: context.sitelinkLanguages,
-	});
+	const answers = await context.wikidata.getSitelinks([qid], sitelinksReadOf(context, read));
 	const answer = answers[qid];
 	// `null` is the statement "no such item". No entry at all is no statement.
 	if (answer === undefined) {

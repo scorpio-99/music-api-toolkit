@@ -21,7 +21,7 @@ import {
 	wikipediaEditionSubdomain,
 } from '../wikimedia/internal';
 import { IDENTITY_DEFAULT_APPLE_STOREFRONTS, assertAppleArtistId } from './apple-urls';
-import { getArticleTitles, getEntityArticleTitles } from './articles';
+import { getArticleTitles, getEntityArticleTitles, prefetchEntityArticleTitles } from './articles';
 import {
 	APPLE_ARTIST_ID_PROPERTY,
 	IDENTITY_PROVIDER,
@@ -153,6 +153,8 @@ export function createIdentityBridge(config: IdentityBridgeConfig): IdentityBrid
 		resolveEntityLinks: async (qid, options) => resolveEntityLinks(context, qid, partsReadOf(options)),
 		getArticleTitles: async (appleArtistId, options) => getArticleTitles(context, appleArtistId, options),
 		getEntityArticleTitles: async (qid, options) => getEntityArticleTitles(context, qid, options),
+		prefetchEntityArticleTitles: async (qids, options) =>
+			prefetchEntityArticleTitles(context, qids, options),
 		// A single read handed through: the Wikidata client's own `staleOnError` applies.
 		findEntityByAppleId: async (appleArtistId, options) =>
 			wikidata.findEntityByExternalId(

@@ -43,8 +43,10 @@ package contains.
 - `identity`: the id-first bridge from an Apple Music artist id to the Wikidata item, the
   MusicBrainz id and the Wikipedia article titles, with selectable MusicBrainz modes, an opt-in
   guarded name match, the last complete result as a flagged stale answer for a failed lookup,
-  article titles for an item id (`getEntityArticleTitles`), and same-name clean-up for search
-  results (`disambiguateIdentitySameNameWith`).
+  article titles for an item id (`getEntityArticleTitles`), the sitelinks of many stored item ids
+  read ahead in requests of 50 into the entries the title lookups read
+  (`prefetchEntityArticleTitles`, a failed chunk reported in `failed` without holding back the
+  others), and same-name clean-up for search results (`disambiguateIdentitySameNameWith`).
 - `wikipedia`: biography extracts with attribution data and opt-in clean-up presets
   (`WIKIPEDIA_EN_BIOGRAPHY_CLEANUP`, `WIKIPEDIA_DE_BIOGRAPHY_CLEANUP`); pageviews per article and
   summed across language editions, stored as series or as totals; a pageview spike measure.

@@ -430,6 +430,11 @@ export async function identity(): Promise<void> {
 	const titles = await bridge.getEntityArticleTitles('Q1000001', { priority: maybe.priority });
 	titles satisfies { readonly qid: string } | null;
 	await bridge.getArticleTitles('1000000001', { knownQid: undefined, refresh: maybe.boolean });
+	const prefetched = await bridge.prefetchEntityArticleTitles(['Q1000001'], {
+		priority: maybe.priority,
+		maxQueueMs: maybe.queueBound,
+	});
+	prefetched.failed satisfies readonly string[];
 	const sorted = await disambiguateIdentitySameNameWith([{ name: 'A' }], async () => null, {
 		dropUnresolved: undefined,
 	});

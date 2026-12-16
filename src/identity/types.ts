@@ -238,6 +238,16 @@ export interface IdentityArticleTitles {
 	readonly homeLanguage: string | null;
 }
 
+/** What `prefetchEntityArticleTitles` answers. */
+export interface IdentityArticleTitlesPrefetch {
+	/** The item ids whose sitelinks could not be read because their request failed, in no
+	 *  particular order; empty when every chunk answered. Their title lookups ask for them
+	 *  alone. */
+	readonly failed: readonly string[];
+	/** The first failure behind `failed`; absent when nothing failed. */
+	readonly error?: unknown;
+}
+
 /** What `getArticleTitles` takes. */
 export interface IdentityArticleTitlesOptions extends IdentityReadOptions {
 	/** An item id stored earlier for this artist: the Apple id search is skipped and this item
@@ -312,6 +322,24 @@ export interface IdentityBridge {
 	 *  sitelinks answer does not mention the item, and with `TypeError` for anything that is
 	 *  not an item id. */
 	getEntityArticleTitles(qid: string, options?: IdentityReadOptions): Promise<IdentityArticleTitles | null>;
+
+	/**
+	 * Reads the sitelinks of many item ids ahead of their title lookups, up to 50 ids per
+	 * request, into the entries `getArticleTitles` (with `knownQid`) and
+	 * `getEntityArticleTitles` read: the same keys, lifetimes and freshness rule. An id with a
+	 * fresh entry is not asked for again (with `refresh`, every id is). Then each title lookup
+	 * of such an item costs only its origin claims, when it needs them.
+	 *
+	 * A repeated id counts once. The ids are read in chunks of 50, each a read of its own: a
+	 * chunk that fails is reported in `failed` and stores nothing, the others are stored. Never
+	 * rejects for a provider failure; rejects with `TypeError` for a list that is not an array
+	 * of item ids or an invalid `ticket`, with `RangeError` for an invalid `maxQueueMs`, before
+	 * any request. Useless with a Wikidata client created with `cache: false`.
+	 */
+	prefetchEntityArticleTitles(
+		qids: readonly string[],
+		options?: IdentityReadOptions,
+	): Promise<IdentityArticleTitlesPrefetch>;
 
 	/** The item that carries this Apple id and its sitelink count. Wikidata only, one cached
 	 *  search under the Wikidata client's own `staleOnError`. Rejects on a failure. */
