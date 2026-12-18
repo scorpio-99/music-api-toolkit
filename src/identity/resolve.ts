@@ -546,7 +546,10 @@ export async function resolveArtistLinks(
 			: known;
 	}
 
-	const result = await resolveByRoutes(context, id, mode, options, read);
+	// While the item the caller holds exists, a guess by name may not answer in its place: the
+	// name may belong to another act.
+	const routes = known?.status === 'found' ? { ...options, allowNameMatch: false } : options;
+	const result = await resolveByRoutes(context, id, mode, routes, read);
 	if (known === null) return result;
 	if (result.links.qid !== null) {
 		// Only an identifier may replace what the caller stored; a guess never does.

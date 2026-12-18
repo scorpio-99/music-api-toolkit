@@ -235,7 +235,7 @@ id, call `getEntityArticleTitles(qid)`.
 - **`knownQid`** is used without any search while it still yields an article in the configured
   editions; otherwise the identifier routes run. Under `'when-unbridged-or-no-mbid'` an item
   without a P434 still gets the one cached MusicBrainz lookup for its MBID (its failure makes the
-  result `partial`).
+  result `partial`). While the stored item exists, the [name match](#the-name-match) stays closed.
 - **`artistName`** as a function is called at most once per call and only when the name is
   needed (see [The name match](#the-name-match)).
 
@@ -601,7 +601,10 @@ async function linksForDetailPage(identity: IdentityBridge, appleArtistId: strin
 The guards, all of which must hold:
 
 1. **Last resort.** The route opens only after the Apple id search answered "none". A failed
-   search says nothing and does not open it.
+   search says nothing and does not open it. It also stays closed while the item you pass as
+   `knownQid` exists, even without an article: the result is then that item, without titles. The
+   price: a second item of the same act that does have an article is not reached by name. A
+   `knownQid` that was deleted or did not answer does not close the route.
 2. **Exact name.** A candidate counts only if its label, its matched text or one of its aliases
    equals the artist name after folding case, diacritics and outer whitespace. The search runs in
    the language of the first of `languages`, over at most 7 results.
@@ -642,8 +645,8 @@ needed:
 - in a MusicBrainz mode, before MusicBrainz is asked, to look for a stored match. Under
   `'when-unbridged'` that happens once the Apple id search of this call answered "no item".
   Under `'when-unbridged-or-no-mbid'` no search has run at that point, so the function is called
-  on every such call that allows the name match and is not answered by `knownQid`, also for an
-  artist the search then names;
+  on every such call that allows the name match, unless its `knownQid` names an item that exists,
+  also for an artist the search then names;
 - never for a stored match on a `refresh`.
 
 A function that throws, or a name that is empty, closes the name route silently.

@@ -3,8 +3,10 @@ import { RateLimitError } from '../../src/core/index';
 import { entities, sitelinksOf } from '../wikidata/helpers';
 import {
 	APPLE_ID,
+	BY_NAME,
 	DB_ERROR,
 	MBID_A,
+	MBID_B,
 	Q1,
 	Q2,
 	Q3,
@@ -13,6 +15,7 @@ import {
 	createWorld,
 	driven,
 	errorBody,
+	matchable,
 	missingEntity,
 	musicBrainzDown,
 	searchCandidates,
@@ -98,6 +101,31 @@ describe('resolveArtistLinks with a known item id', () => {
 			links: { qid: Q3, matchedBy: 'name', mbid: null },
 		});
 		expect(result.correctedQid).toBeUndefined();
+	});
+
+	it.each([
+		['with another MusicBrainz id', claimValues('P434', MBID_B)],
+		['without a MusicBrainz id', claimValues('P434')],
+	])('keeps a known item %s that has no article: no guess by name replaces it', async (_what, p434) => {
+		const world = createWorld(
+			matchable({
+				[`sitelinks:${Q3}`]: sitelinks(Q3, { hu: 'Example Artist (HU)' }),
+				[`claims:${Q3}:P434`]: p434,
+			}),
+		);
+		// A match stored by a call without `knownQid` does not answer this one either.
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID, BY_NAME)).resolves.toMatchObject({
+			links: { qid: Q1, matchedBy: 'name' },
+		});
+		for (const musicBrainzMode of ['off', 'when-unbridged', 'when-unbridged-or-no-mbid'] as const) {
+			await expect(
+				world.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, knownQid: Q3, musicBrainzMode }),
+			).resolves.toMatchObject({
+				status: 'found',
+				links: { qid: Q3, titles: {}, matchedBy: 'known-qid' },
+			});
+		}
+		expect(world.count('names:')).toBe(1);
 	});
 
 	it('answers with the known item when it has no article and the routes answer "none"', async () => {

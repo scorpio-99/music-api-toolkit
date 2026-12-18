@@ -212,8 +212,8 @@ export interface IdentityResolveOptions extends IdentityReadOptions {
 	 *  is ignored. */
 	knownQid?: string | null | undefined;
 	/** The opt-in guess by name. Default `false`. Needs `artistName`; without a usable name the
-	 *  route stays closed. Use it only where a wrong article is tolerable and visible to a
-	 *  person, and persist nothing from it. */
+	 *  route stays closed, and so it does while the item of `knownQid` exists. Use it only where
+	 *  a wrong article is tolerable and visible to a person, and persist nothing from it. */
 	allowNameMatch?: boolean | undefined;
 	/**
 	 * The artist name exactly as Apple Music spells it. A verdict is stored per name (compared
