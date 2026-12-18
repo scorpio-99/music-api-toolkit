@@ -132,6 +132,28 @@ describe('Retry-After and the ONE pause of the client', () => {
 		expect((results[1] as RateLimitError).status).toBe(503);
 	});
 
+	it('refuses a request at once when the cool-down of a 429 is longer than maxDelayMs', async () => {
+		for (const [answer, retryAfterMs] of [
+			[throttled('SpikeArrestViolation'), 1000],
+			[respond(429, {}), 1500],
+		] as const) {
+			const { client, calls } = testClient(
+				(_request, index) => (index === 0 ? answer : respond(200, eventsBody([]))),
+				{ retry: { maxDelayMs: 100 } },
+			);
+			const started = Date.now();
+			expect(await outcome(client.searchEvents({ countryCode: 'DE' }))).toBeInstanceOf(RateLimitError);
+			const refused = (await outcome(client.searchEvents({ countryCode: 'FR' }))) as RateLimitError;
+			expect(refused).toBeInstanceOf(RateLimitError);
+			expect(refused.retryAfterMs).toBe(retryAfterMs);
+			expect(Date.now()).toBe(started);
+			expect(calls).toHaveLength(1);
+
+			await vi.advanceTimersByTimeAsync(retryAfterMs);
+			expect(await outcome(client.searchEvents({ countryCode: 'FR' }))).toBe('ok');
+		}
+	});
+
 	it('after throttleAttempts throttle answers in a row, refuses every read for the pause in force; the next read probes', async () => {
 		let answer: () => ReturnType<typeof respond> = () => throttled('SpikeArrestViolation');
 		const events: TicketmasterRateLimitEvent[] = [];

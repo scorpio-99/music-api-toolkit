@@ -152,11 +152,13 @@ export function createTicketmasterLimiter(options: TicketmasterLimiterOptions): 
 	function throttled(kind: TicketmasterThrottleKind, retryAfterMs?: number): number {
 		// An answer to a request sent before the pause began belongs to the same run.
 		if (!(throttle.remainingMs() > 0)) streak++;
-		const pauseMs = throttle.throttled(retryAfterMs);
+		let pauseMs = throttle.throttled(retryAfterMs);
 		// A 429's own cool-down is the floor of the pause: the per-second window must have
-		// passed for every caller of the key, not only for this one.
+		// passed for every caller of the key, not only for this one. It goes through the throttle,
+		// which refuses a request that would wait longer than it may.
 		if (kind !== 'unavailable') {
-			limiter.pause(kind === 'spike' ? options.spikeCooldownMs : options.unknownCooldownMs);
+			const cooldownMs = kind === 'spike' ? options.spikeCooldownMs : options.unknownCooldownMs;
+			if (cooldownMs > pauseMs) pauseMs = throttle.throttled(cooldownMs);
 		}
 		// The server has refused a request that often in a row: the next ones would be refused
 		// as well, each counted. Nothing is sent until the pause ends; the request after it

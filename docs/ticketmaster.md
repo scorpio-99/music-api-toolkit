@@ -679,7 +679,7 @@ A request never waits for the pause longer than `retry.maxDelayMs` (or a read's 
 `retry.maxDelayMs`): when more is left it is refused at once, unsent, with `RateLimitError`
 (`status` 429 or 503 of the answer that started the pause, `retryAfterMs` = what is left, message
 `ticketmaster: paused after a throttle answer, request not sent`). An answer whose `Retry-After`
-is longer than that is not re-sent. After `retry.throttleAttempts` throttle answers in a row the
+or cool-down is longer than that is not re-sent. After `retry.throttleAttempts` throttle answers in a row the
 instance sends nothing until the pause in force ends: every request queued or made meanwhile is
 refused the same way, and the first request after the pause probes the API.
 
