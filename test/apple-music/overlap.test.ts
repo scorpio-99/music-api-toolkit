@@ -92,7 +92,6 @@ describe('apple-music overlapping reads share what is stored', () => {
 		const fake = fakeFetch([
 			{ match: '?ids=1,2', body: page([song({ id: '1' }), song({ id: '2' })]) },
 			{ match: '/songs/1', status: 404 },
-			{ match: '?ids=1', body: page([]) },
 		]);
 		const client = testClient(fake.fetch);
 		await client.getSongs(['1', '2']);
@@ -101,8 +100,26 @@ describe('apple-music overlapping reads share what is stored', () => {
 		await expect(client.getSong('1')).resolves.toBeNull();
 		const listed = await client.getSongs(['1', '2']);
 		expect(listed.map((entry) => entry.id)).toEqual(['2']);
-		expect(fake.paths()).toEqual(['/us/songs?ids=1,2', '/us/songs/1', '/us/songs?ids=1']);
+		expect(fake.paths()).toEqual(['/us/songs?ids=1,2', '/us/songs/1']);
 	});
+
+	it.each([[['1']], [['1', '2']]])(
+		'keeps the 404s when every id of the older list %j has one',
+		async (ids) => {
+			vi.useFakeTimers();
+			const fake = fakeFetch([
+				{ match: '?ids=', body: page(ids.map((id) => song({ id }))) },
+				{ match: '/songs/', status: 404, repeat: true },
+			]);
+			const client = testClient(fake.fetch);
+			await expect(client.getSongs(ids)).resolves.toHaveLength(ids.length);
+			vi.advanceTimersByTime(1000);
+			for (const id of ids) await client.getSong(id, { refresh: true });
+			// Asked for as a list again, the ids would form the key the older list is stored under.
+			await expect(client.getSongs(ids)).resolves.toEqual([]);
+			expect(fake.calls).toHaveLength(1 + ids.length);
+		},
+	);
 
 	it('takes a stored answer only for the same storefront, language and relationships', async () => {
 		const server = songServer();

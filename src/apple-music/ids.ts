@@ -44,15 +44,16 @@ function entryIn<T extends Resource>(
  * request: under its own by-id entry, or inside the answer of an id-list request that held it
  * (a `getSongs([a, b])` answers a later `getSong(a)` and `getSongs([a])`). The id-list answer
  * is the same document per resource as the by-id one, and its lifetime is the same resource
- * family's. Of the two the newer one counts, a remembered miss included: a `refresh` of either
- * must not be undone by the other.
+ * family's. Of the two the newer one counts: a `refresh` of either must not be undone by the
+ * other. `null`: a remembered miss is newer than the id-list answer; `undefined`: nothing
+ * stored answers.
  */
 async function storedEntry<T extends Resource>(
 	transport: Transport,
 	id: string,
 	request: ByIdRequest,
 	looked: Map<TransportRequest, Promise<CachePeek<unknown> | undefined>>,
-): Promise<T | undefined> {
+): Promise<T | null | undefined> {
 	const own = byIdRequest(id, request);
 	const direct = await transport.storedFresh(own);
 	const directEntry = entryIn<T>(direct?.value, id, request.resource, transport);
@@ -66,7 +67,10 @@ async function storedEntry<T extends Resource>(
 		looked.set(batch, held);
 	}
 	const listed = await held;
-	if (direct !== undefined && (listed === undefined || direct.ageMs <= listed.ageMs)) return directEntry;
+	if (direct !== undefined && (listed === undefined || direct.ageMs <= listed.ageMs)) {
+		// Asked for again, the id could form the key of the older list, which would then answer.
+		return directEntry ?? (listed === undefined ? undefined : null);
+	}
 	return entryIn<T>(listed?.value, id, request.resource, transport) ?? directEntry;
 }
 
@@ -162,7 +166,7 @@ export async function fetchByIds<T extends Resource>(
 	ordered.forEach((id, index) => {
 		const entry = stored[index];
 		if (entry === undefined) lacking.push(id);
-		else byId.set(id, entry);
+		else if (entry !== null) byId.set(id, entry);
 	});
 
 	// In parallel; the client's semaphore is what bounds the requests.

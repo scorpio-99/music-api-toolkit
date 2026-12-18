@@ -628,8 +628,9 @@ An id the client already holds fresh (under its own by-id entry, or inside a sto
 read with the same options) is answered without a request, and `getSong(a)` after
 `getSongs([a, b])` costs none. Where both hold it the newer one answers, so what a `refresh`
 through either method returned is what the next read of both returns; a 404 a refresh of the single
-id brought counts as well. An id that a refreshed list lacks is still answered from its own by-id
-entry while that is fresh. The remaining ids are de-duplicated and sorted before they are cut
+id brought counts as well, for as long as it is remembered (`ttl.notFoundMs`). An id that a refreshed
+list lacks is still answered from an older entry that holds it, its own or another id list's, while
+that is fresh. The remaining ids are de-duplicated and sorted before they are cut
 into chunks, so the cache entries do not depend on the caller's order; because only the missing
 ids are asked for, the chunks (and their cache keys) of a call can differ from those of the full
 id set. The chunks go out in parallel, bounded by `concurrency`, and keep the call's place in the
