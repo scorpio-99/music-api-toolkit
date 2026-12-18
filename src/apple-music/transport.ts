@@ -3,6 +3,7 @@ import {
 	sleep,
 	wrapWithStaleOnError,
 	type Cache,
+	type CachePeek,
 	type FetchLike,
 	type Logger,
 	type Semaphore,
@@ -141,7 +142,7 @@ export function createTransport(config: TransportConfig): Transport {
 		}
 	}
 
-	async function storedFresh(request: TransportRequest): Promise<unknown> {
+	async function storedFresh(request: TransportRequest): Promise<CachePeek<unknown> | undefined> {
 		const target = targets.resolve(request);
 		const lifetime = lifetimeOf(request, ttl.notFoundMs);
 		if (lifetime === null || request.options?.refresh === true) return undefined;

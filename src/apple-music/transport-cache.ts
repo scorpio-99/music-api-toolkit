@@ -1,4 +1,4 @@
-import { deepFreeze, redactUrl, type Cache, type Logger } from '../core/internal';
+import { deepFreeze, redactUrl, type Cache, type CachePeek, type Logger } from '../core/internal';
 import type { Target, TransportRequest } from './transport-types';
 import { perCallTtlMs } from './validate';
 
@@ -22,12 +22,22 @@ export function lifetimeOf(request: TransportRequest, notFoundMs: number): Lifet
 	return { ttlMs, missTtlMs: perCall === undefined ? Math.min(notFoundMs, ttlMs) : ttlMs };
 }
 
-/** The stored answer of `target` when it is fresh under `lifetime` and not a remembered miss,
- *  else `undefined`. Never fetches; not a use of the entry. */
-export async function freshStored(cache: Cache, target: Target, lifetime: Lifetime): Promise<unknown> {
+/** How long `value` counts under `lifetime`. */
+function keptFor(lifetime: Lifetime, value: unknown): number {
+	return value === null ? lifetime.missTtlMs : lifetime.ttlMs;
+}
+
+/** The stored answer of `target` (a remembered miss is `null`) with its age, when it is fresh
+ *  under `lifetime`, else `undefined`. Never fetches; not a use of the entry. */
+export async function freshStored(
+	cache: Cache,
+	target: Target,
+	lifetime: Lifetime,
+): Promise<CachePeek<unknown> | undefined> {
 	const stored = await cache.peek(target.key).catch(() => null);
-	if (stored === null || stored.value === null || stored.value === undefined) return undefined;
-	return stored.ageMs < lifetime.ttlMs ? deepFreeze(stored.value) : undefined;
+	if (stored === null || stored.value === undefined) return undefined;
+	if (stored.ageMs >= keptFor(lifetime, stored.value)) return undefined;
+	return { value: deepFreeze(stored.value), ageMs: stored.ageMs };
 }
 
 /**
@@ -46,7 +56,7 @@ export async function lookFirst(
 ): Promise<{ answer: unknown } | { refresh: boolean }> {
 	const perCall = request.options?.cache;
 	const stored = await cache.peek(target.key).catch(() => null);
-	if (stored !== null && stored.ageMs < (stored.value === null ? lifetime.missTtlMs : lifetime.ttlMs)) {
+	if (stored !== null && stored.ageMs < keptFor(lifetime, stored.value)) {
 		return { answer: deepFreeze(stored.value) };
 	}
 	return { refresh: stored !== null && perCall !== undefined };

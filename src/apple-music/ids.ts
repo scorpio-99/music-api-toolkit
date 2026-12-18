@@ -1,4 +1,4 @@
-import { chunksOf, uniqueSorted } from '../core/internal';
+import { chunksOf, uniqueSorted, type CachePeek } from '../core/internal';
 import { APPLE_MUSIC_DEFAULT_CHUNK_SIZES, APPLE_MUSIC_ID_CAPS, type ResolvedTtl } from './defaults';
 import { stampedData } from './entries';
 import type { AppleMusicBatchOptions, AppleMusicBatchResource, AppleMusicReadOptions } from './options';
@@ -44,19 +44,20 @@ function entryIn<T extends Resource>(
  * request: under its own by-id entry, or inside the answer of an id-list request that held it
  * (a `getSongs([a, b])` answers a later `getSong(a)` and `getSongs([a])`). The id-list answer
  * is the same document per resource as the by-id one, and its lifetime is the same resource
- * family's.
+ * family's. Of the two the newer one counts, a remembered miss included: a `refresh` of either
+ * must not be undone by the other.
  */
 async function storedEntry<T extends Resource>(
 	transport: Transport,
 	id: string,
 	request: ByIdRequest,
-	looked: Map<TransportRequest, Promise<unknown>>,
+	looked: Map<TransportRequest, Promise<CachePeek<unknown> | undefined>>,
 ): Promise<T | undefined> {
 	const own = byIdRequest(id, request);
-	const direct = entryIn<T>(await transport.storedFresh(own), id, request.resource, transport);
-	if (direct !== undefined) return direct;
+	const direct = await transport.storedFresh(own);
+	const directEntry = entryIn<T>(direct?.value, id, request.resource, transport);
 	const batch = transport.batches.find(transport.keyOf(own));
-	if (batch === undefined) return undefined;
+	if (batch === undefined) return directEntry;
 	// The note is about where the resource was; the read decides with its own options. One look
 	// per id-list answer and call, however many of its resources the call asks for.
 	let held = looked.get(batch);
@@ -64,13 +65,16 @@ async function storedEntry<T extends Resource>(
 		held = transport.storedFresh({ ...batch, options: request.options });
 		looked.set(batch, held);
 	}
-	return entryIn<T>(await held, id, request.resource, transport);
+	const listed = await held;
+	if (direct !== undefined && (listed === undefined || direct.ageMs <= listed.ageMs)) return directEntry;
+	return entryIn<T>(listed?.value, id, request.resource, transport) ?? directEntry;
 }
 
 /**
  * One resource by id. `null` for a 404 (remembered for `ttl.notFoundMs`) and for an ok answer
  * without an entry: an id missing from a storefront is not an error state of the id. A fresh
- * id-list answer that holds the resource answers without a request.
+ * id-list answer that holds the resource answers without a request, unless what is stored under
+ * the resource's own entry is newer.
  */
 export async function fetchById<T extends Resource>(
 	transport: Transport,
@@ -80,13 +84,14 @@ export async function fetchById<T extends Resource>(
 	const own = byIdRequest(id, request);
 	const batch = transport.batches.find(transport.keyOf(own));
 	if (batch !== undefined) {
-		const held = entryIn<T>(
-			await transport.storedFresh({ ...batch, options: request.options }),
-			idText(id),
-			request.resource,
-			transport,
-		);
-		if (held !== undefined) return held;
+		const [direct, listed] = await Promise.all([
+			transport.storedFresh(own),
+			transport.storedFresh({ ...batch, options: request.options }),
+		]);
+		if (listed !== undefined && (direct === undefined || listed.ageMs < direct.ageMs)) {
+			const held = entryIn<T>(listed.value, idText(id), request.resource, transport);
+			if (held !== undefined) return held;
+		}
 	}
 	const envelope = await transport.get(own);
 	return stampedData<T>(envelope, request.resource, transport.logger)[0] ?? null;
@@ -151,7 +156,7 @@ export async function fetchByIds<T extends Resource>(
 
 	const byId = new Map<string, T>();
 	// What a read with these options already holds fresh is not asked for again.
-	const looked = new Map<TransportRequest, Promise<unknown>>();
+	const looked = new Map<TransportRequest, Promise<CachePeek<unknown> | undefined>>();
 	const stored = await Promise.all(ordered.map((id) => storedEntry<T>(transport, id, read, looked)));
 	const lacking: string[] = [];
 	ordered.forEach((id, index) => {

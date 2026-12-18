@@ -1,4 +1,4 @@
-import type { Logger } from '../core/internal';
+import type { CachePeek, Logger } from '../core/internal';
 import type { ResolvedTtl } from './defaults';
 import type { AppleMusicReadOptions } from './options';
 
@@ -62,10 +62,11 @@ export interface Transport {
 	get(request: TransportRequest): Promise<unknown>;
 	/** The cache key `request` is filed under. Validates like `get`. */
 	keyOf(request: TransportRequest): string;
-	/** The envelope stored for `request` when a read with its options would be answered from
-	 *  it without a request: cached, no `refresh`, fresh under the lifetime that read applies,
-	 *  not a remembered miss. Otherwise `undefined`. Never fetches; not a use of the entry. */
-	storedFresh(request: TransportRequest): Promise<unknown>;
+	/** The envelope stored for `request` (a remembered miss is `null`) with its age, when a
+	 *  read with its options would be answered from it without a request: cached, no `refresh`,
+	 *  fresh under the lifetime that read applies. Otherwise `undefined`. Never fetches; not a
+	 *  use of the entry. */
+	storedFresh(request: TransportRequest): Promise<CachePeek<unknown> | undefined>;
 	/** Which id-list request's answer holds a resource, by the key of that resource's own by-id
 	 *  request: a memo of this client (not of the cache), bounded, a hint and never an answer
 	 *  by itself — the entry it points to may be gone or expired. */

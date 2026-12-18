@@ -623,7 +623,10 @@ cap throws `RangeError` before any request. Songs sit below their cap on purpose
 
 An id the client already holds fresh (under its own by-id entry, or inside a stored id-list answer
 read with the same options) is answered without a request, and `getSong(a)` after
-`getSongs([a, b])` costs none. The remaining ids are de-duplicated and sorted before they are cut
+`getSongs([a, b])` costs none. Where both hold it the newer one answers, so what a `refresh`
+through either method returned is what the next read of both returns; a 404 a refresh of the single
+id brought counts as well. An id that a refreshed list lacks is still answered from its own by-id
+entry while that is fresh. The remaining ids are de-duplicated and sorted before they are cut
 into chunks, so the cache entries do not depend on the caller's order; because only the missing
 ids are asked for, the chunks (and their cache keys) of a call can differ from those of the full
 id set. The chunks go out in parallel, bounded by `concurrency`, and keep the call's place in the

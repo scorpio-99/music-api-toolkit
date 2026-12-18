@@ -58,6 +58,52 @@ describe('apple-music overlapping reads share what is stored', () => {
 		expect(server.paths.at(-1)).toBe('/us/songs/2');
 	});
 
+	it('answers from the newer of the two entries a resource is stored in', async () => {
+		vi.useFakeTimers();
+		const named = (name: string) => page([song({ id: '1', name }), song({ id: '2', name })]);
+		const fake = fakeFetch([
+			{ match: '?ids=', body: named('v1') },
+			{ match: '/songs/1', body: page([song({ id: '1', name: 'v2' })]) },
+			{ match: '?ids=', body: named('v3') },
+			{ match: '/songs/1', body: page([song({ id: '1', name: 'v4' })]) },
+		]);
+		const client = testClient(fake.fetch);
+		async function stored(): Promise<(string | undefined)[]> {
+			const listed = await client.getSongs(['1', '2']);
+			return [(await client.getSong('1'))?.attributes.name, ...listed.map((s) => s.attributes.name)];
+		}
+		await client.getSongs(['1', '2']);
+		vi.advanceTimersByTime(1000);
+		await client.getSong('1', { refresh: true });
+		await expect(stored()).resolves.toEqual(['v2', 'v2', 'v1']);
+		vi.advanceTimersByTime(1000);
+		await client.getSongs(['1', '2'], { refresh: true });
+		await expect(stored()).resolves.toEqual(['v3', 'v3', 'v3']);
+		vi.advanceTimersByTime(1000);
+		// A shorter lifetime of the call fetches anew as well.
+		await client.getSong('1', { cache: { ttlMs: 500 } });
+		vi.advanceTimersByTime(1);
+		await expect(client.getSong('1')).resolves.toMatchObject({ attributes: { name: 'v4' } });
+		expect(fake.calls).toHaveLength(4);
+	});
+
+	it('keeps the 404 of a refresh over an older id-list answer', async () => {
+		vi.useFakeTimers();
+		const fake = fakeFetch([
+			{ match: '?ids=1,2', body: page([song({ id: '1' }), song({ id: '2' })]) },
+			{ match: '/songs/1', status: 404 },
+			{ match: '?ids=1', body: page([]) },
+		]);
+		const client = testClient(fake.fetch);
+		await client.getSongs(['1', '2']);
+		vi.advanceTimersByTime(1000);
+		await expect(client.getSong('1', { refresh: true })).resolves.toBeNull();
+		await expect(client.getSong('1')).resolves.toBeNull();
+		const listed = await client.getSongs(['1', '2']);
+		expect(listed.map((entry) => entry.id)).toEqual(['2']);
+		expect(fake.paths()).toEqual(['/us/songs?ids=1,2', '/us/songs/1', '/us/songs?ids=1']);
+	});
+
 	it('takes a stored answer only for the same storefront, language and relationships', async () => {
 		const server = songServer();
 		const client = testClient(server.fetch);
