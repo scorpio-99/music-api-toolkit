@@ -836,8 +836,13 @@ interface StoredEntry {
   expiresAt: number;
 }
 
+/** What the one fetcher call came to, before any caller's own options are applied. */
+type Outcome =
+  | { value: unknown; cached: boolean }
+  | { error: unknown; stored: StoredEntry | null; fresh: StoredEntry | null };
+
 interface Flight {
-  promise: Promise<unknown>;
+  promise: Promise<Outcome>;
   detached: boolean;
 }
 
@@ -902,7 +907,7 @@ export function createPersistentCache(
     ttlMs: number,
     fetcher: () => Promise<T>,
     wrapOptions: CacheWrapOptions<T> | undefined,
-  ): Promise<T> {
+  ): Promise<Outcome> {
     try {
       const persisted = wrapOptions?.persist !== false;
       const held = memory.get(key);
@@ -910,18 +915,16 @@ export function createPersistentCache(
       const newest =
         held !== undefined && (stored === null || held.storedAt >= stored.storedAt) ? held : stored;
       const fresh = newest !== null && newest.expiresAt > Date.now() ? newest : null;
-      if (fresh !== null && wrapOptions?.refresh !== true) return fresh.value as T;
+      if (fresh !== null && wrapOptions?.refresh !== true) {
+        return { value: fresh.value, cached: true };
+      }
 
       let value: T;
       try {
         value = await fetcher();
       } catch (error) {
-        // The kept copy first, which may be past its TTL; then the fresh copy a refresh
-        // skipped, the only one a key outside the store has. After a full clear: neither.
-        for (const copy of flight.detached ? [] : [stored, fresh]) {
-          if (copy !== null && mayAnswer(copy, error, wrapOptions)) return copy.value as T;
-        }
-        throw error;
+        // After a full clear no copy may answer.
+        return flight.detached ? { error, stored: null, fresh: null } : { error, stored, fresh };
       }
 
       const ttl = wrapOptions?.ttlFor ? wrapOptions.ttlFor(value) : ttlMs;
@@ -936,29 +939,46 @@ export function createPersistentCache(
           memory.set(key, entry);
         }
       }
-      return value;
+      return { value, cached: false };
     } finally {
       if (flights.get(key) === flight) flights.delete(key);
     }
   }
 
-  function wrap<T>(
+  async function wrap<T>(
     key: string,
     ttlMs: number,
     fetcher: () => Promise<T>,
     wrapOptions?: CacheWrapOptions<T>,
   ): Promise<T> {
-    const running = flights.get(key);
-    if (running !== undefined) return running.promise as Promise<T>;
-    // Registered before the first await: the store is read INSIDE the flight.
-    let settle!: (result: Promise<T>) => void;
-    const promise = new Promise<T>((resolve) => {
-      settle = resolve;
-    });
-    const flight: Flight = { promise, detached: false };
-    flights.set(key, flight);
-    settle(load(flight, key, ttlMs, fetcher, wrapOptions));
-    return promise;
+    const refresh = wrapOptions?.refresh === true;
+    let flight = flights.get(key);
+    if (flight === undefined) {
+      // Registered before the first await: the store is read INSIDE the flight.
+      let settle!: (outcome: Promise<Outcome>) => void;
+      const promise = new Promise<Outcome>((resolve) => {
+        settle = resolve;
+      });
+      flight = { promise, detached: false };
+      flights.set(key, flight);
+      settle(load(flight, key, ttlMs, fetcher, wrapOptions));
+    }
+    // Callers share the outcome, not the answer: each applies its OWN options to it (rule 2).
+    const outcome = await flight.promise;
+    if (!('error' in outcome)) {
+      // A refresh that joined a read the store answered has not had its request yet.
+      if (refresh && outcome.cached) return wrap(key, ttlMs, fetcher, wrapOptions);
+      return outcome.value as T;
+    }
+    const { error, stored, fresh } = outcome;
+    // A plain read that joined a refresh is still answered within the TTL (rule 1).
+    if (!refresh && fresh !== null && fresh.expiresAt > Date.now()) return fresh.value as T;
+    // The kept copy first, which may be past its TTL; then the fresh copy a refresh skipped,
+    // the only one a key outside the store has.
+    for (const copy of [stored, fresh]) {
+      if (copy !== null && mayAnswer(copy, error, wrapOptions)) return copy.value as T;
+    }
+    throw error;
   }
 
   async function peek<T>(key: string): Promise<CachePeek<T> | null> {

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	ConfigError,
@@ -5,6 +7,7 @@ import {
 	createMemoryCache,
 	neverStale,
 	resolveCache,
+	type Cache,
 } from '../../src/core/internal';
 import { DAY_MS, HOUR_MS, MINUTE_MS, deferred } from './helpers';
 
@@ -928,5 +931,87 @@ describe('memory cache bounds (size and age)', () => {
 		// Past the module's horizon: not even `peek` answers it.
 		expect(await cache.peek('k')).toBeNull();
 		expect(() => resolveCache(undefined, 'example', { maxBytes: -1 })).toThrow(ConfigError);
+	});
+});
+
+/** `createPersistentCache` as `docs/core.md` prints it, over an in-memory string store. */
+async function documentedAdapter(): Promise<Cache & { sweep(): Promise<number> }> {
+	const page = readFileSync(new URL('../../docs/core.md', import.meta.url), 'utf8');
+	const block = [...page.matchAll(/```ts\n([\s\S]*?)```/g)].find((match) =>
+		match[1]?.includes('export function createPersistentCache('),
+	);
+	const { outputText } = ts.transpileModule(block?.[1] ?? '', {
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+	});
+	const adapter = (await import(`data:text/javascript,${encodeURIComponent(outputText)}`)) as {
+		createPersistentCache(store: object): Cache & { sweep(): Promise<number> };
+	};
+	const stored = new Map<string, string>();
+	return adapter.createPersistentCache({
+		getItem: async (key: string) => stored.get(key) ?? null,
+		setItem: async (key: string, value: string) => void stored.set(key, value),
+		removeItem: async (key: string) => void stored.delete(key),
+		getAllKeys: async () => [...stored.keys()],
+	});
+}
+
+describe.each([
+	['the memory cache', async (): Promise<Cache> => createMemoryCache()],
+	['the persistent cache of docs/core.md', documentedAdapter],
+])('joined callers of %s', (_name, create) => {
+	const failure = new Error('down');
+	const down = async (): Promise<string> => Promise.reject(failure);
+	const refreshOnly = { refresh: true, staleIfError: neverStale };
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('a failure is put to the failure rule of each caller, whoever came first', async () => {
+		const cache = await create();
+		await cache.wrap('k', HOUR_MS, async () => 'old');
+		vi.advanceTimersByTime(HOUR_MS);
+		const asked = vi.fn(() => true);
+		for (const order of ['read first', 'refresh first']) {
+			const read = () => cache.wrap('k', 1, down, { staleIfError: asked });
+			const refresh = () => cache.wrap('k', 1, down, refreshOnly);
+			const calls = order === 'read first' ? [read(), refresh()] : [refresh(), read()];
+			const settled = await Promise.allSettled(calls);
+			const answers = order === 'read first' ? settled : settled.reverse();
+			expect(answers).toEqual([
+				{ status: 'fulfilled', value: 'old' },
+				{ status: 'rejected', reason: failure },
+			]);
+			expect(asked).toHaveBeenLastCalledWith(failure, expect.any(Number), 'old');
+			vi.advanceTimersByTime(1);
+		}
+	});
+
+	it('a refresh made together with a read that the store answers still reaches the network', async () => {
+		const cache = await create();
+		await cache.wrap('k', HOUR_MS, async () => 'old');
+		const fetcher = vi.fn(async () => 'new');
+		const answers = await Promise.all([
+			cache.wrap('k', HOUR_MS, fetcher),
+			cache.wrap('k', HOUR_MS, fetcher, refreshOnly),
+			cache.wrap('k', HOUR_MS, fetcher, refreshOnly),
+		]);
+		expect(answers).toEqual(['old', 'new', 'new']);
+		expect(fetcher).toHaveBeenCalledTimes(1);
+	});
+
+	it('a read inside the TTL does not fail with the refresh it joined, whatever its failure rule', async () => {
+		const cache = await create();
+		await cache.wrap('k', HOUR_MS, async () => 'old');
+		const refresh = cache.wrap('k', HOUR_MS, down, refreshOnly);
+		const read = cache.wrap('k', HOUR_MS, down, { staleIfError: neverStale });
+		expect(await Promise.allSettled([refresh, read])).toEqual([
+			{ status: 'rejected', reason: failure },
+			{ status: 'fulfilled', value: 'old' },
+		]);
 	});
 });
