@@ -165,19 +165,6 @@ function anyOverlap(a: readonly string[], b: readonly string[], rules: ResolvedG
 	});
 }
 
-/** Positive overlap: true only when BOTH sides carry labels and share a token. Missing data is
- *  not a match. `rules` default to `TICKETMASTER_DEFAULT_GENRE_RULES` (English names). */
-export function ticketmasterGenresOverlap(
-	a: TicketmasterGenreLabels,
-	b: TicketmasterGenreLabels,
-	rules?: GenreRulesInput,
-): boolean {
-	const aa = usableLabels(a);
-	const bb = usableLabels(b);
-	if (aa.length === 0 || bb.length === 0) return false;
-	return anyOverlap(aa, bb, genreRulesOf(rules));
-}
-
 /** `ticketmasterGenresConflict` under rules of either form. */
 export function genresConflict(
 	artistGenres: TicketmasterGenreLabels,

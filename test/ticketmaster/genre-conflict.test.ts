@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TICKETMASTER_DEFAULT_GENRE_RULES, ticketmasterGenresConflict } from '../../src/ticketmaster/index';
-import {
-	hasTicketmasterDiscriminativeGenre,
-	ticketmasterGenresOverlap,
-} from '../../src/ticketmaster/genre-conflict';
+import { hasTicketmasterDiscriminativeGenre } from '../../src/ticketmaster/genre-conflict';
 
 describe('ticketmasterGenresConflict', () => {
 	it('rejects a J-Pop artist against a Hip-Hop/Rap attraction', () => {
@@ -21,9 +18,16 @@ describe('ticketmasterGenresConflict', () => {
 		expect(ticketmasterGenresConflict(['Techno'], ['Dance/Electronic'])).toBe(false);
 		expect(ticketmasterGenresConflict(['Latin'], ['Reggaeton'])).toBe(false);
 		expect(ticketmasterGenresConflict(['Metal'], ['Hardcore'])).toBe(false);
-		expect(ticketmasterGenresOverlap(['R&B/Soul'], ['Soul'])).toBe(true);
-		expect(ticketmasterGenresOverlap(['R&B'], ['Funk'])).toBe(true);
-		expect(ticketmasterGenresOverlap(['Singer/Songwriter'], ['Folk'])).toBe(true);
+	});
+
+	it.each([
+		['R&B', 'Funk'],
+		['Singer/Songwriter', 'Folk'],
+	])('bridges %s and %s by their alias group alone', (artist, theirs) => {
+		// A marker of its own lets the umbrella genre reject, so the group is what decides.
+		const rules = { discriminativeMarkers: [artist] };
+		expect(ticketmasterGenresConflict([artist], [theirs], rules)).toBe(false);
+		expect(ticketmasterGenresConflict([artist], [theirs], { ...rules, aliasGroups: [] })).toBe(true);
 	});
 
 	it('never conflicts on missing data', () => {
@@ -77,26 +81,14 @@ describe('ticketmasterGenresConflict', () => {
 	it('never counts a single letter as a shared token', () => {
 		// "K-Pop" and "K-Rock" share only the `k`: no overlap, and `k-pop` is a marker.
 		expect(ticketmasterGenresConflict(['K-Pop'], ['K-Rock'])).toBe(true);
-		expect(ticketmasterGenresOverlap(['J-Pop'], ['J-Rock'])).toBe(false);
 	});
 
 	it.each(['and', 'the', 'de', 'la'])(
 		'never counts the default stop word `%s` as a shared token',
 		(word) => {
-			expect(ticketmasterGenresOverlap([`Jazz ${word} Blues`], [`Rock ${word} Roll`])).toBe(false);
 			expect(ticketmasterGenresConflict([`Jazz ${word} Blues`], [`Rock ${word} Roll`])).toBe(true);
 		},
 	);
-});
-
-describe('ticketmasterGenresOverlap', () => {
-	it('is positive only: missing data is not a match', () => {
-		expect(ticketmasterGenresOverlap(['Rock'], ['Rock', 'Pop'])).toBe(true);
-		expect(ticketmasterGenresOverlap(['Rock'], ['Jazz'])).toBe(false);
-		expect(ticketmasterGenresOverlap([], ['Rock'])).toBe(false);
-		expect(ticketmasterGenresOverlap(['Rock'], undefined)).toBe(false);
-		expect(ticketmasterGenresOverlap(['Music'], ['Music'])).toBe(false);
-	});
 });
 
 describe('hasTicketmasterDiscriminativeGenre', () => {
@@ -172,18 +164,22 @@ describe('overridable genre rules', () => {
 
 	it('replaces the list of a given field and keeps the default of the others', () => {
 		const onlyJazz = { discriminativeMarkers: ['jazz'] };
+		const onlyHipHop = { discriminativeMarkers: ['hip-hop'] };
 		expect(ticketmasterGenresConflict(['Country'], ['Rock'], onlyJazz)).toBe(false);
 		expect(ticketmasterGenresConflict(['Jazz'], ['Rock'], onlyJazz)).toBe(true);
 		// The default alias groups still apply.
-		expect(ticketmasterGenresOverlap(['Hip-Hop'], ['Rap'], onlyJazz)).toBe(true);
-		expect(ticketmasterGenresOverlap(['Hip-Hop'], ['Rap'], { aliasGroups: [] })).toBe(false);
+		expect(ticketmasterGenresConflict(['Hip-Hop'], ['Rap'], onlyHipHop)).toBe(false);
+		// And the default markers, when only the groups are replaced.
+		expect(ticketmasterGenresConflict(['Hip-Hop'], ['Rap'], { aliasGroups: [] })).toBe(true);
 	});
 
 	it('reads words of other scripts and custom stop words', () => {
-		const rules = { stopWords: ['musik'], aliasGroups: [] };
-		expect(ticketmasterGenresOverlap(['Rock Musik'], ['Pop Musik'], rules)).toBe(false);
-		expect(ticketmasterGenresOverlap(['Rock Musik'], ['Pop Musik'], { stopWords: [] })).toBe(true);
-		expect(ticketmasterGenresOverlap(['Джаз'], ['джаз / блюз'])).toBe(true);
-		expect(ticketmasterGenresOverlap(['Джаз'], ['Рок'])).toBe(false);
+		const rock = { discriminativeMarkers: ['rock'] };
+		const musik = { ...rock, stopWords: ['musik'] };
+		expect(ticketmasterGenresConflict(['Rock Musik'], ['Pop Musik'], musik)).toBe(true);
+		expect(ticketmasterGenresConflict(['Rock Musik'], ['Pop Musik'], rock)).toBe(false);
+		const cyrillic = { discriminativeMarkers: ['джаз'] };
+		expect(ticketmasterGenresConflict(['Джаз'], ['джаз / блюз'], cyrillic)).toBe(false);
+		expect(ticketmasterGenresConflict(['Джаз'], ['Рок'], cyrillic)).toBe(true);
 	});
 });
