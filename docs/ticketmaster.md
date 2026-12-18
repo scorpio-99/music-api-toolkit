@@ -630,7 +630,8 @@ The rules (`collapseUpsells` in the configuration; the pure function is
   names no act, its name names the standard's first act as whole words (a lineup entry counts as an
   act when it carries no marker word and the upsell's name names it too; listings without any lineup
   compare their titles). Of several standards that fit, the one at the same venue wins, then the one
-  at the same start time, then the one whose title the upsell's name holds. An upsell is never folded onto a different artist playing the same city that day, except
+  at the same start time, then the one whose title the upsell's name holds.
+  An upsell is never folded onto a different artist playing the same city that day, except
   when its lineup names no act and its title holds that artist's name as whole words ("Nova Lark Live
   | VIP Packages" without a lineup, next to a show of an act called "Live"). An undated event is
   never grouped.
@@ -954,7 +955,7 @@ The index is a store of Event Content like the cache and obeys the same rules:
 - When the request of a plain `getEvent` fails, the younger of the cached copy and the indexed
   event answers (not under `staleOnError: 'never'`): inside `ttl.maxStaleMs`, never after a
   rejected key (401 or 403). So a detail read does not go back to a status that a later list has
-  replaced. `onStale` reports either with kind `'event'`. The cache holds its copy for a few minutes
+  replaced. `onStale` reports either with kind `'event'`. The default cache holds its copy for a few minutes
   without asking again; an answer from the index is not held, so each further `getEvent` in an
   outage sends its request first.
 - Only answers from the network feed it, stamped with the time they were fetched. A list served
