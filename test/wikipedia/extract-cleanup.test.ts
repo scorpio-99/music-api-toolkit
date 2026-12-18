@@ -563,6 +563,21 @@ describe('prefix rules', () => {
 		);
 	});
 
+	it.each([',', ';', '，'])('remove a clause behind a removed notation and "%s"', (separator) => {
+		for (const notation of ['/ˈfuː/', '[ˈfuː]', '<span class="IPA">ˈfuː</span>']) {
+			expect(
+				clean(`<p>Jane Example (${notation}${separator} born 4 April 1998) sings.</p>`, {
+					rules: en,
+				}),
+			).toBe('Jane Example sings.');
+			expect(
+				clean(`<p>Jane Example (${notation}${separator} geboren als Jane Doe) singt.</p>`, {
+					rules: de,
+				}),
+			).toBe('Jane Example singt.');
+		}
+	});
+
 	it('remove a clause that opens one of the `;` parts, the name part with it', () => {
 		expect(clean('<p>Jane Example (Jane Doe; born 4 April 1998) sings.</p>', { rules: en })).toBe(
 			'Jane Example sings.',

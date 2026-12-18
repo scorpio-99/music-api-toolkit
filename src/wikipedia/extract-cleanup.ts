@@ -766,7 +766,11 @@ export function cleanWikipediaBiographyExtract(
 		(inner) => {
 			// Nothing but shells: "(German:)", "(pronounced: ; )". No language rule is needed.
 			if (partsOf(inner).every(isShell)) return true;
-			const content = inner.trim().normalize('NFC');
+			// The separator behind a removed notation stays in the text ("(, born 1998)").
+			const content = inner
+				.replace(/^[\s;,；，]+/, '')
+				.trim()
+				.normalize('NFC');
 			const lower = content.toLowerCase();
 			// A prefix stands at the start of the parenthetical or of one of its `;` parts
 			// ("(Jane Doe; born 1998)"), and is matched as written: "(born 1998)" is a birth
