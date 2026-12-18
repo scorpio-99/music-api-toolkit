@@ -211,7 +211,9 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		const raw = Array.isArray(data?._embedded?.events) ? data._embedded.events : [];
 		const total = totalOf(data?.page);
 		return {
-			items: map(raw),
+			// No more than was asked for: the upsell collapse compares the events of a day and city
+			// with each other, so an answer far over its size would hold up the event loop.
+			items: map(raw.slice(0, Number(params.size ?? raw.length))),
 			received: raw.length,
 			...(data?.page === undefined ? {} : { page: data.page }),
 			...(total === undefined ? {} : { total }),

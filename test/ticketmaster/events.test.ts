@@ -715,6 +715,21 @@ describe('total of an attraction list', () => {
 	});
 });
 
+describe('a page with more records than were asked for', () => {
+	it('is cut to its size, and the walk goes on as after a full page', async () => {
+		const single = testClient(() => respond(200, eventsBody(page('X', 5))));
+		const found = await settle(single.client.searchEvents({ countryCode: 'DE', size: 2 }));
+		expect(found.items.map((entry) => entry.id)).toEqual(['X0', 'X1']);
+
+		const walked = testClient((_request, index) =>
+			respond(200, eventsBody(page(`P${String(index)}-`, index === 0 ? 5 : 1), 9)),
+		);
+		const list = await settle(walked.client.listEvents({ countryCode: 'DE', size: 2 }));
+		expect(list.events.map((entry) => entry.id)).toEqual(['P0-0', 'P0-1', 'P1-0']);
+		expect(walked.calls).toHaveLength(2);
+	});
+});
+
 describe('a page with a record that is not an object', () => {
 	it('still counts as a full page: the next page is read', async () => {
 		const full = [...page('P0-', 199), null] as unknown as TicketmasterRawEvent[];
