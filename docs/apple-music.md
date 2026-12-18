@@ -158,9 +158,9 @@ const appleMusic = createAppleMusicClient({
 
 Such an endpoint hands a bearer secret to whoever can call it: restrict it to your own app (your
 own authentication, a rate limit, a short token lifetime, and for a web app the `origin` claim).
-Whether handing a token to your app's clients this way is within section 2.8 of the agreement
-("do not share access mechanisms with third parties") is for Apple's documentation to answer, not
-for this page.
+Whether handing a token to your app's clients this way is within section 2.8 of the agreement (which,
+its exceptions aside, rules out sharing access to the mechanisms Apple provides for the use of its
+services with any third party) is for Apple's documentation to answer, not for this page.
 
 `getToken` receives an `AppleMusicTokenRequest` (`{ reason, rejectedToken? }`) and returns the token
 or a promise of it; the answer is trimmed. It is called when no token is held (`reason:
