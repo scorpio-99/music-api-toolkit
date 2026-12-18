@@ -276,8 +276,9 @@ export interface IdentityBridge {
 	/**
 	 * Apple Music artist id → Wikidata item, MBID, Wikipedia titles, active-since, origin.
 	 * Never rejects for a provider failure (see `status`, `partial`, `stale`); rejects with
-	 * `TypeError` for an id that is not all digits, an unknown `musicBrainzMode`, or a mode
-	 * other than `'off'` on a bridge without a MusicBrainz client.
+	 * `TypeError` for an id that is not all digits, an unknown `musicBrainzMode`, a mode
+	 * other than `'off'` on a bridge without a MusicBrainz client, or a searched `artistName`
+	 * that holds a lone surrogate.
 	 */
 	resolveArtistLinks(
 		appleArtistId: string | number,

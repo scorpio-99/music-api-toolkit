@@ -321,7 +321,8 @@ wikidata client).
 
 - **`resolveArtistLinks`** rejects only for misuse: `TypeError` for an id that is not all digits
   (or a number that is not a safe integer), an unknown `musicBrainzMode`, a mode other than
-  `'off'` on a bridge created without a MusicBrainz client, or an invalid `ticket`; `RangeError`
+  `'off'` on a bridge created without a MusicBrainz client, an invalid `ticket`, or, once the name
+  is searched for, an `artistName` that holds a lone surrogate; `RangeError`
   for an invalid `maxQueueMs`. A provider failure is reported in the result (`failed`, `partial`
   or `stale`). A `TypeError` or `RangeError` raised below the bridge is a mistake in the code,
   not an outage, and rejects too.
@@ -603,9 +604,11 @@ The guards, all of which must hold:
 
 1. **Last resort.** The route opens only after the Apple id search answered "none". A failed
    search says nothing and does not open it. It also stays closed while the item you pass as
-   `knownQid` exists, even without an article: the result is then that item, without titles. The
-   price: a second item of the same act that does have an article is not reached by name. A
-   `knownQid` that was deleted or did not answer does not close the route.
+   `knownQid` exists, even without an article: the result is then what the identifier routes
+   answer, which is another item, `failed` when one of them failed, or else that item without
+   titles. The price: a second item of the same act that does have an article is not reached by
+   name. A `knownQid` that was deleted, or that did not answer and has no stored copy, does not
+   close the route.
 2. **Exact name.** A candidate counts only if its label, its matched text or one of its aliases
    equals the artist name after folding case, diacritics and outer whitespace. The search runs in
    the language of the first of `languages`, over at most 7 results.
