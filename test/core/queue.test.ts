@@ -169,6 +169,8 @@ describe('call-scoped order (tickets)', () => {
 describe('aging: the bound on being passed over', () => {
 	it('a low waiter gets a turn once it has been passed over for agingMs, however steady the high stream', async () => {
 		const semaphore = createSemaphore(1);
+		// The slot is taken before the low one asks, else it would run at once, passed over by nobody.
+		const blocker = semaphore.run(() => new Promise<void>((resolve) => setTimeout(resolve, 150)), 0);
 		const served: string[] = [];
 		let lowAt = -1;
 		const low = semaphore.run(async () => {
@@ -189,10 +191,11 @@ describe('aging: the bound on being passed over', () => {
 		}
 		await tick(60_000);
 		await low;
-		// The low one went first (it found the slot free) or after at most agingMs of being
-		// passed over plus the one request in the slot.
-		expect(lowAt).toBeLessThanOrEqual(DEFAULT_AGING_MS + 150);
-		await Promise.all(highs);
+		// Passed over from the first high turn (150 ms) for agingMs, then the one request in the slot.
+		expect(served[0]).toBe('high');
+		expect(lowAt).toBeGreaterThanOrEqual(DEFAULT_AGING_MS);
+		expect(lowAt).toBeLessThanOrEqual(DEFAULT_AGING_MS + 2 * 150);
+		await Promise.all([blocker, ...highs]);
 	});
 
 	it('the default aging bound is ten seconds', () => {
@@ -240,6 +243,20 @@ describe('aging: the bound on being passed over', () => {
 		// Passed over from the first high turn (100 ms) for 1 000 ms, then the next turn.
 		expect(lowAt).toBeGreaterThanOrEqual(1_000);
 		expect(lowAt).toBeLessThanOrEqual(1_200);
+	});
+
+	it('the rate limiter ages after ten seconds when no agingMs is given', async () => {
+		const limiter = createRateLimiter({ minIntervalMs: 100, marginMs: 0 });
+		await limiter.acquire(0);
+		let lowAt = -1;
+		const low = limiter.acquire(2).then(() => {
+			lowAt = Date.now();
+		});
+		const highs = Array.from({ length: 400 }, () => limiter.acquire(0));
+		await tick(60_000);
+		await Promise.all([low, ...highs]);
+		expect(lowAt).toBeGreaterThanOrEqual(DEFAULT_AGING_MS);
+		expect(lowAt).toBeLessThanOrEqual(DEFAULT_AGING_MS + 200);
 	});
 
 	it('refuses an agingMs that is not a positive number or false', () => {
