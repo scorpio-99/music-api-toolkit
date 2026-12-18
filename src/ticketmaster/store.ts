@@ -14,6 +14,9 @@ export interface StoreReadOptions<T> {
 	/** As core's `StaleOnErrorWrapOptions.isMiss`: a stored empty candidate list must not turn
 	 *  a failure into "gone" or "no events". */
 	isMiss?: ((value: T) => boolean) | undefined;
+	/** A lower age bound than `ttl.maxStaleMs` for the copy that may answer a failure of this
+	 *  read. */
+	maxStaleMs?: number | undefined;
 }
 
 export interface StoreResult<T> {
@@ -139,7 +142,7 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 			},
 			{
 				staleOnError,
-				maxStaleMs,
+				maxStaleMs: Math.min(maxStaleMs, read.maxStaleMs ?? maxStaleMs),
 				credentialed: true,
 				isMiss: read.isMiss,
 				refresh,

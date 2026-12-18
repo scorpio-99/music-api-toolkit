@@ -87,6 +87,44 @@ describe('the session event index: failures', () => {
 		await expect(settle(client.getEvent('E1'))).rejects.toMatchObject({ status: 500 });
 	});
 
+	it('answers a failed read in place of an OLDER copy of the event in the cache', async () => {
+		const onStale = vi.fn();
+		let down = false;
+		const { client } = testClient(
+			({ path }) => {
+				if (down) return respond(500, {});
+				return path === '/events.json'
+					? respond(200, eventsBody([withStatus('E1', 'canceled')]))
+					: respond(200, withStatus('E1', 'onsale'));
+			},
+			{ retry: { attempts: 1 }, onStale },
+		);
+		expect((await settle(client.getEvent('E1')))?.status).toBe('onsale');
+		vi.setSystemTime(NOW + 4 * HOUR);
+		await settle(client.getEventsByVenue('V1'));
+		down = true;
+		vi.setSystemTime(NOW + 8 * HOUR);
+		expect((await settle(client.getEvent('E1')))?.status).toBe('canceled');
+		expect(onStale).toHaveBeenCalledTimes(1);
+		expect(onStale).toHaveBeenCalledWith(expect.objectContaining({ kind: 'event', ageMs: 4 * HOUR }));
+	});
+
+	it('leaves a failed read to the copy in the cache when that is the younger one', async () => {
+		const onStale = vi.fn();
+		let down = false;
+		const { client } = testClient(
+			listThen(() => (down ? respond(500, {}) : respond(200, withStatus('E1', 'canceled')))),
+			{ retry: { attempts: 1 }, onStale },
+		);
+		await settle(client.getEventsByVenue('V1'));
+		vi.setSystemTime(NOW + 4 * HOUR);
+		expect((await settle(client.getEvent('E1')))?.status).toBe('canceled');
+		down = true;
+		vi.setSystemTime(NOW + 8 * HOUR);
+		expect((await settle(client.getEvent('E1')))?.status).toBe('canceled');
+		expect(onStale).toHaveBeenCalledWith(expect.objectContaining({ kind: 'event', ageMs: 4 * HOUR }));
+	});
+
 	it('answers a spent day quota inside the bound', async () => {
 		const { client } = testClient(listThen(() => throttled('QuotaViolation')));
 		await settle(client.getEventsByVenue('V1'));

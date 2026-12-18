@@ -934,9 +934,9 @@ The index is a store of Event Content like the cache and obeys the same rules:
 
 - `getEvent` with `refresh` never reads it first: the request is sent, and its failure is thrown
   (under `staleOnError: 'reads-and-refresh'` the indexed event may answer that failure).
-- When the request of a plain `getEvent` fails and the cache has no copy that may answer, an
-  indexed event may (not under `staleOnError: 'never'`): inside `ttl.maxStaleMs`, never after a
-  401 or 403. `onStale` reports it with kind `'event'`.
+- When the request of a plain `getEvent` fails, the younger of the cached copy and the indexed
+  event answers (not under `staleOnError: 'never'`): inside `ttl.maxStaleMs`, never after a 401 or 403. So a detail read does not go back to a status that a later list has replaced. `onStale`
+  reports either with kind `'event'`.
 - Only answers from the network feed it, stamped with the time they were fetched. A list served
   from a stored copy says nothing new about its events, and an entry is replaced only by one
   fetched later.

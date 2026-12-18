@@ -514,12 +514,14 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 
 	/** One event through the store. `null` is GONE (404 / 410) and nothing else: a caller marks
 	 *  a saved event as delisted on it, so no other failure may arrive here as `null` (the
-	 *  transport throws `ParseError` for an ok answer without a JSON object). */
+	 *  transport throws `ParseError` for an ok answer without a JSON object). A stored copy older
+	 *  than `maxStaleMs` does not answer a failure. */
 	async function fetchEvent(
 		id: string,
 		key: string,
 		refresh: boolean,
 		options: TicketmasterReadOptions | undefined,
+		maxStaleMs: number | undefined,
 	): Promise<TicketmasterEvent | null> {
 		const result = await store.cached<TicketmasterEvent | null>(
 			key,
@@ -535,7 +537,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 				indexEvent(fetched, now());
 				return fetched;
 			},
-			{ kind: 'event', refresh },
+			{ kind: 'event', refresh, maxStaleMs },
 		);
 		if (result.value === null && result.fromNetwork) eventIndex.delete(id);
 		return result.value;
@@ -564,10 +566,13 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		const key = keys.imageKey('event', { id, locale: config.locale });
 		let event: TicketmasterEvent | null;
 		try {
-			event = await fetchEvent(id, key, refresh, options);
+			// A copy older than the indexed event must not answer a failure in its place: the detail
+			// would go back to a status the list has already replaced.
+			const maxStaleMs = indexedAt === undefined ? undefined : now() - indexedAt;
+			event = await fetchEvent(id, key, refresh, options, maxStaleMs);
 		} catch (error) {
-			// The stored copy had its turn inside the store; the list-fed index is what is left,
-			// under the store's own rules for answering a failure (age bound, no auth failure,
+			// A stored copy as young as the index had its turn inside the store; the index is what
+			// is left, under the store's own rules for answering a failure (age bound, no auth failure,
 			// the client's `staleOnError`).
 			const ageMs = indexedAt === undefined ? 0 : now() - indexedAt;
 			if (indexed === undefined || !store.mayAnswerFailure(error, ageMs, refresh)) throw error;
