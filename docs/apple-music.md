@@ -922,7 +922,8 @@ console.log(describe(new Error('example')));
   (`40403`, `40010`, `40005`, …).
 - `AppleMusicRateLimitError`: A final 429, a 429 whose pause is above `retry.maxDelayMs`, or a
   request refused unsent while such a pause is in force. Extends core's `RateLimitError`
-  (`retryAfterMs` is set) and carries the same fields as `AppleMusicError`. It is not an
+  (`retryAfterMs` is set when the answer named a usable `Retry-After`, and always on a request refused
+  unsent) and carries the same fields as `AppleMusicError`. It is not an
   `AppleMusicError`: a class has one parent. `isAppleMusicError(error)` is true for both.
 - `TimeoutError`: No answer within `timeoutMs`; `queued: true` when the request waited longer than
   `maxQueueMs` for its turn and was not sent; also a `getToken` call past `tokenTimeoutMs`.
