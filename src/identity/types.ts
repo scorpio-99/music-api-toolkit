@@ -151,9 +151,9 @@ export interface IdentityArtistLinksResult {
 	 * `true`: the lookup failed, or an optional read did, and a COMPLETE result stored for the
 	 * same artist — possibly past its lifetime, never older than `ttl.maxStaleMs` — answers in
 	 * its place. After a failed lookup `links` is that copy. After a failed optional read
-	 * (`partial: true` as well) `links` keeps the item and titles just read, and only the MBID,
-	 * active-since and origin the failed read left `null` come from the copy. `error` carries
-	 * the failure and `staleAgeMs` the copy's age; `onStale` is called. Only a stored result
+	 * (`partial: true` as well) `links` keeps the item and titles just read, and every one of
+	 * the MBID, active-since and origin that is `null` comes from the copy, also one whose own
+	 * read answered "no statement". `error` carries the failure and `staleAgeMs` the copy's age; `onStale` is called. Only a stored result
 	 * with an item ever answers this way, never a stored "none"; with `refresh` only under
 	 * `staleOnError: 'reads-and-refresh'`, and never under `staleOnError: 'never'`. Absent
 	 * otherwise.

@@ -384,8 +384,9 @@ answers in place of a failure:
 
 - after a failed lookup, `links` is that stored copy (`partial: false`);
 - after a failed optional read (`partial: true` as well), `links` keeps the item and the titles
-  just read, and only the MBID, active-since and origin that the failed read left `null` come
-  from the copy.
+  just read, and every one of the MBID, active-since and origin that is `null` comes from the
+  copy: also one whose own read answered "no statement", so a value removed from the item can
+  come back.
 
 `error` carries the failure, `staleAgeMs` the time since the copy was stored, in milliseconds,
 and `onStale` is called. `stale` and `staleAgeMs` are absent otherwise (`error` is also set on a
