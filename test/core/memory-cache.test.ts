@@ -1015,3 +1015,29 @@ describe.each([
 		]);
 	});
 });
+
+describe('the persistent cache of docs/core.md', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('sweep drops an entry kept out of the store at its expiry, and a stored one past its stale window', async () => {
+		const cache = await documentedAdapter();
+		await cache.wrap('typed', HOUR_MS, async () => 'a', { persist: false });
+		await cache.wrap('kept', HOUR_MS, async () => 'b');
+		vi.advanceTimersByTime(HOUR_MS - 1);
+		expect(await cache.sweep()).toBe(0);
+		expect(await cache.peek('typed')).toMatchObject({ value: 'a' });
+		vi.advanceTimersByTime(1);
+		expect(await cache.sweep()).toBe(0);
+		expect(await cache.peek('typed')).toBeNull();
+		expect(await cache.peek('kept')).toMatchObject({ value: 'b' });
+		vi.advanceTimersByTime(30 * DAY_MS);
+		expect(await cache.sweep()).toBe(1);
+		expect(await cache.peek('kept')).toBeNull();
+	});
+});

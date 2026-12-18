@@ -804,7 +804,9 @@ deletion working, because the encoding of a prefix is a prefix of the encoding.
 
 It deletes what can answer nothing any more: an entry past both its expiry and its stale window
 (`storedAt + maxStaleMs`) is removed when a read finds it, and `sweep()` removes every such entry in
-one pass.
+one pass. Entries it holds in memory only (`persist: false`, `shouldPersist() === false`) have no
+stale window: `sweep()` drops them at their expiry. Nothing else does, so call it now and again in a
+long-running process.
 
 ```ts
 import type { Cache, CachePeek, CacheWrapOptions } from 'music-api-toolkit';
@@ -826,7 +828,8 @@ export interface PersistentCacheOptions {
 }
 
 export interface PersistentCache extends Cache {
-  /** Deletes every entry past its expiry and older than `maxStaleMs`; resolves with the count. */
+  /** Deletes every stored entry past its expiry and older than `maxStaleMs`, and resolves with
+   *  their count. Entries held in memory only are dropped at their expiry, uncounted. */
   sweep(): Promise<number>;
 }
 
@@ -1025,7 +1028,8 @@ export function createPersistentCache(
       }
     }
     for (const [key, entry] of memory) {
-      if (isDead(entry, now)) memory.delete(key);
+      // No failure is answered from these past their expiry, and nothing else bounds the map.
+      if (entry.expiresAt <= now) memory.delete(key);
     }
     return removed;
   }
