@@ -74,12 +74,12 @@ const summary = await wikimedia.getJson<{ extract?: string }>(
   'https://en.wikipedia.org/api/rest_v1/page/summary/Example',
   { priority: 'high', timeoutMs: 8_000, ticket, maxQueueMs: 20_000 },
 );
-const related = await wikimedia.getJson('https://en.wikipedia.org/api/rest_v1/page/html/Example', {
-  priority: 'high',
-  ticket,
-});
+const other = await wikimedia.getJson<{ extract?: string }>(
+  'https://en.wikipedia.org/api/rest_v1/page/summary/Music',
+  { priority: 'high', ticket },
+);
 
-console.log(info.query?.pages?.length, summary?.extract, related !== null);
+console.log(info.query?.pages?.length, summary?.extract, other?.extract);
 ```
 
 The limits and pauses are configuration; these are the defaults written out:
@@ -274,8 +274,10 @@ wait at least 5 seconds or back off exponentially.
   `Retry-After` says: a mistaken header naming a date years ahead would otherwise close the client
   for the life of the process. The rejected request's error carries the server's own figure.
 - A request is not parked for longer than `throttle.maxWaitMs` (10 seconds): while a longer pause
-  is in force it rejects with `RateLimitError` at once, unsent, before queueing and wherever it
-  waits, so a screen can show its failure state instead of hanging. A shorter pause is waited out.
+  is in force it rejects with `RateLimitError` at once, unsent, so a screen can show its failure
+  state instead of hanging. The exception is a request already queued for its lane slot: it is
+  refused when the request before it in the lane ends, up to that one's `timeoutMs` later. A
+  shorter pause is waited out.
 
 **Slow requests.** The provider's rules ask a client to wait 5 seconds after a request that took
 more than 1 second to serve.

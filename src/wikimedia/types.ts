@@ -105,7 +105,8 @@ export interface WikimediaClientConfig {
 	 *   request's error carries the server's own, unbounded figure.
 	 * - `maxWaitMs`: a request that would have to wait longer than this for a pause to end is
 	 *   not queued and not sent: it rejects with `RateLimitError` at once, `retryAfterMs` being
-	 *   what is left of the pause. Default 10 000 ms; a non-negative number, `0` never waits.
+	 *   what is left of the pause. One already queued behind a running request of its lane is
+	 *   refused when that request ends. Default 10 000 ms; a non-negative number, `0` never waits.
 	 */
 	throttle?: ThrottleOptions | undefined;
 	/** Action API only: after a request that took longer than `thresholdMs` the next one is
