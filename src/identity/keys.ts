@@ -36,9 +36,10 @@ export function linksKey(config: string, appleArtistId: string): string {
 }
 
 /** A MusicBrainz-enabled resolve: its own entry, because a Wikidata-only miss must not pin
- *  "none" for a caller willing to pay the MusicBrainz route. Shared by both modes: a
- *  `'when-unbridged'` resolve reaches it only for an Apple id no item carries, where
- *  MusicBrainz is asked before any MBID fill, so both modes compute the same answer. */
+ *  "none" for a caller willing to pay the MusicBrainz route. Shared by both modes, so both
+ *  must compute the same answer: a `'when-unbridged'` resolve can find an item here too (the
+ *  stored Wikidata-only "none" may be older than the search's answer), and it then asks
+ *  MusicBrainz for a missing MBID like the other mode. */
 export function musicBrainzLinksKey(config: string, storefronts: string, appleArtistId: string): string {
 	return `identity:links:v1:${config}:${appleArtistId}:mb:${storefronts}`;
 }

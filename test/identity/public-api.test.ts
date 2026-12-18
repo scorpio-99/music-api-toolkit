@@ -18,6 +18,7 @@ import {
 	createWorld,
 	driven,
 	searchHit,
+	searchNone,
 	shortLivedWorld,
 	sitelinks,
 	takeDown,
@@ -170,6 +171,24 @@ describe("the MBID of an item without a P434 is looked up under 'when-unbridged-
 			musicBrainzMode: 'when-unbridged-or-no-mbid',
 		});
 		expect(filled).toMatchObject({ status: 'found', links: { qid: Q1, mbid: MBID_A } });
+		expect(world.musicbrainz.lookups).toHaveLength(1);
+	});
+
+	it("both store the MBID of an item the search names only after a stored 'none'", async () => {
+		const world = noP434();
+		world.routes[SEARCH] = [searchNone(), searchHit(Q1, 3)];
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID)).resolves.toMatchObject({ status: 'none' });
+		// The search answers anew while the bridge still holds its "none".
+		await world.bridge.getArticleTitles(APPLE_ID, { refresh: true });
+		for (const musicBrainzMode of ['when-unbridged', 'when-unbridged-or-no-mbid'] as const) {
+			await expect(
+				world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainzMode }),
+			).resolves.toMatchObject({
+				status: 'found',
+				partial: false,
+				links: { qid: Q1, mbid: MBID_A, matchedBy: 'apple-id' },
+			});
+		}
 		expect(world.musicbrainz.lookups).toHaveLength(1);
 	});
 });

@@ -547,10 +547,13 @@ Details worth knowing:
 - When the Apple id search fails (not "answers none"), a MusicBrainz-enabled mode still asks
   MusicBrainz, so a busy search backend does not block the other identifier route. If MusicBrainz
   then finds nothing, the result is `failed`, not `none`: one route never answered.
-- In `'when-unbridged'` an item the search named is never taken to MusicBrainz, whether its
-  details answered or not. A named item that no longer exists counts as no item.
-- In `'when-unbridged-or-no-mbid'` a failed MusicBrainz lookup for an item that is known costs
-  the MBID alone: the result is `partial`, with the titles.
+- In `'when-unbridged'` an item the search named is not taken to MusicBrainz, whether its
+  details answered or not. A named item that no longer exists counts as no item. One exception:
+  while the bridge still holds a Wikidata-only "none" from before the artist was bridged, the
+  mode goes on to its MusicBrainz step. When the search names the item there and it has no P434,
+  MusicBrainz is asked for the MBID, because both modes share the stored result.
+- In either mode a failed MusicBrainz lookup for an item that is known costs the MBID alone: the
+  result is `partial`, with the titles.
 - When the Apple URL forms lead to more than one MusicBrainz artist, the first in the order of
   the URLs wins.
 - A resolve with MusicBrainz and one without have separate cache entries: a Wikidata-only "none"

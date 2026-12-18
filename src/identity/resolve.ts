@@ -278,10 +278,10 @@ async function itemOfMusicBrainzArtist(
 /**
  * The identifier routes for one Apple id under `mode`: the P2850 search, and — unless `'off'`
  * — the MusicBrainz URL lookup when the search found no item, ALSO when the search failed (a
- * busy search backend must not block the other identifier route). Only
- * `'when-unbridged-or-no-mbid'` asks MusicBrainz for the MBID of an item the search found
- * without a P434. Rejects unless every route it asked answered: only then is "no item" a
- * statement.
+ * busy search backend must not block the other identifier route). Both MusicBrainz modes also
+ * ask for the MBID of an item the search found without a P434, because they share one entry;
+ * `'when-unbridged'` meets such an item here only behind an older stored "none". Rejects unless
+ * every route it asked answered: only then is "no item" a statement.
  */
 async function computeIdentityLinks(
 	context: IdentityContext,
@@ -334,7 +334,7 @@ async function computeIdentityLinks(
 	let error = entity.error;
 	// The item is known but carries no P434: MusicBrainz is then the only MBID source. One
 	// lookup, and its failure costs the MBID alone, never the titles.
-	if (mbid === null && mode === 'when-unbridged-or-no-mbid' && !musicBrainzAsked) {
+	if (mbid === null && mode !== 'off' && !musicBrainzAsked) {
 		try {
 			mbid = await musicBrainzArtistId(context, appleArtistId, read);
 		} catch (lookupError) {
@@ -346,8 +346,8 @@ async function computeIdentityLinks(
 }
 
 /** The resolve of one mode, on its own entry: a Wikidata-only miss must not pin "none" for a
- *  caller willing to pay the MusicBrainz route, and a `'when-unbridged'` result, which never
- *  asks MusicBrainz for the MBID of a bridged item, must not answer the mode that does. */
+ *  caller willing to pay the MusicBrainz route, and a Wikidata-only result, which lacks the
+ *  MBID of an item without a P434, must not answer the mode that asks MusicBrainz for it. */
 function resolveIdentity(
 	context: IdentityContext,
 	appleArtistId: string,
