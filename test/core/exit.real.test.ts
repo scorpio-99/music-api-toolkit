@@ -14,7 +14,9 @@ function pendingTimers(): number {
 }
 
 const answer: FetchLike = async (url) => {
-	if (url.includes('musicbrainz.org')) return fakeResponse({ body: { relations: [] } });
+	if (url.includes('musicbrainz.org')) {
+		return fakeResponse({ body: { id: '00000000-0000-4000-8000-00000000000a', relations: [] } });
+	}
 	if (url.includes('wbgetentities')) {
 		return fakeResponse({
 			body: { entities: { Q9000001: { id: 'Q9000001', missing: '' } }, success: 1 },
