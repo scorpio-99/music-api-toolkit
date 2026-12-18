@@ -783,8 +783,6 @@ function retryHint(result: IdentityArtistLinksResult): string | null {
   batching of several artists into one request.
 - The default storefront list and the default home-edition table are starting selections. An
   artist outside them is not found on the MusicBrainz route, or gets no home edition.
-- `disambiguateSameName` on the bridge ignores an option field it does not know;
-  `disambiguateIdentitySameNameWith` refuses one.
 
 ## Unverified against the live API
 

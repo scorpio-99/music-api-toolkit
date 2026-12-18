@@ -302,7 +302,7 @@ export interface IdentityBridge {
 	 *   `languages: ['en']` that is every artist with an article in another edition of the
 	 *   table; `homeWikiByCountry: false` pins the cost to 2.
 	 * `knownQid` saves the search: 1 to 3. Not counted: up to two repeats of the search when
-	 * the search backend answers "busy", and whatever the Wikimedia client retries itself.
+	 * the search backend answers "busy".
 	 *
 	 * Caches read: the Wikidata client's entries for the Apple id search, the sitelinks and
 	 * the origin claims, each within its lifetime (an expired one never answers a failure);
