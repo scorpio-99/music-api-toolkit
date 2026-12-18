@@ -217,12 +217,18 @@ describe('stall breaker', () => {
 		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch });
 		const first = settle(client.getArtistUrlRelations(MBID_A));
 		const second = settle(client.getArtistUrlRelations(MBID_B));
-		const third = settle(client.getArtistUrlRelations(MBID_C));
+		let thirdEndedAt = 0;
+		const third = settle(client.getArtistUrlRelations(MBID_C)).then((outcome) => {
+			thirdEndedAt = Date.now();
+			return outcome;
+		});
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect(await first).toMatchObject({ ok: false, error: { name: 'NetworkError' } });
 		expect(await second).toMatchObject({ ok: false, error: { name: 'NetworkError' } });
 		expect(await third).toMatchObject({ ok: false, error: { name: 'StalledError' } });
 		expect(sent).toHaveLength(2);
+		// Queued when the breaker opened: refused at that moment, not after its own spacing.
+		expect(thirdEndedAt).toBe(sent[1]?.at);
 		// Ten seconds from the second lost connection, the default cool-down.
 		const opened = sent[1]?.at ?? 0;
 		await vi.advanceTimersByTimeAsync(opened + 9_999 - Date.now());
