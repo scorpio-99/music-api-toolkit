@@ -244,6 +244,21 @@ describe('collapseTicketmasterUpsells', () => {
 		expect(collapsed[1]?.packages?.[0]?.id).toBe('E6');
 	});
 
+	it('never folds an upsell whose lineup names its own act onto an act called by a word of its title', () => {
+		const live = listing('E7', 'Live', { acts: ['Live'] });
+		const upsell = listing('E8', 'Nova Lark Live | VIP Packages');
+		const collapsed = collapseTicketmasterUpsells([live, upsell]);
+		expect(collapsed[0]).toEqual(live);
+		expect(collapsed[1]).toMatchObject({ id: 'E8', isPackageListing: true });
+
+		// Its own standard takes it, also from a sibling venue.
+		const sibling = listing('E9', 'Nova Lark Live | VIP Packages', { venueId: 'V9' });
+		const own = collapseTicketmasterUpsells([live, STANDARD, sibling]);
+		expect(own.map((entry) => entry.id)).toEqual(['E7', 'E1']);
+		expect(own[0]?.packages).toBeUndefined();
+		expect(own[1]?.packages?.[0]?.id).toBe('E9');
+	});
+
 	it('uses the venue day: a show and its add-on on two UTC days but one local date fold', () => {
 		const show = listing('E1', 'Nova Lark - Tidewater Tour', {
 			day: '2027-03-05',

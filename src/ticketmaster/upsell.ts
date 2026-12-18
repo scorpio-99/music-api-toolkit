@@ -128,14 +128,16 @@ function mentions(name: string, part: string): boolean {
 // Day and city are given by the group; what is left is the artist. The upsell's own first
 // attraction is not trusted (it is frequently the package itself), so the two must share ANY
 // attraction, or the upsell's billed name must name the standard's first attraction as whole
-// words. Listings without any lineup on either side (a club night) have only their titles:
-// the upsell's must hold the standard's.
-function belongsTo(upsell: Folded, standard: Folded): boolean {
+// words. The name counts only when the upsell's lineup names no act (`actless`): an act called
+// by an everyday word ("Live") stands in the titles of other artists' listings. Listings without
+// any lineup on either side (a club night) have only their titles: the upsell's must hold the
+// standard's.
+function belongsTo(upsell: Folded, standard: Folded, actless: boolean): boolean {
 	if (upsell.acts.size === 0 && standard.acts.size === 0) {
 		return mentions(upsell.name, standard.name);
 	}
 	for (const act of upsell.acts) if (standard.acts.has(act)) return true;
-	return standard.headliner !== undefined && mentions(upsell.name, standard.headliner);
+	return actless && standard.headliner !== undefined && mentions(upsell.name, standard.headliner);
 }
 
 /** How well `standard` fits `upsell` among several standards it belongs to: the same venue
@@ -162,12 +164,14 @@ function standardOf(
 	upsell: TicketmasterEvent,
 	group: readonly TicketmasterEvent[],
 	memo: Map<TicketmasterEvent, Folded>,
+	upsellPattern: RegExp,
 ): TicketmasterEvent | undefined {
 	let best: TicketmasterEvent | undefined;
 	let bestFit: [number, number, number] = [-1, -1, -1];
 	const folded = foldedOf(upsell, memo);
+	const actless = upsell.attractions.every((attraction) => matches(upsellPattern, attraction.name));
 	for (const standard of group) {
-		if (!belongsTo(folded, foldedOf(standard, memo))) continue;
+		if (!belongsTo(folded, foldedOf(standard, memo), actless)) continue;
 		const candidate = fit(upsell, standard, memo);
 		const better = candidate.findIndex((value, index) => value !== bestFit[index]);
 		if (better !== -1 && (candidate[better] ?? 0) > (bestFit[better] ?? 0)) {
@@ -298,7 +302,8 @@ export function collapseUpsells(
 			survivors.push(event);
 			continue;
 		}
-		const standard = standardOf(event, standardsByGroup.get(keys.get(event) ?? '') ?? [], folded);
+		const group = standardsByGroup.get(keys.get(event) ?? '') ?? [];
+		const standard = standardOf(event, group, folded, rules.upsellPattern);
 		if (standard === undefined) {
 			if (rules.dropOrphanAddOns && isPureAddOn(event, rules.addOnPattern)) continue;
 			survivors.push(event.isPackageListing === true ? event : { ...event, isPackageListing: true });

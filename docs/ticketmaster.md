@@ -614,11 +614,12 @@ The rules (`collapseUpsells` in the configuration; the pure function is
   Orchestral Suites" is a concert. A listing whose lineup holds a package next to an act, and a
   pure add-on, are upsells too.
 - **Which standard.** Same show means the same venue day (`localDate`, else the UTC day of the
-  instant) and city, and the same act: the two share a lineup entry, or the upsell's name names the
-  standard's first act as whole words (listings without any lineup compare their titles). Of
-  several standards that fit, the one at the same venue wins, then the one at the same start time,
-  then the one whose title the upsell's name holds. An upsell is never folded onto a different
-  artist playing the same city that day, and an undated event is never grouped.
+  instant) and city, and the same act: the two share a lineup entry, or, when the upsell's lineup
+  holds nothing but packages or is empty, its name names the standard's first act as whole words
+  (listings without any lineup compare their titles). Of several standards that fit, the one at the
+  same venue wins, then the one at the same start time, then the one whose title the upsell's name
+  holds. An upsell is never folded onto a different artist playing the same city that day, and an
+  undated event is never grouped.
 - **Orphans.** An upsell **without** a standard sibling survives, flagged `isPackageListing`:
   usually the standard sale sold out and was delisted, and this is the only listing left of a real
   show. Unless it is a pure add-on (`TICKETMASTER_ADDON_PATTERN`: vinyl room, shuttle, parking,
