@@ -167,6 +167,15 @@ describe('signAppleMusicDeveloperToken', () => {
 		).rejects.toThrow('15777000000');
 	});
 
+	it('does not quote a text given as the lifetime: it may be the key', async () => {
+		const failure: unknown = await signAppleMusicDeveloperToken({
+			...options,
+			expiresInMs: 'PRIVATE-KEY-TEXT' as unknown as number,
+		}).catch((caught: unknown) => caught);
+		expect(failure).toBeInstanceOf(RangeError);
+		expect((failure as RangeError).message).toMatch(/, got string\.$/);
+	});
+
 	it('counts the lifetime in whole seconds: `exp` is `iat` plus the seconds of `expiresInMs`', async () => {
 		const { payload } = parts(await signAppleMusicDeveloperToken({ ...options, expiresInMs: 61_999 }));
 		expect(payload).toMatchObject({ iat: 1_800_000_000, exp: 1_800_000_061 });

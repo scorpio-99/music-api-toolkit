@@ -273,7 +273,7 @@ function lifetimeSeconds(expiresInMs: unknown): number {
 	) {
 		throw new RangeError(
 			`apple-music: \`expiresInMs\` must be an integer from 1000 to ${APPLE_MUSIC_MAX_TOKEN_LIFETIME_MS} ` +
-				`(Apple's ceiling, about six months), got ${String(expiresInMs)}.`,
+				`(Apple's ceiling, about six months), got ${shownValue(expiresInMs)}.`,
 		);
 	}
 	return Math.floor(expiresInMs / 1000);
