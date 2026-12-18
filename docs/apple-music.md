@@ -592,7 +592,8 @@ unchecked cast: the escape hatch knows no route's shape.
   starts with `/v1/` is never appended to the storefront. A `next` href that names another
   storefront than the request's throws `TypeError`. An absolute URL is accepted only when it
   starts with the client's `baseUrl`; any other one, and a path with a `.` or `..` segment, throws
-  `TypeError` before a request.
+  `TypeError` before a request. Segments are read as a URL parser reads them: `\` separates like
+  `/`, and white space or control characters around the dots do not hide them.
 - `query` (`Record<string, AppleMusicQueryValue>`; a list is joined with commas) is added to what
   the path carries; a name given there wins over the same name in the path. The exception is the
   language: set it through `language`, not through `query.l`, which is used only when neither the

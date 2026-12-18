@@ -37,8 +37,11 @@ function splitPathAndQuery(pathWithQuery: string): Omit<ParsedHref, 'root'> {
 
 /** A `.` or `..` segment, spelt out or percent-encoded. */
 function hasDotSegment(path: string): boolean {
-	for (const segment of path.split('/')) {
-		const plain = segment.replace(/%2e/gi, '.');
+	// As a URL parser reads it: `\` separates like `/`, tabs and line breaks vanish anywhere,
+	// spaces and control characters at the end.
+	for (const segment of path.split(/[\\/]/)) {
+		// eslint-disable-next-line no-control-regex
+		const plain = segment.replace(/[\u0000- ]/g, '').replace(/%2e/gi, '.');
 		if (plain === '.' || plain === '..') return true;
 	}
 	return false;

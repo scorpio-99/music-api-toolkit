@@ -557,6 +557,33 @@ describe('apple-music transport: request()', () => {
 		expect(fake.calls).toHaveLength(0);
 	});
 
+	it('refuses a dot segment in every spelling a URL parser resolves', async () => {
+		const fake = fakeFetch([{ body: { data: [] }, repeat: true }]);
+		const client = testClient(fake.fetch);
+		for (const path of [
+			'/albums/x\\..\\..\\..\\..\\me\\library',
+			'/v1/storefronts\\..\\me',
+			'/albums/.\t./songs',
+			'/albums/.\n./.\r./me',
+			'/albums/.. ',
+			'/albums/..\u0000',
+			'/albums/%2e\t%2E',
+		]) {
+			await expect(client.request(path), JSON.stringify(path)).rejects.toBeInstanceOf(TypeError);
+		}
+		expect(fake.calls).toHaveLength(0);
+		await client.request('/albums/a b');
+		await client.request('/albums/1.2');
+		await client.request('/albums/...');
+		await client.request('/albums?x=..\\y');
+		expect(fake.paths()).toEqual([
+			'/us/albums/a b',
+			'/us/albums/1.2',
+			'/us/albums/...',
+			'/us/albums?x=..%5Cy',
+		]);
+	});
+
 	it("takes an absolute URL on the client's own base URL, path prefix included", async () => {
 		const fake = fakeFetch([{ body: { data: [] }, repeat: true }]);
 		const client = testClient(fake.fetch, { baseUrl: 'https://proxy.example.test/apple' });
