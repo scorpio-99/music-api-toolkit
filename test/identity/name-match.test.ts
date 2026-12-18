@@ -206,7 +206,7 @@ describe('the guard', () => {
 				),
 				[`claims:${Q1}:P571`]: claimValues('P571', { time: '+1998-04-04T00:00:00Z' }),
 			}),
-			{ bridge: { languages: ['en', 'de'] } },
+			{ bridge: { languages: ['de', 'en'] } },
 		);
 		const result = await world.bridge.resolveArtistLinks(APPLE_ID, BY_NAME);
 		expect(result).toEqual({
@@ -227,7 +227,7 @@ describe('the guard', () => {
 		expect(world.count(`claims:${Q2}:`)).toBe(0);
 		// The search runs in the first language, for items, with the small limit.
 		const search = world.params.find((query) => query.get('action') === 'wbsearchentities');
-		expect(search?.get('language')).toBe('en');
+		expect(search?.get('language')).toBe('de');
 		expect(search?.get('type')).toBe('item');
 		expect(search?.get('limit')).toBe('7');
 

@@ -3,6 +3,7 @@ import { ConfigError, HttpError } from '../../src/core/index';
 import { linksKey } from '../../src/identity/keys';
 import {
 	APPLE_ID,
+	BY_NAME,
 	CONFIG,
 	DAY_MS,
 	DB_ERROR,
@@ -10,6 +11,7 @@ import {
 	HOUR_MS,
 	MBID_A,
 	NAME,
+	NAMES,
 	Q1,
 	Q2,
 	SEARCH,
@@ -19,6 +21,7 @@ import {
 	createWorld,
 	driven,
 	errorBody,
+	matchable,
 	musicBrainzDown,
 	recordingCache,
 	rejectionOf,
@@ -339,6 +342,36 @@ describe('refresh', () => {
 			links: { qid: Q2, matchedBy: 'musicbrainz' },
 		});
 		expect(world.musicbrainz.lookups).toHaveLength(2);
+	});
+
+	it('asks the name match again', async () => {
+		const world = createWorld(matchable());
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID, BY_NAME)).resolves.toMatchObject({
+			links: { qid: Q1, matchedBy: 'name' },
+		});
+		world.routes[NAMES] = searchCandidates({ id: Q2, label: 'Another Act' });
+		await expect(
+			world.bridge.resolveArtistLinks(APPLE_ID, { ...BY_NAME, refresh: true }),
+		).resolves.toMatchObject({ status: 'none', links: { qid: null } });
+		expect(world.count('names:')).toBe(2);
+	});
+
+	it('asks MusicBrainz again for the Wikidata relation of its artist', async () => {
+		const world = createWorld({
+			[SEARCH]: searchNone(),
+			[`sitelinks:${Q1}`]: sitelinks(Q1, { en: NAME }),
+			[`sitelinks:${Q2}`]: sitelinks(Q2, { en: NAME }),
+		});
+		world.musicbrainz.onLookup = () => [MBID_A];
+		world.musicbrainz.onRelations = () => [wikidataRelation(Q1)];
+		const options = { musicBrainzMode: 'when-unbridged' } as const;
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
+			links: { qid: Q1 },
+		});
+		world.musicbrainz.onRelations = () => [wikidataRelation(Q2)];
+		await expect(
+			world.bridge.resolveArtistLinks(APPLE_ID, { ...options, refresh: true }),
+		).resolves.toMatchObject({ links: { qid: Q2 } });
 	});
 
 	it('asks MusicBrainz again for a stored "no artist"', async () => {

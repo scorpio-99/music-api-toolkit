@@ -20,6 +20,7 @@ import {
 	searchNone,
 	sitelinks,
 	throttled,
+	wikidataRelation,
 } from './fixtures';
 
 const SITELINKS = `sitelinks:${Q1}`;
@@ -185,6 +186,27 @@ describe('optional reads', () => {
 		await expect(
 			world.bridge.resolveArtistLinks(APPLE_ID, { musicBrainzMode: 'when-unbridged-or-no-mbid' }),
 		).resolves.toMatchObject({ partial: false, links: { mbid: MBID_A } });
+	});
+});
+
+describe('the MusicBrainz answers behind a failed resolve', () => {
+	it('are stored: the next call asks neither the artist nor its relations again', async () => {
+		const world = createWorld({
+			[SEARCH]: searchNone(),
+			[SITELINKS]: [throttled(), sitelinks(Q1, { en: 'Example Artist' })],
+		});
+		world.musicbrainz.onLookup = () => [MBID_A];
+		world.musicbrainz.onRelations = () => [wikidataRelation(Q1)];
+		const options = { musicBrainzMode: 'when-unbridged' } as const;
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
+			status: 'failed',
+		});
+		await expect(world.bridge.resolveArtistLinks(APPLE_ID, options)).resolves.toMatchObject({
+			status: 'found',
+			links: { qid: Q1, matchedBy: 'musicbrainz' },
+		});
+		expect(world.musicbrainz.lookups).toHaveLength(1);
+		expect(world.musicbrainz.relationReads).toHaveLength(1);
 	});
 });
 
