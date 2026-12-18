@@ -41,6 +41,7 @@ export {
 	HOUR_MS,
 	MINUTE_MS,
 	chunksOf,
+	encodeText,
 	errorMessage,
 	finiteNumberOf,
 	hasOwn,

@@ -33,10 +33,21 @@ export function uniqueSorted(items: readonly string[]): string[] {
 	return [...new Set(items)].sort();
 }
 
+/** `encodeURIComponent` for caller text: half of a surrogate pair has no UTF-8 form, and the raw
+ *  `URIError` would not be the `TypeError` of an invalid argument. The text is not quoted: it may
+ *  be a search term. */
+export function encodeText(text: string): string {
+	try {
+		return encodeURIComponent(text);
+	} catch {
+		throw new TypeError('A request value must be well-formed text (it holds a lone surrogate).');
+	}
+}
+
 /** `name=value` pairs joined with `&`, both percent-encoded. */
 export function queryString(params: Readonly<Record<string, string>>): string {
 	return Object.entries(params)
-		.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`)
+		.map(([name, value]) => `${encodeText(name)}=${encodeText(value)}`)
 		.join('&');
 }
 

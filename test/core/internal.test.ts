@@ -16,6 +16,7 @@ import {
 	createRateLimiter,
 	createSemaphore,
 	createThrottle,
+	encodeText,
 	errorMessage,
 	finiteNumberOf,
 	hasOwn,
@@ -208,6 +209,13 @@ describe('small helpers', () => {
 		expect(chunksOf([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
 		expect(chunksOf([], 3)).toEqual([]);
 		expect(uniqueSorted(['b', 'a', 'b', 'C'])).toEqual(['C', 'a', 'b']);
+	});
+
+	it('encodeText refuses a lone surrogate with a TypeError that does not quote the text', () => {
+		expect(encodeText('Nova 🎵')).toBe('Nova%20%F0%9F%8E%B5');
+		expect(() => encodeText('Nova \ud83c')).toThrow(TypeError);
+		expect(() => encodeText('Nova \ud83c')).not.toThrow(/Nova/);
+		expect(() => queryString({ term: 'Nova \ud83c' })).toThrow(TypeError);
 	});
 
 	it('queryString encodes names and values', () => {

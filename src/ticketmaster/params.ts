@@ -1,4 +1,4 @@
-import { redactUrl, uniqueSorted } from '../core/internal';
+import { encodeText, redactUrl, uniqueSorted } from '../core/internal';
 import { roundCoordinate } from './geo';
 import type {
 	TicketmasterCollapseUpsellOptions,
@@ -217,7 +217,7 @@ export function eventParams(query: TicketmasterEventQuery, defaults: EventParamD
 function cacheKey(scope: string, params: TicketmasterParams): string {
 	const sorted = Object.keys(params)
 		.sort()
-		.map((name) => `${encodeURIComponent(name)}=${encodeURIComponent(params[name] ?? '')}`);
+		.map((name) => `${encodeText(name)}=${encodeText(params[name] ?? '')}`);
 	return `${TICKETMASTER_KEY_PREFIX}${scope}:${KEY_VERSION}:${sorted.join('&')}`;
 }
 

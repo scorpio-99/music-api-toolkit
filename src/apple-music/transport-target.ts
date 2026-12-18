@@ -1,3 +1,4 @@
+import { encodeText } from '../core/internal';
 import { APPLE_MUSIC_PROVIDER } from './errors';
 import type { AppleMusicReadOptions } from './options';
 import type { Query, Target, TransportRequest } from './transport-types';
@@ -12,7 +13,7 @@ function encodeValue(value: string | number): string {
 	// Spaces as `+`. A comma stays literal: it is the list separator of Apple's parameters
 	// (`ids`, `types`, `include`), and a list that arrives as one string (a `next` href, a path
 	// handed to `request`) must go out in the form a list is sent in.
-	return encodeURIComponent(String(value)).replace(/%20/g, '+').replace(/%2C/gi, ',');
+	return encodeText(String(value)).replace(/%20/g, '+').replace(/%2C/gi, ',');
 }
 
 /** `name=value` pairs sorted by name; list values de-duplicated, sorted and comma-joined, so

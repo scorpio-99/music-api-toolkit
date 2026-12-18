@@ -10,6 +10,7 @@ import {
 	createStallBreaker,
 	createThrottle,
 	checkedQueueTicket,
+	encodeText,
 	loggerOption,
 	optionalObject,
 	orDefault,
@@ -279,7 +280,7 @@ export function createMusicBrainzClient(config: MusicBrainzClientConfig): MusicB
 		const read = readOptions(options);
 		const asked = [...new Set(urls as readonly string[])];
 		if (asked.length === 0) return [];
-		const resources = asked.map((url) => `resource=${encodeURIComponent(url)}`).join('&');
+		const resources = asked.map((url) => `resource=${encodeText(url)}`).join('&');
 		const response = await request(`${API_ROOT}/url?${resources}&inc=artist-rels&fmt=json`, read);
 		// 404: none of the URLs is stored.
 		if (!response.ok) return [];
