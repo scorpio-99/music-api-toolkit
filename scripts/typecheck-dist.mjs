@@ -125,7 +125,9 @@ for (const file of entries) {
 
 function isDistDeclaration(declaration) {
 	const source = declaration.getSourceFile();
-	return !program.isSourceFileDefaultLibrary(source) && source.fileName.startsWith(dist);
+	// TypeScript spells file names with forward slashes on every platform, `dist` is the platform's.
+	const inDist = source.fileName.startsWith(dist.replaceAll('\\', '/'));
+	return !program.isSourceFileDefaultLibrary(source) && inDist;
 }
 
 const leaks = new Set();
