@@ -81,8 +81,8 @@ function countedEvents(records: readonly TicketmasterRawEvent[]): CountedEvent[]
 	return counted;
 }
 
-/** One `/events` response, mapped. `received` counts the records as sent; `page` is the
- *  response's `page` object as it arrived. */
+/** One `/events` response, mapped. `received` counts the records it was mapped from, at
+ *  most the size asked for; `page` is the response's `page` object as it arrived. */
 type MappedPage<T> = PageBatch<T> & { received: number; page?: unknown };
 
 /** What a page key stores. */
@@ -208,12 +208,14 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		const data = (await transport.get('/events.json', params, requestOptionsOf(request))) as
 			TicketmasterRawCollection<'events', TicketmasterRawEvent> | null | undefined;
 		// A collection without `_embedded` is an empty page, not an error.
-		const raw = Array.isArray(data?._embedded?.events) ? data._embedded.events : [];
+		const sent = Array.isArray(data?._embedded?.events) ? data._embedded.events : [];
+		// No more than was asked for: the upsell collapse compares the events of a day and city
+		// with each other, so an answer far over its size would hold up the event loop. Cut before
+		// it is counted, so a list without the rest is not taken for complete.
+		const raw = sent.slice(0, Number(params.size ?? sent.length));
 		const total = totalOf(data?.page);
 		return {
-			// No more than was asked for: the upsell collapse compares the events of a day and city
-			// with each other, so an answer far over its size would hold up the event loop.
-			items: map(raw.slice(0, Number(params.size ?? raw.length))),
+			items: map(raw),
 			received: raw.length,
 			...(data?.page === undefined ? {} : { page: data.page }),
 			...(total === undefined ? {} : { total }),

@@ -917,6 +917,13 @@ describe('the keyword fallback: one page', () => {
 		expect(cached.calls.filter((call) => call.path === '/events.json')).toHaveLength(1);
 	});
 
+	it('reports truncated when the answer held more than the page that was asked for', async () => {
+		const { client } = testClient(fallbackRouter(hits(5)), { keywordFallbackPageSize: 2 });
+		const result = await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect(result.events.map((entry) => entry.id)).toEqual(['K0', 'K1']);
+		expect(result.truncated).toBe(true);
+	});
+
 	it('returns its events sorted by start whatever order the search answers in', async () => {
 		const at = (id: string, dateTime: string): ReturnType<typeof rawEvent> =>
 			rawEvent({ id, dates: { start: { dateTime, localDate: dateTime.slice(0, 10) } } });

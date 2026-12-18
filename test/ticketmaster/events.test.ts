@@ -745,6 +745,13 @@ describe('a page with more records than were asked for', () => {
 		expect(list.events.map((entry) => entry.id)).toEqual(['P0-0', 'P0-1', 'P1-0']);
 		expect(walked.calls).toHaveLength(2);
 	});
+
+	it('leaves the list truncated: the records cut away were not read', async () => {
+		const { client } = testClient(() => respond(200, eventsBody(page('X', 5))));
+		const list = await settle(client.listEvents({ countryCode: 'DE' }, { maxItems: 2 }));
+		expect(list.events.map((entry) => entry.id)).toEqual(['X0', 'X1']);
+		expect(list.truncated).toBe(true);
+	});
 });
 
 describe('a page with a record that is not an object', () => {

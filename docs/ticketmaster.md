@@ -767,7 +767,7 @@ facts. The library allows a page only when `(page + 1) * size <= 1000` (10 pages
 `searchEvents`, `searchAttractions`, `searchVenues` and `searchVenuesNear`), so that no call is
 spent on a request the API would refuse. A `page` that is not a whole number of at least 0 and a
 `size` outside 1 to 200 are a `RangeError`. An event page that holds more records than were asked
-for is cut to its size.
+for is cut to its size, and only the records that were kept count as read.
 
 Narrow a query that hits the cap (a country, a date window, `upcomingOnly`) instead of paging
 deeper.
