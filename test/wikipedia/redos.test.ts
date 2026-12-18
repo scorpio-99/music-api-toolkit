@@ -40,6 +40,8 @@ const ADVERSARIAL: Record<string, string> = {
 	'<span ': run('<span '),
 	'<a b="': run('<a b="'),
 	'<a then attributes': `<a ${run('x=y ')}`,
+	'spaces inside a tag': `<span${' '.repeat(N)}>x</span>`,
+	'spaces behind an attribute name': `<span a${' '.repeat(N)}>x</span>`,
 	'<!--': run('<!--'),
 	'<!-': run('<!-'),
 	'an IPA element that never closes, nested': `<span class="IPA">${run('<span>')}`,

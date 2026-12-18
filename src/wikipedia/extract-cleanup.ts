@@ -140,8 +140,9 @@ function stringList(
 
 const OPENING_TAG = /<([a-z][a-z0-9]*)(\s[^>]*)?>/gi;
 const HEADING_NAME = /^h[1-6]$/;
-/** One attribute of a tag: a name, optionally `=` and a quoted or bare value. */
-const ATTRIBUTE = /\s*([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/y;
+/** One attribute of a tag: a name, optionally `=` and a quoted or bare value. No white space in
+ *  front: from every position of a run that no name follows it would be scanned to its end. */
+const ATTRIBUTE = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/y;
 
 /**
  * The value of one attribute, read by walking the attributes in order: a search for
