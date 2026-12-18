@@ -101,9 +101,9 @@ export interface AppleMusicTtlConfig {
 	genresMs?: number | undefined;
 	/** Default 24 h. */
 	storefrontsMs?: number | undefined;
-	/** A remembered miss: a single resource that answered 404, and a relationship or view
-	 *  route that answered a 404 other than code 40403. Default 10 min: a pre-release id
-	 *  appears later. */
+	/** A remembered miss: a single resource that answered 404, an id-list request that was
+	 *  answered without any entry, and a relationship or view route that answered a 404 other
+	 *  than code 40403. Default 10 min: a pre-release id appears later. */
 	notFoundMs?: number | undefined;
 	/** How old a stored copy may be to answer a failed request, measured from when it was
 	 *  stored; read only when `staleOnError` is not `'never'`. Default 24 h, like the longest

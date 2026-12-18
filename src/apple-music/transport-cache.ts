@@ -1,4 +1,5 @@
 import { deepFreeze, redactUrl, type Cache, type CachePeek, type Logger } from '../core/internal';
+import { isEmptyList } from './transport-answers';
 import type { Target, TransportRequest } from './transport-types';
 import { perCallTtlMs } from './validate';
 
@@ -22,9 +23,10 @@ export function lifetimeOf(request: TransportRequest, notFoundMs: number): Lifet
 	return { ttlMs, missTtlMs: perCall === undefined ? Math.min(notFoundMs, ttlMs) : ttlMs };
 }
 
-/** How long `value` counts under `lifetime`. */
-function keptFor(lifetime: Lifetime, value: unknown): number {
-	return value === null ? lifetime.missTtlMs : lifetime.ttlMs;
+/** How long `value` counts as the answer of `request` under `lifetime`. */
+function keptFor(request: TransportRequest, lifetime: Lifetime, value: unknown): number {
+	const isMiss = value === null || (request.emptyIsMiss === true && isEmptyList(value));
+	return isMiss ? lifetime.missTtlMs : lifetime.ttlMs;
 }
 
 /** The stored answer of `target` (a remembered miss is `null`) with its age, when it is fresh
@@ -32,11 +34,12 @@ function keptFor(lifetime: Lifetime, value: unknown): number {
 export async function freshStored(
 	cache: Cache,
 	target: Target,
+	request: TransportRequest,
 	lifetime: Lifetime,
 ): Promise<CachePeek<unknown> | undefined> {
 	const stored = await cache.peek(target.key).catch(() => null);
 	if (stored === null || stored.value === undefined) return undefined;
-	if (stored.ageMs >= keptFor(lifetime, stored.value)) return undefined;
+	if (stored.ageMs >= keptFor(request, lifetime, stored.value)) return undefined;
 	return { value: deepFreeze(stored.value), ageMs: stored.ageMs };
 }
 
@@ -56,7 +59,7 @@ export async function lookFirst(
 ): Promise<{ answer: unknown } | { refresh: boolean }> {
 	const perCall = request.options?.cache;
 	const stored = await cache.peek(target.key).catch(() => null);
-	if (stored !== null && stored.ageMs < keptFor(lifetime, stored.value)) {
+	if (stored !== null && stored.ageMs < keptFor(request, lifetime, stored.value)) {
 		return { answer: deepFreeze(stored.value) };
 	}
 	return { refresh: stored !== null && perCall !== undefined };
@@ -71,10 +74,9 @@ export function storedFor(
 	lifetime: Lifetime,
 	value: unknown,
 ): number {
-	if (value === null) return lifetime.missTtlMs;
 	if (request.shouldStore?.(value) === false) {
 		logger.debug('apple-music: answer not stored', { path: redactUrl(target.path) });
 		return 0;
 	}
-	return lifetime.ttlMs;
+	return keptFor(request, lifetime, value);
 }

@@ -38,6 +38,9 @@ export interface TransportRequest {
 	 *  asked for Apple's document never reads what a typed method stored in its place (a
 	 *  remembered miss, a synthetic empty page). */
 	raw?: boolean;
+	/** `true` for an id-list request: an answer without any entry is a remembered miss of its
+	 *  ids, kept for `ttl.notFoundMs` like the 404 of a single one. */
+	emptyIsMiss?: boolean;
 	/** `false` for an ok answer that cannot be true (an empty chart): returned, not stored. */
 	shouldStore?: (envelope: unknown) => boolean;
 	/** `false` keeps a high-cardinality key (a typed search term) out of durable storage. */

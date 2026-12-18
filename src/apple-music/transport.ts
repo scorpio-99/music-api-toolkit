@@ -146,7 +146,7 @@ export function createTransport(config: TransportConfig): Transport {
 		const target = targets.resolve(request);
 		const lifetime = lifetimeOf(request, ttl.notFoundMs);
 		if (lifetime === null || request.options?.refresh === true) return undefined;
-		return freshStored(cache, target, lifetime);
+		return freshStored(cache, target, request, lifetime);
 	}
 
 	async function get(request: TransportRequest): Promise<unknown> {

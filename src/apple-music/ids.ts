@@ -175,6 +175,7 @@ export async function fetchByIds<T extends Resource>(
 				options,
 				ttlMs: request.ttlMs,
 				expect: 'data',
+				emptyIsMiss: true,
 			};
 			return { batch, envelope: await transport.get(batch) };
 		}),

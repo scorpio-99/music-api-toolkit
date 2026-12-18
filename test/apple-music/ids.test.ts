@@ -162,6 +162,24 @@ describe('apple-music id batching', () => {
 		expect(idsOf(urls[4] as string)).toContain(bad);
 	});
 
+	it('remembers an id-list answer without entries for ttl.notFoundMs only', async () => {
+		vi.useFakeTimers();
+		const missing = ['9'];
+		const echo = echoFetch((id) => song({ id }), missing);
+		const client = testClient(echo.fetch);
+		const ids = async (...asked: string[]) => (await client.getSongs(asked)).map((entry) => entry.id);
+		await expect(ids('1', '9')).resolves.toEqual(['1']);
+		await expect(ids('1', '9')).resolves.toEqual(['1']);
+		await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+		await expect(ids('1', '9')).resolves.toEqual(['1']);
+		expect(echo.urls.map(idsOf)).toEqual([['1', '9'], ['9']]);
+		missing.length = 0;
+		await vi.advanceTimersByTimeAsync(1);
+		// Together: the second finds the first one's request under way, not the expired miss.
+		await expect(Promise.all([ids('9'), ids('1', '9')])).resolves.toEqual([['9'], ['1', '9']]);
+		expect(echo.urls).toHaveLength(3);
+	});
+
 	it('throws when the whole ids request answers 404', async () => {
 		const fake = fakeFetch([{ status: 404 }]);
 		await expect(testClient(fake.fetch).getArtists(['1'])).rejects.toMatchObject({ status: 404 });

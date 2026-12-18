@@ -631,7 +631,9 @@ into chunks, so the cache entries do not depend on the caller's order; because o
 ids are asked for, the chunks (and their cache keys) of a call can differ from those of the full
 id set. The chunks go out in parallel, bounded by `concurrency`, and keep the call's place in the
 queue. If one chunk fails, the whole call rejects; the chunks that succeeded stay cached. An entry
-under an id that was not asked for is left out.
+under an id that was not asked for is left out. An id Apple did not return is asked for again by the
+next call; a request answered without any entry is remembered for `ttl.notFoundMs`, like the 404 of a
+single resource.
 
 Paged methods (`getArtistView`, `getArtistAlbums`, `getArtistMusicVideos`) take `limit`, `offset`
 (`AppleMusicPageOptions`) and `maxPages` (`AppleMusicCollectOptions`) and resolve with an
@@ -738,21 +740,21 @@ may add a kind), plus `key`, `ageMs` and `error`. The setting is the package-wid
 `APPLE_MUSIC_DEFAULT_TTL` (`AppleMusicTtlConfig`), overridable field by field through `ttl`. Each
 value is a finite number of milliseconds of at least 0, where 0 means fetched and never stored:
 
-| Field                  | Default | Covers                                                                                                                         |
-| ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `searchMs`             | 60 s    | `/search` and `/search/suggestions`                                                                                            |
-| `chartsMs`             | 30 min  |                                                                                                                                |
-| `artistMs`             | 6 h     | An artist without views                                                                                                        |
-| `artistViewsMs`        | 30 min  | A single artist with views (latest release, top songs)                                                                         |
-| `artistRelationshipMs` | 3 h     | An artist's relationship and view pages                                                                                        |
-| `albumMs`              | 6 h     | Albums, `getAlbumTracks`                                                                                                       |
-| `songMs`               | 24 h    | Songs, `getSongPreview`                                                                                                        |
-| `musicVideoMs`         | 24 h    | Music videos, `getMusicVideoPreview`                                                                                           |
-| `playlistMs`           | 6 h     | Playlists, `getPlaylistTracks`                                                                                                 |
-| `genresMs`             | 24 h    |                                                                                                                                |
-| `storefrontsMs`        | 24 h    |                                                                                                                                |
-| `notFoundMs`           | 10 min  | A stored miss: a single resource that answered 404, and a relationship or view route that answered a 404 other than code 40403 |
-| `maxStaleMs`           | 24 h    | No lifetime: how old a stored copy may be to answer a failed read under `staleOnError`. `0`: never                             |
+| Field                  | Default | Covers                                                                                                                                                                        |
+| ---------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `searchMs`             | 60 s    | `/search` and `/search/suggestions`                                                                                                                                           |
+| `chartsMs`             | 30 min  |                                                                                                                                                                               |
+| `artistMs`             | 6 h     | An artist without views                                                                                                                                                       |
+| `artistViewsMs`        | 30 min  | A single artist with views (latest release, top songs)                                                                                                                        |
+| `artistRelationshipMs` | 3 h     | An artist's relationship and view pages                                                                                                                                       |
+| `albumMs`              | 6 h     | Albums, `getAlbumTracks`                                                                                                                                                      |
+| `songMs`               | 24 h    | Songs, `getSongPreview`                                                                                                                                                       |
+| `musicVideoMs`         | 24 h    | Music videos, `getMusicVideoPreview`                                                                                                                                          |
+| `playlistMs`           | 6 h     | Playlists, `getPlaylistTracks`                                                                                                                                                |
+| `genresMs`             | 24 h    |                                                                                                                                                                               |
+| `storefrontsMs`        | 24 h    |                                                                                                                                                                               |
+| `notFoundMs`           | 10 min  | A stored miss: a single resource that answered 404, an id-list request answered without any entry, and a relationship or view route that answered a 404 other than code 40403 |
+| `maxStaleMs`           | 24 h    | No lifetime: how old a stored copy may be to answer a failed read under `staleOnError`. `0`: never                                                                            |
 
 ```ts
 import { createAppleMusicClient } from 'music-api-toolkit/apple-music';
