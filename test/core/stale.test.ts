@@ -220,6 +220,18 @@ describe('wrapWithStaleOnError', () => {
 		).rejects.toBe(failure);
 	});
 
+	it('hands `refuses` the age the copy has when the request has failed', async () => {
+		const { read } = await seeded('x');
+		const refuses = vi.fn(() => false);
+		vi.setSystemTime(NOW + 2 * HOUR_MS);
+		async function slowFailure(): Promise<never> {
+			vi.setSystemTime(NOW + 3 * HOUR_MS);
+			return down();
+		}
+		expect(await read(slowFailure, { staleOnError: 'reads', refuses })).toBe('x');
+		expect(refuses).toHaveBeenCalledWith(failure, 3 * HOUR_MS);
+	});
+
 	it('an onStale that throws or rejects does not fail the read or leave a rejection behind', async () => {
 		await expectNoUnhandledRejection(async () => {
 			for (const onStale of [

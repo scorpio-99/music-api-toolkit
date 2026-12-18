@@ -90,8 +90,9 @@ export interface StaleOnErrorWrapOptions<T> extends Omit<CacheWrapOptions<T>, 's
 	/** Values that say "nothing there" (an empty list, a zero series). A stored one never
 	 *  answers a failure; `null` and `undefined` need no naming, the cache refuses them. */
 	isMiss?: ((value: T) => boolean) | undefined;
-	/** Failures no copy may answer, beyond the ones refused here. */
-	refuses?: ((error: unknown) => boolean) | undefined;
+	/** Failures no copy may answer, or none of the age `ageMs` it has when the failure is
+	 *  judged, beyond the ones refused here. */
+	refuses?: ((error: unknown, ageMs: number) => boolean) | undefined;
 	/** Told about every answer from an older copy, before the read resolves. What it throws,
 	 *  or rejects with, is dropped: it never fails the read. */
 	onStale?: ((event: StaleAnswerEvent) => unknown) | undefined;
@@ -176,7 +177,7 @@ export async function wrapWithStaleOnError<T>(
 			...wrapOptions,
 			staleIfError: (error, ageMs, copy) => {
 				if (!staleCopyMayAnswer(error, ageMs, rule)) return false;
-				if (refuses?.(error) === true || isMiss?.(copy) === true) return false;
+				if (refuses?.(error, ageMs) === true || isMiss?.(copy) === true) return false;
 				permitted = { error, ageMs };
 				return true;
 			},

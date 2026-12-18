@@ -727,7 +727,8 @@ plus:
 - `credentialed`: `true` for a provider that takes a credential, so a 401 or 403 is never answered
   from a copy;
 - `isMiss`: names the values that say "nothing there" beyond `null` and `undefined`;
-- `refuses`: failures no copy may answer, beyond the ones refused already;
+- `refuses`: failures no copy may answer, beyond the ones refused already; its second argument is
+  the age of the copy in ms at that moment;
 - `onStale`: told about every answer from an older copy, before the read resolves.
 
 ### Keys

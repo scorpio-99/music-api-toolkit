@@ -517,13 +517,14 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 	/** One event through the store. `null` is GONE (404 / 410) and nothing else: a caller marks
 	 *  a saved event as delisted on it, so no other failure may arrive here as `null` (the
 	 *  transport throws `ParseError` for an ok answer without a JSON object). A stored copy older
-	 *  than `maxStaleMs` does not answer a failure. */
+	 *  than the event indexed at `indexedAt` does not answer a failure: the detail would go back
+	 *  to a status the list has already replaced. */
 	async function fetchEvent(
 		id: string,
 		key: string,
 		refresh: boolean,
 		options: TicketmasterReadOptions | undefined,
-		maxStaleMs: number | undefined,
+		indexedAt: number | undefined,
 	): Promise<TicketmasterEvent | null> {
 		const result = await store.cached<TicketmasterEvent | null>(
 			key,
@@ -539,7 +540,14 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 				indexEvent(fetched, now());
 				return fetched;
 			},
-			{ kind: 'event', refresh, maxStaleMs },
+			{
+				kind: 'event',
+				refresh,
+				// Both ages at the moment of the failure. Taken when the read starts, the age of the
+				// index is short by the time the request took, and a copy stored together with the
+				// index entry would be refused as older.
+				refuses: (_error, ageMs) => indexedAt !== undefined && ageMs > now() - indexedAt,
+			},
 		);
 		if (result.value === null && result.fromNetwork) eventIndex.delete(id);
 		return result.value;
@@ -568,10 +576,7 @@ export function createTicketmasterEventsApi(context: TicketmasterContext) {
 		const key = keys.imageKey('event', { id, locale: config.locale });
 		let event: TicketmasterEvent | null;
 		try {
-			// A copy older than the indexed event must not answer a failure in its place: the detail
-			// would go back to a status the list has already replaced.
-			const maxStaleMs = indexedAt === undefined ? undefined : now() - indexedAt;
-			event = await fetchEvent(id, key, refresh, options, maxStaleMs);
+			event = await fetchEvent(id, key, refresh, options, indexedAt);
 		} catch (error) {
 			// A stored copy as young as the index had its turn inside the store; the index is what
 			// is left, under the store's own rules for answering a failure (age bound, no auth failure,

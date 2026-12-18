@@ -133,6 +133,30 @@ describe('the session event index: failures', () => {
 		expect(onStale).toHaveBeenCalledWith(expect.objectContaining({ kind: 'event', ageMs: 4 * HOUR }));
 	});
 
+	it('lets the cache hold its copy through an outage: five reads cost the requests of one', async () => {
+		const onStale = vi.fn();
+		let down = false;
+		const { client, calls } = testClient(
+			async () => {
+				if (!down) return respond(200, withStatus('E1', 'onsale'));
+				// A failure that takes time: the copy and the index entry of one answer age alike.
+				await new Promise((resolve) => setTimeout(resolve, 1000));
+				return respond(500, {});
+			},
+			{ onStale },
+		);
+		await settle(client.getEvent('E1'));
+		down = true;
+		vi.setSystemTime(NOW + 5 * HOUR);
+		for (let read = 0; read < 5; read++) {
+			expect((await settle(client.getEvent('E1')))?.status).toBe('onsale');
+			await vi.advanceTimersByTimeAsync(20_000);
+		}
+		// The first answer, then the two sends of the first failed read.
+		expect(calls).toHaveLength(3);
+		expect(onStale).toHaveBeenCalledTimes(5);
+	});
+
 	it('leaves a failed read to the copy in the cache when that is the younger one', async () => {
 		const onStale = vi.fn();
 		let down = false;
