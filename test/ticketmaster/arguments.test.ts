@@ -49,6 +49,32 @@ describe('an empty or blank id', () => {
 	});
 });
 
+describe('text with half of a surrogate pair', () => {
+	it('is a TypeError before any request, on every read that takes caller text', async () => {
+		const { client: tm, calls } = client();
+		const text = 'Nova \ud83d';
+		const reads: [string, () => Promise<unknown>][] = [
+			['searchEvents', () => tm.searchEvents({ keyword: text })],
+			['listEvents', () => tm.listEvents({ keyword: text })],
+			['extra', () => tm.searchEvents({ extra: { classificationName: text } })],
+			['searchAttractions', () => tm.searchAttractions(text)],
+			['searchVenues', () => tm.searchVenues(text)],
+			['resolveAttraction', () => tm.resolveAttraction({ name: text })],
+			['getEventsForArtist', () => tm.getEventsForArtist({ name: text })],
+			['getEvent', () => tm.getEvent(text)],
+			['getAttraction', () => tm.getAttraction(text)],
+			['getVenue', () => tm.getVenue(text)],
+			['getEventsByAttraction', () => tm.getEventsByAttraction(text)],
+			['getEventsByVenue', () => tm.getEventsByVenue(text)],
+			['countEventsByVenue', () => tm.countEventsByVenue([text])],
+		];
+		for (const [name, read] of reads) {
+			await expect(settle(read()), name).rejects.toBeInstanceOf(TypeError);
+		}
+		expect(calls).toHaveLength(0);
+	});
+});
+
 describe('read options', () => {
 	it('refuse an unknown priority on a cache hit too', async () => {
 		const { client: tm, calls } = client();
