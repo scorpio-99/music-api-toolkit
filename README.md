@@ -346,7 +346,7 @@ create one client per provider and process, and share it.
   `Retry-After`, else 5 s doubling to 60 s.
   [wikimedia.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/wikimedia.md)
 - **MusicBrainz:** one request at a time, 1,100 ms apart (an interval under 1,000 ms is refused).
-  Nothing is re-sent; a declined request pauses the client.
+  Nothing is re-sent; a declined request pauses the client for its `Retry-After`.
   [musicbrainz.md](https://github.com/scorpio-99/music-api-toolkit/blob/main/docs/musicbrainz.md)
 - **Apple Music:** 6 requests at once, up to 3 attempts on 429, 500, 502, 503 and 504. A 429 or
   503 pauses every request of the client for `Retry-After`, else 500 ms doubling up to 60 s; a

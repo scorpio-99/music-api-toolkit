@@ -39,7 +39,7 @@ package contains.
 - `wikidata`: item lookup by external id, entity search, sitelinks, labels, claims and genres,
   batched by 50 ids, with the claim helpers and a per-read `staleOnError`.
 - `musicbrainz`: artist ids by URL and the URL relations of an artist, one request at a time and
-  at most one a second, with a shared pause after a declined request.
+  at most one a second, with a shared pause for the `Retry-After` of a declined request.
 - `identity`: the id-first bridge from an Apple Music artist id to the Wikidata item, the
   MusicBrainz id and the Wikipedia article titles, with selectable MusicBrainz modes, an opt-in
   guarded name match, the last complete result as a flagged stale answer for a failed lookup,
