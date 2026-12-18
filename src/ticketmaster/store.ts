@@ -21,8 +21,7 @@ export interface StoreReadOptions<T> {
 export interface StoreResult<T> {
 	value: T;
 	/** The value was fetched by the request this call made or joined, not read from a stored
-	 *  copy. `false` for a plain read beside a refresh of its key, whichever answered it: the
-	 *  refresh reports what its request brought. */
+	 *  copy. */
 	fromNetwork: boolean;
 }
 
@@ -79,6 +78,8 @@ interface Outcome<T> extends StoreResult<T> {
 interface Flight {
 	promise: Promise<Outcome<unknown>>;
 	refresh: boolean;
+	/** What the request of this flight brought. */
+	arrived?: { value: unknown };
 }
 
 export function createTicketmasterStore(cache: Cache, options: TicketmasterStoreOptions): TicketmasterStore {
@@ -133,6 +134,8 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 					// reader shares the object, so none may change it.
 					const result = deepFreeze(await fetcher());
 					fetched = true;
+					const flight = flights.get(key);
+					if (flight !== undefined) flight.arrived = { value: result };
 					return result;
 				} catch (error) {
 					failure = { error };
@@ -177,7 +180,7 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 		// it does, and without one the cache joins it to the refresh's request.
 		if (!refresh && running.refresh) {
 			const { value, fromNetwork } = await load(key, ttlMs, fetcher, false, read);
-			return { value, fromNetwork };
+			return { value, fromNetwork: fromNetwork || running.arrived?.value === value };
 		}
 		const joined = (await running.promise) as Outcome<T>;
 		if (!refresh || running.refresh || joined.fromNetwork) {

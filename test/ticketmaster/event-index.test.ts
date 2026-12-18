@@ -74,6 +74,35 @@ describe('the session event index: age', () => {
 	});
 });
 
+describe('the session event index: a plain read beside a refresh', () => {
+	it('feeds it with the answer of the refresh: the detail read after it needs no request', async () => {
+		const { client, calls } = testClient(listThen(() => respond(200, withStatus('E1', 'onsale'))));
+		const refreshed = client.getEventsByVenue('V1', { refresh: true });
+		const detail = client.getEventsByVenue('V1').then(() => client.getEvent('E1'));
+		expect((await settle(detail))?.id).toBe('E1');
+		await settle(refreshed);
+		expect(calls.map((call) => call.path)).toEqual(['/events.json']);
+	});
+
+	it('feeds it with the events the refresh itself leaves out', async () => {
+		const { client, calls } = testClient(({ path }) =>
+			path === '/events.json'
+				? respond(200, eventsBody([rawEvent({ id: 'E1', dates: { start: { dateTBA: true } } })]))
+				: respond(200, rawEvent({ id: 'E1' })),
+		);
+		const [refreshed, plain] = await settle(
+			Promise.all([
+				client.getEventsByVenue('V1', { refresh: true, includeUndated: false }),
+				client.getEventsByVenue('V1'),
+			]),
+		);
+		expect(refreshed.events).toHaveLength(0);
+		expect(plain.events).toHaveLength(1);
+		await settle(client.getEvent('E1'));
+		expect(calls.map((call) => call.path)).toEqual(['/events.json']);
+	});
+});
+
 describe('the session event index: size', () => {
 	it('holds 2,000 events and drops the oldest beyond them', async () => {
 		const { client, calls } = testClient(({ path, params }) => {
