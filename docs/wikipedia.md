@@ -236,10 +236,11 @@ The neutral pipeline always runs, in this order:
 3. The API's truncation marker ("…" or "...") at the end is removed.
 4. `/…/` and `[…]` groups that hold phonetic characters are removed. A pair of slashes around
    ordinary words ("EX/IT … and/or") stays.
-5. Parentheticals those removals emptied are removed, including a label left with nothing behind
-   its colon ("(German:)"). No language rule is needed for that. Spaces are closed up only where
-   something was removed, and of two separators that meet there ("Example, […], is") one stays;
-   the rest of the text keeps its typography.
+5. Empty parentheticals are removed, including a label with nothing behind its colon
+   ("(German:)"), whether step 1 or 4 emptied them or the extract came that way. No language rule
+   is needed for that. Spaces are closed up only where something was removed, and of two
+   separators that meet there ("Example, […], is") one stays; the rest of the text keeps its
+   typography.
 6. A trailing parenthetical that never closes is dropped as cut off.
 7. A text that does not end on a sentence terminator (closing marks behind one are allowed) is
    cut back to the last complete sentence, unless fewer than `minLengthAfterSentenceTrim`
@@ -645,6 +646,9 @@ only.
   `onStale` tells.
 - An abbreviation dot ("feat.", "Dr.") counts as a sentence end in the clean-up; Thai, written
   without terminators, is never trimmed; `minLength` counts UTF-16 units.
+- The clean-up cannot tell a pair of parentheses the API left empty from one that is article text:
+  a work titled "( )" loses its title ("Their third album, ( ), was released" becomes "Their third
+  album, was released"), and "(note:)" is removed like "(German:)".
 - The spike defaults are a starting point, not a calibrated threshold.
 - No per-call timeout and no cancellation: the Wikimedia client's `timeoutMs` and `maxQueueMs`
   bound a call.

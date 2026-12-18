@@ -688,10 +688,11 @@ const CLEAN_FIELDS: readonly string[] = [
  *
  * Without `rules` only the neutral steps run: comments, elements with an `IPA` class and
  * headings are removed, tags stripped and entities decoded (in this order, so an escaped
- * `&lt;b&gt;` stays literal text), `/…/` and `[…]` groups holding phonetic characters and the
- * parentheticals those removals emptied are removed, and the text is brought to end on a
- * sentence. Spaces are closed up only where something was removed. `truncated` says the text
- * is shorter than what was read: the API's cut marker was there, or the end was trimmed back.
+ * `&lt;b&gt;` stays literal text), `/…/` and `[…]` groups holding phonetic characters and
+ * empty parentheticals are removed (also one that is article text, such as a work titled
+ * "( )"), and the text is brought to end on a sentence. Spaces are closed up only where
+ * something was removed. `truncated` says the text is shorter than what was read: the API's
+ * cut marker was there, or the end was trimmed back.
  * Throws `TypeError` when a list option or a rule list is not an array, and for a field no
  * options or rule object has.
  */
