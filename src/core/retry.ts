@@ -53,7 +53,8 @@ export interface BackoffOptions {
 /** `min(retryAfterMs ?? baseDelayMs * 2^attempt, maxDelayMs) + random() * jitterMs`, in ms.
  *  `attempt` is the 0-based index of the attempt that just failed. A bad `attempt` or option
  *  (NaN, negative, endless) is a `RangeError`: it would make every attempt follow the last one
- *  at once, or never.
+ *  at once, or never. Two exceptions: a negative `retryAfterMs` counts as 0 and an endless one
+ *  as `maxDelayMs`, and a `random` that answers anything outside [0, 1) adds no jitter.
  *
  *  The cap bounds the WAIT, it does not make an early retry right: a caller that was told to
  *  stay away for longer than `maxDelayMs` gives up instead of sleeping this figure and sending

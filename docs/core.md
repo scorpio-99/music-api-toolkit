@@ -265,7 +265,9 @@ request waits for its turn in a queue; that is `maxQueueMs` (see
   `baseDelayMs` (default `500`), `maxDelayMs` (default `DEFAULT_BACKOFF_MAX_DELAY_MS`, `10000`, also
   the ceiling for a server-named pause), `jitterMs` (default `500`), `random` (default
   `Math.random`, a number in [0, 1) per call) and `retryAfterMs` (the server's pause, replacing the
-  doubled delay). A bad `attempt` or option (`NaN`, negative, endless) is a `RangeError`.
+  doubled delay). A bad `attempt` or option (`NaN`, negative, endless) is a `RangeError`, with two
+  exceptions: a negative `retryAfterMs` counts as `0` and an endless one as `maxDelayMs`, and a
+  `random` that answers anything outside [0, 1) adds no jitter.
 - `retryAfterExceeds(retryAfterMs, maxDelayMs?)` is `true` when the server asked for a longer pause
   than `maxDelayMs` (default `DEFAULT_BACKOFF_MAX_DELAY_MS`).
 - `parseRetryAfter(value, now?)` reads `Retry-After` in ms, from delta-seconds (fractions accepted)
@@ -778,7 +780,8 @@ an independent cache.
 - `maxStaleMs`: measured from the moment a copy was stored, the same age `staleIfError` and `peek`
   report. What a key gets past its expiry is therefore `maxStaleMs` minus its TTL, so a value at or
   below the longest TTL in use leaves those keys with no stale answer. `0` switches stale answers
-  off; `Infinity` is allowed.
+  off, except that a failed `refresh` may still be answered by the copy inside its TTL it skipped
+  (`staleIfError: neverStale` rules that out); `Infinity` is allowed.
 
 An option under another name, `null`, or a value outside its range is a `ConfigError`.
 
@@ -1171,6 +1174,9 @@ The provider documents behind it are summarised under [Terms](#terms).
 
 - `Cache` decides whether to store from the value alone (`ttlFor`). A module that has to decide from
   something else throws an internal signal out of the fetcher and catches it around `wrap`.
+- The in-memory default and the adapter above measure an entry's age with the system clock. After a
+  clock set back, an entry stored before the change stays fresh for its TTL plus the size of the
+  jump, in the adapter across a restart too. `refresh: true` replaces it, `clear()` drops it.
 - There is no public cancellation (`signal`) option.
 - There is no redirect option, and no bound on the size of a response body beyond the timeout.
 - The clocks of the limiters, the throttle, the stall breaker and `sleep` cannot be injected.

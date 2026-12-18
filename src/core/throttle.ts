@@ -27,7 +27,9 @@ export interface ThrottleOptions {
 	 *  declines starts the next pause. */
 	maxPauseMs?: number | undefined;
 	/** The longest a request waits for a pause to end. A request that would wait longer is not
-	 *  sent: it is refused at once, before queueing and wherever it waits. Default
+	 *  sent: it is refused at once, before queueing and while it waits for the pause or for a
+	 *  governed limiter. One that is queued behind a running request for a slot (a semaphore,
+	 *  which the throttle does not govern) is refused only when it gets that slot. Default
 	 *  `DEFAULT_THROTTLE_MAX_WAIT_MS` (10 000); a non-negative number, `0` never waits. */
 	maxWaitMs?: number | undefined;
 }

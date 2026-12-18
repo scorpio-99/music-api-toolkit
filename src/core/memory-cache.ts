@@ -25,7 +25,8 @@ export interface MemoryCacheOptions {
 	 *  at least three weeks in which an outage, a spent quota or a spell offline is answered
 	 *  from the last good copy. Nothing here outlives the process, and a module whose data must
 	 *  not be shown that long narrows the bound per key with `staleIfError`. 0 switches stale
-	 *  answers off.
+	 *  answers off, except that a failed `refresh` may still be answered by the copy inside its
+	 *  TTL it skipped; `neverStale` rules that out.
 	 *
 	 *  It also bounds what is held: an entry with no copy younger than this (and none still
 	 *  inside its TTL) can answer nothing any more and is dropped. Such entries are swept at
