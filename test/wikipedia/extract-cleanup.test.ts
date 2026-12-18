@@ -332,11 +332,35 @@ describe('phonetic notation in the text', () => {
 	});
 
 	it('removes a bracket group that holds phonetic characters and keeps any other', () => {
-		expect(clean('<p>Beispiel [ˈbaɪ̯ʃpiːl], a band [sic] here.</p>')).toBe('Beispiel a band [sic] here.');
+		expect(clean('<p>Beispiel [ˈbaɪ̯ʃpiːl], a band [sic] here.</p>')).toBe('Beispiel, a band [sic] here.');
 	});
 
 	it('removes the empty brackets a removed span leaves', () => {
-		expect(clean('<p>Beispiel [<span class="IPA">ˈbaɪ̯</span>]; a band.</p>')).toBe('Beispiel a band.');
+		expect(clean('<p>Beispiel [<span class="IPA">ˈbaɪ̯</span>]; a band.</p>')).toBe('Beispiel; a band.');
+	});
+
+	it.each(['[ˈfuː]', '/ˈfuː/', '<span class="IPA">ˈfuː</span>', '[<span class="IPA">ˈfuː</span>]'])(
+		'keeps the separator of the sentence around a removed %s, once',
+		(notation) => {
+			for (const [html, text] of [
+				[`Example ${notation}, also Erika, is a band.`, 'Example, also Erika, is a band.'],
+				[`Example, ${notation}, is a band.`, 'Example, is a band.'],
+				[`Example; ${notation} ${notation}, a band.`, 'Example; a band.'],
+				[`Pronounced: ${notation}, Example is a band.`, 'Pronounced: Example is a band.'],
+				[`${notation}, Example is a band.`, 'Example is a band.'],
+				[`Example (German: ${notation}, born 1998) is a band.`, 'Example (born 1998) is a band.'],
+			] as const) {
+				expect(clean(`<p>${html}</p>`)).toBe(text);
+			}
+		},
+	);
+
+	it('keeps one of two fullwidth separators around a removed group', () => {
+		expect(clean('<p>例，[ˈfuː]，是乐队。</p>')).toBe('例，是乐队。');
+	});
+
+	it('keeps the words around a removed bracket group apart', () => {
+		expect(clean('<p>Example[ˈfuː] is a band.</p>')).toBe('Example is a band.');
 	});
 });
 

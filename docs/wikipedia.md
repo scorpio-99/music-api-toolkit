@@ -238,7 +238,8 @@ The neutral pipeline always runs, in this order:
    ordinary words ("EX/IT … and/or") stays.
 5. Parentheticals those removals emptied are removed, including a label left with nothing behind
    its colon ("(German:)"). No language rule is needed for that. Spaces are closed up only where
-   something was removed; the rest of the text keeps its typography.
+   something was removed, and of two separators that meet there ("Example, […], is") one stays;
+   the rest of the text keeps its typography.
 6. A trailing parenthetical that never closes is dropped as cut off.
 7. A text that does not end on a sentence terminator (closing marks behind one are allowed) is
    cut back to the last complete sentence, unless fewer than `minLengthAfterSentenceTrim`

@@ -300,13 +300,6 @@ function withoutNonText(text: string): string {
 
 const SLASH_OPENERS = '([,;:（';
 
-function skipSeparator(text: string, from: number): number {
-	let index = from;
-	if (text[index] === ';' || text[index] === ',') index++;
-	while (index < text.length && /\s/.test(text[index] ?? '')) index++;
-	return index;
-}
-
 /**
  * Removes `/…/` groups that hold phonetic notation. A pair of slashes alone is no evidence:
  * "EX/IT … and/or" has two of them around ordinary words. A group is removed only when it
@@ -330,7 +323,7 @@ function removeSlashNotation(text: string): string {
 			!isWordCharacter(text[close + 1])
 		) {
 			result += text.slice(cursor, open) + CUT;
-			cursor = skipSeparator(text, close + 1);
+			cursor = close + 1;
 			open = text.indexOf('/', cursor);
 		} else {
 			// The closing slash may be the opening one of the real group.
@@ -342,7 +335,7 @@ function removeSlashNotation(text: string): string {
 
 /** `[…]` groups holding phonetic notation, and the empty `[]` a removed span leaves behind. */
 function removeBracketNotation(text: string): string {
-	return text.replace(/\[([^[\]]*)\][;,]?\s*/g, (match, inner: string) => {
+	return text.replace(/\[([^[\]]*)\]/g, (match, inner: string) => {
 		const content = withoutCuts(inner);
 		return content.trim() === '' || IPA_CHARACTER.test(content) ? CUT : match;
 	});
@@ -489,8 +482,9 @@ function append(pieces: string[], piece: string): void {
  * Joins the text in front of a removal (`pieces`) with the text behind it: one space where
  * either side had one (`spaced`: a run of removals in between had one), none in front of
  * closing punctuation or behind an opening parenthesis, no separator directly behind an
- * opening parenthesis, and an opening parenthesis that the removal left empty goes with its
- * partner.
+ * opening parenthesis, at the start of the text, or behind a separator or colon (an aside
+ * between two commas leaves one), and an opening parenthesis that the removal left empty goes
+ * with its partner.
  */
 function joinAtCut(pieces: string[], right: string, spaced: boolean): void {
 	let after = right;
@@ -516,6 +510,15 @@ function joinAtCut(pieces: string[], right: string, spaced: boolean): void {
 			}
 			append(pieces, after);
 			return;
+		}
+		if (
+			first !== undefined &&
+			PART_SEPARATORS.includes(first) &&
+			(last === undefined || last === ':' || last === '：' || PART_SEPARATORS.includes(last))
+		) {
+			after = after.slice(1);
+			spaceCarried = space;
+			continue;
 		}
 		if (pieces.length === 0 || first === undefined || CLOSING_PUNCTUATION.includes(first)) {
 			append(pieces, after);
