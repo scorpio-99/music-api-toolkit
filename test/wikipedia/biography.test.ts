@@ -548,6 +548,28 @@ describe('getBiography: failures', () => {
 		expect(cache.writes).toEqual([]);
 	});
 
+	it.each(['Nova|Lark', 'Nova#x', '   ', 'Nova\ud800'])(
+		'rejects with ParseError, and stores nothing, for an answer under the title %j',
+		async (title) => {
+			const wikimedia = fakeWikimedia({
+				action: (_call, index) =>
+					extractAnswer({ title: index === 0 ? title : 'Nova Lark', html: paragraphs(LONG) }),
+			});
+			const cache = recordingCache();
+			const wikipedia = createWikipediaClient({ wikimedia: wikimedia.client, cache });
+			const article = { language: 'en', title: 'Nova Lark' };
+			const error = await rejectionOf(wikipedia.getBiography(article));
+			expect(isParseError(error)).toBe(true);
+			expect(error).toMatchObject({
+				provider: 'wikipedia',
+				url: 'https://en.wikipedia.org/w/api.php',
+				message: 'wikipedia: en.wikipedia.org answered with an unusable title',
+			});
+			expect(cache.writes).toEqual([]);
+			await expect(wikipedia.getBiography(article)).resolves.toMatchObject({ title: 'Nova Lark' });
+		},
+	);
+
 	it('does not fall back to a later language when the first fails', async () => {
 		const failure = new HttpError('synthetic', {
 			provider: 'wikimedia',

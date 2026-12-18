@@ -110,8 +110,18 @@ async function fetchExtract(
 		context.logger.debug('wikipedia: the title is a disambiguation page', { ...article });
 		return null;
 	}
+	let title = article.title;
+	if (typeof page.title === 'string' && page.title !== '') {
+		try {
+			title = normalizeTitle(page.title);
+		} catch {
+			// Its `TypeError` is for a caller's title. Stored, a title no URL can be built from
+			// would fail every read for the lifetime of the entry.
+			throw malformedAnswer(`${host} answered with an unusable title`, `https://${host}/w/api.php`);
+		}
+	}
 	return {
-		title: typeof page.title === 'string' && page.title !== '' ? page.title : article.title,
+		title,
 		html: typeof page.extract === 'string' ? page.extract : '',
 	};
 }

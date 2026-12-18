@@ -399,8 +399,9 @@ export interface WikipediaClient {
 	 * a typed error when a request it needed failed — it never answers with a later language
 	 * because an earlier one failed, which would make the result flip between calls, and (with
 	 * the default `staleOnError`) never with a stored copy in place of the failure; with
-	 * `ParseError` when an answer carries no page entry. Rejects with `TypeError` for an
-	 * invalid language code or title. At most one Action API request per language tried.
+	 * `ParseError` when an answer carries no page entry or an unusable title. Rejects with
+	 * `TypeError` for an invalid language code or title. At most one Action API request per
+	 * language tried.
 	 */
 	getBiography(
 		request: WikipediaBiographyRequest,

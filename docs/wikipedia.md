@@ -616,8 +616,9 @@ The defaults are a starting point, not a calibrated threshold.
 - `RangeError`: A window with a count below 1, a malformed date or granularity, or a start after the
   end; an invalid publish lag, `now`, `leadInDays` or `maxQueueMs`; a spike option out of range.
 - `ParseError`: An ok answer that is not the document the read promises: an extract answer without a
-  page entry, a pageview answer without its item list (`provider: 'wikipedia'`), or a body that is
-  not JSON (`provider: 'wikimedia'`). A failure, never a miss, and never cached.
+  page entry or under a title no article can have, a pageview answer without its item list
+  (`provider: 'wikipedia'`), or a body that is not JSON (`provider: 'wikimedia'`). A failure,
+  never a miss, and never cached.
 - `WikimediaApiError`: An Action API `error` body (from `music-api-toolkit/wikimedia`).
 - `RateLimitError`: HTTP 429 or 503, an Action API `ratelimited` or `maxlag` answer, or a request
   the paused Wikimedia client did not send. Carries `retryAfterMs` when the host named one or a
