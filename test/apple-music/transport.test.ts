@@ -612,6 +612,27 @@ describe('apple-music transport: request()', () => {
 		).rejects.toBeInstanceOf(TypeError);
 	});
 
+	it('lets a query name win over the same name in the path', async () => {
+		const fake = fakeFetch([{ body: { data: [] } }]);
+		await testClient(fake.fetch).request('/albums?limit=5&offset=10', { query: { limit: 9 } });
+		expect(fake.paths()).toEqual(['/us/albums?limit=9&offset=10']);
+	});
+
+	it('uses the l of a query only when neither the call nor the client names a language', async () => {
+		const fake = fakeFetch([{ body: { data: [] }, repeat: true }]);
+		const plain = testClient(fake.fetch);
+		await plain.request('/albums?l=fr-FR');
+		await plain.request('/albums', { query: { l: 'fr-FR' } });
+		await plain.request('/albums?l=fr-FR', { language: 'de-DE' });
+		await testClient(fake.fetch, { language: 'en-GB' }).request('/albums', { query: { l: 'fr-FR' } });
+		expect(fake.paths()).toEqual([
+			'/us/albums?l=fr-FR',
+			'/us/albums?l=fr-FR',
+			'/us/albums?l=de-DE',
+			'/us/albums?l=en-GB',
+		]);
+	});
+
 	it('sends a list held in one string with literal commas, as a list is sent', async () => {
 		const fake = fakeFetch([{ body: { data: [] }, repeat: true }]);
 		const client = testClient(fake.fetch);

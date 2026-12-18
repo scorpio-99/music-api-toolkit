@@ -76,6 +76,19 @@ describe('apple-music throttle: one pause for the client', () => {
 		expect(fake.calls).toHaveLength(2);
 	});
 
+	it('refuses with the status that started the pause: a 503', async () => {
+		const fake = fakeFetch([{ status: 503, headers: { 'Retry-After': '60' } }]);
+		const client = testClient(fake.fetch);
+		await expect(client.getAlbum('1')).rejects.toMatchObject({ name: 'AppleMusicError', status: 503 });
+		const refused = await settled(client.getAlbum('2'));
+		expect(refused).toBeInstanceOf(AppleMusicRateLimitError);
+		expect(refused).toMatchObject({
+			status: 503,
+			message: 'apple-music: not sent, every request is paused after HTTP 503 on /albums/2',
+		});
+		expect(fake.calls).toHaveLength(1);
+	});
+
 	it('doubles an unnamed pause per throttle answer of the client and refuses once it passes maxDelayMs', async () => {
 		const fake = fakeFetch([{ status: 429, repeat: true }]);
 		const client = testClient(fake.fetch, { retry: { attempts: 1, baseDelayMs: 100, maxDelayMs: 300 } });

@@ -238,6 +238,27 @@ describe('apple-music queue tickets', () => {
 		expect(order).toEqual(['/albums/1', '/albums/1/tracks', '/albums/2', '/albums/2/tracks']);
 	});
 
+	it('keeps the place of an id list for the repeat of one of its chunks', async () => {
+		vi.useFakeTimers();
+		const order: string[] = [];
+		const slow: FetchLike = async (url) => {
+			const ids = /[?&]ids=([^&]+)/.exec(url)?.[1];
+			const id = ids ?? url.slice(url.lastIndexOf('/') + 1);
+			order.push(id);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			if (order.length === 1) return fakeResponse({ status: 500 });
+			return fakeResponse({ body: page([ids === undefined ? album({ id }) : song({ id })]) });
+		};
+		const client = testClient(slow, { concurrency: 1, retry: { baseDelayMs: 50 } });
+		const listed = client.getSongs(['1', '2', '3'], { chunkSize: 1 });
+		await vi.advanceTimersByTimeAsync(10);
+		const later = ['7', '8'].map((id) => client.getAlbum(id));
+		await vi.advanceTimersByTimeAsync(1000);
+		await Promise.all([listed, ...later]);
+		// Behind the chunks of its own call that already wait, ahead of every later call.
+		expect(order).toEqual(['1', '2', '3', '1', '7', '8']);
+	});
+
 	it('keeps the place of a piece of work done in steps that share a ticket', async () => {
 		const held = heldFetch();
 		const client = testClient(held.fetch, { concurrency: 1 });

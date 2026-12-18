@@ -1,9 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppleMusicError } from '../../src/apple-music/index';
-import type { AppleMusicTokenRequest } from '../../src/apple-music/index';
+import type { AppleMusicClient, AppleMusicTokenRequest } from '../../src/apple-music/index';
 import { ConfigError, RateLimitError, type StaleAnswerEvent } from '../../src/core/index';
 import { unhandledRejectionsOf } from '../core/helpers';
-import { NO_RELATED, album, bearer, errorBody, fakeFetch, page, testClient, unsignedToken } from './fixtures';
+import {
+	NO_RELATED,
+	album,
+	artist,
+	bearer,
+	errorBody,
+	fakeFetch,
+	page,
+	testClient,
+	unsignedToken,
+} from './fixtures';
 
 const HOUR = 60 * 60_000;
 const OK = { body: page([album()]) };
@@ -59,6 +69,39 @@ describe('apple-music staleOnError', () => {
 		await client.getAlbum('5001');
 		await expect(client.getAlbum('5001', { refresh: true })).resolves.toMatchObject({ id: '5001' });
 		expect(onStale).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		[
+			'search',
+			'search',
+			(client: AppleMusicClient, refresh: boolean) => client.search('nova', { refresh }),
+		],
+		[
+			'search',
+			'searchSuggestions',
+			(client: AppleMusicClient, refresh: boolean) => client.searchSuggestions('nova', { refresh }),
+		],
+		[
+			'request',
+			'request',
+			(client: AppleMusicClient, refresh: boolean) =>
+				client.request('/albums/5001', { refresh, cache: { ttlMs: HOUR } }),
+		],
+	] as const)('onStale names the kind %s for %s', async (kind, _method, read) => {
+		const events: StaleAnswerEvent[] = [];
+		const results = {
+			artists: { data: [artist()] },
+			suggestions: [{ kind: 'terms', searchTerm: 'nova', displayTerm: 'nova' }],
+		};
+		const client = testClient(fakeFetch([{ body: { ...OK.body, results } }, DOWN]).fetch, {
+			retry: once,
+			staleOnError: 'reads-and-refresh',
+			onStale: (event) => events.push(event),
+		});
+		const first = await read(client, false);
+		await expect(read(client, true)).resolves.toEqual(first);
+		expect(events.map((event) => event.kind)).toEqual([kind]);
 	});
 
 	it.each([401, 403])('never answers a %i from a copy', async (status) => {
@@ -283,6 +326,27 @@ describe('apple-music tokenFreshness', () => {
 		await pending;
 		expect(getToken).toHaveBeenCalledTimes(2);
 		expect(bearer(fake.calls[1])).toBe(`Bearer ${first}`);
+	});
+
+	it("'supplier': a 401 still starts a renewal at once", async () => {
+		const { getToken, requests } = supplier([first, second]);
+		const fake = fakeFetch([{ status: 401 }, { ...OK, repeat: true }]);
+		const client = testClient(fake.fetch, { getToken, tokenFreshness: 'supplier' });
+		await expect(client.getAlbum('1')).resolves.toMatchObject({ id: '5001' });
+		expect(requests).toEqual([{ reason: 'initial' }, { reason: 'unauthorized', rejectedToken: first }]);
+		expect(fake.calls.map(bearer)).toEqual([`Bearer ${first}`, `Bearer ${second}`]);
+	});
+
+	it("'supplier': an expiring ask is waited for", async () => {
+		// Inside the default refresh margin.
+		const expiring = unsignedToken({ exp: Math.floor(Date.now() / 1000) + 60 }, 'expiring');
+		const { getToken, requests } = supplier([expiring, second]);
+		const fake = fakeFetch([{ ...OK, repeat: true }]);
+		const client = testClient(fake.fetch, { getToken, tokenFreshness: 'supplier' });
+		await client.getAlbum('1');
+		await client.getAlbum('2');
+		expect(requests.map((request) => request.reason)).toEqual(['initial', 'expiring']);
+		expect(fake.calls.map(bearer)).toEqual([`Bearer ${expiring}`, `Bearer ${second}`]);
 	});
 
 	it("'supplier': a failed ask keeps the held token", async () => {

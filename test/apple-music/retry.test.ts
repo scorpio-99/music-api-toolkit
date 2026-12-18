@@ -106,6 +106,35 @@ describe('apple-music retry lane', () => {
 		expect(fake.calls).toHaveLength(2);
 	});
 
+	it.each([500, 502, 504])('waits out the Retry-After of a %i', async (status) => {
+		const fake = fakeFetch([{ status, headers: { 'Retry-After': '4' } }, OK]);
+		const result = testClient(fake.fetch).getAlbum('5001');
+		await vi.advanceTimersByTimeAsync(3999);
+		expect(fake.calls).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await result;
+		expect(fake.calls).toHaveLength(2);
+	});
+
+	it("a Retry-After above maxDelayMs on a 500 fails the request under 'fail', is cut under 'clamp'", async () => {
+		const LONG = { status: 500, headers: { 'Retry-After': '60' } };
+		const failing = fakeFetch([LONG, OK]);
+		const failure = testClient(failing.fetch)
+			.getAlbum('5001')
+			.catch((error: unknown) => error);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(await failure).toMatchObject({ status: 500, retryAfterMs: 60_000 });
+		expect(failing.calls).toHaveLength(1);
+
+		const clamped = fakeFetch([LONG, OK]);
+		const result = testClient(clamped.fetch, { retry: { onLongRetryAfter: 'clamp' } }).getAlbum('5001');
+		await vi.advanceTimersByTimeAsync(9999);
+		expect(clamped.calls).toHaveLength(1);
+		await vi.advanceTimersByTimeAsync(1);
+		await expect(result).resolves.toMatchObject({ id: '5001' });
+		expect(clamped.calls).toHaveLength(2);
+	});
+
 	it('adds jitter within jitterMs on top of the back-off of a status that is no throttle answer', async () => {
 		vi.spyOn(Math, 'random').mockReturnValue(0.5);
 		const fake = fakeFetch([{ status: 500 }, OK]);
