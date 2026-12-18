@@ -259,6 +259,17 @@ describe('collapseTicketmasterUpsells', () => {
 		expect(own[1]?.packages?.[0]?.id).toBe('E9');
 	});
 
+	it.each([
+		['the venue', 'Nova Lark - Tidewater Tour | VIP Packages', 'Quillmere Arena'],
+		['a club at the venue', 'Nova Lark - Tidewater Tour | VIP Packages', 'Quillmere Arena Business Club'],
+		['a package without a marker word', 'Nova Lark - Tidewater Tour | Premium', 'Skybox'],
+		['the venue of a pure add-on', 'Parking - Nova Lark', 'Quillmere Arena'],
+	])('folds an upsell whose lineup is %s, which its title does not name', (_case, name, entry) => {
+		const collapsed = collapseTicketmasterUpsells([STANDARD, listing('E2', name, { acts: [entry] })]);
+		expect(collapsed.map(({ id }) => id)).toEqual(['E1']);
+		expect(collapsed[0]?.packages?.map(({ id }) => id)).toEqual(['E2']);
+	});
+
 	it('uses the venue day: a show and its add-on on two UTC days but one local date fold', () => {
 		const show = listing('E1', 'Nova Lark - Tidewater Tour', {
 			day: '2027-03-05',

@@ -626,8 +626,8 @@ The rules (`collapseUpsells` in the configuration; the pure function is
   keeps the rest of it.
 - **Which standard.** Same show means the same venue day (`localDate`, else the UTC day of the
   instant) and city, and the same act: the two share a lineup entry, or, when the upsell's lineup
-  holds nothing but packages or is empty, its name names the standard's first act as whole words
-  (listings without any lineup compare their titles). Of several standards that fit, the one at the
+  names no act, its name names the standard's first act as whole words (a lineup entry counts as an
+  act when it carries no marker word and the upsell's name names it too; listings without any lineup compare their titles). Of several standards that fit, the one at the
   same venue wins, then the one at the same start time, then the one whose title the upsell's name
   holds. An upsell is never folded onto a different artist playing the same city that day, and an
   undated event is never grouped.

@@ -130,7 +130,9 @@ function mentions(name: string, part: string): boolean {
 // attraction is not trusted (it is frequently the package itself), so the two must share ANY
 // attraction, or the upsell's billed name must name the standard's first attraction as whole
 // words. The name counts only when the upsell's lineup names no act (`actless`): an act called
-// by an everyday word ("Live") stands in the titles of other artists' listings. Listings without
+// by an everyday word ("Live") stands in the titles of other artists' listings. A lineup entry is
+// an act when it carries no marker and the upsell's own title names it; the rest are packages and
+// places ("Skybox", the venue). Listings without
 // any lineup on either side (a club night) have only their titles: the upsell's must hold the
 // standard's.
 function belongsTo(upsell: Folded, standard: Folded, actless: boolean): boolean {
@@ -170,7 +172,9 @@ function standardOf(
 	let best: TicketmasterEvent | undefined;
 	let bestFit: [number, number, number] = [-1, -1, -1];
 	const folded = foldedOf(upsell, memo);
-	const actless = upsell.attractions.every((attraction) => matches(upsellPattern, attraction.name));
+	const actless = upsell.attractions.every(
+		({ name }) => matches(upsellPattern, name) || !mentions(folded.name, foldName(name)),
+	);
 	for (const standard of group) {
 		if (!belongsTo(folded, foldedOf(standard, memo), actless)) continue;
 		const candidate = fit(upsell, standard, memo);
