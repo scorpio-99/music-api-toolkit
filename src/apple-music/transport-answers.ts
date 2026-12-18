@@ -96,14 +96,23 @@ export interface AnswerReader {
 	): unknown;
 }
 
+/** `code`, `title` and `detail` are the server's text and travel into error messages, fields and
+ *  log lines: each is cut to this length. */
+const MAX_ERROR_TEXT_LENGTH = 200;
+
 export function createAnswerReader(logger: Logger, secrets: SecretScrubber): AnswerReader {
+	/** Cut AFTER the redaction: a token cut in two is not found. */
+	function shown(text: string | undefined): string | undefined {
+		return text === undefined ? undefined : secrets.text(text).slice(0, MAX_ERROR_TEXT_LENGTH);
+	}
+
 	function failure(target: Target, status: number, body: unknown, retryAfterMs: number | undefined): Error {
 		// The body is the server's text: a gateway that echoes the `Authorization` header would
 		// otherwise put the token into the message and the fields.
 		const parsed = parseAppleMusicErrorBody(body);
-		const code = parsed.code === undefined ? undefined : secrets.text(parsed.code);
-		const title = parsed.title === undefined ? undefined : secrets.text(parsed.title);
-		const detail = parsed.detail === undefined ? undefined : secrets.text(parsed.detail);
+		const code = shown(parsed.code);
+		const title = shown(parsed.title);
+		const detail = shown(parsed.detail);
 		const label = `apple-music: HTTP ${status}${code === undefined ? '' : ` (${code})`}`;
 		// Built from the path without its query: what a user typed into a search never reaches
 		// a message.
@@ -150,7 +159,7 @@ export function createAnswerReader(logger: Logger, secrets: SecretScrubber): Ans
 			if (answer !== undefined) return answer.value;
 
 			// Without the query: a search term is not for a log line.
-			const context = { status, code, path: redactUrl(target.path) };
+			const context = { status, code: shown(code), path: redactUrl(target.path) };
 			// 404 + 40403 is an expected answer wherever it appears, not a fault worth a warning.
 			if (isEmptyRelationshipAnswer(status, code))
 				logger.debug('apple-music: empty relationship', context);

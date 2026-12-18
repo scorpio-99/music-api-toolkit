@@ -933,7 +933,7 @@ console.log(describe(new Error('example')));
 Both classes of this module carry `provider: 'apple-music'`. The `AppleMusicErrorOptions` fields
 are `status` (for a request refused unsent, the status that started the pause), `url` (stored
 redacted to origin and path), `path`, `storefront`, `code`, `title` and `detail` (from the first
-entry of the body's `errors[]`) and `retryAfterMs`.
+entry of the body's `errors[]`, each cut to 200 characters by the client) and `retryAfterMs`.
 
 The token is not put into a message, a field or a log line on purpose. What a response body quotes
 of it (in `code`, `title`, `detail`) is replaced with `[redacted]` in the spellings core's

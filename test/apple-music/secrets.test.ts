@@ -121,6 +121,28 @@ describe('apple-music secrets: a token quoted in an error body', () => {
 		expectNoToken(error, TOKEN, base64, encodeURIComponent(TOKEN));
 	});
 
+	it('cuts code, title and detail to 200 characters, after the redaction', async () => {
+		const logger = recordingLogger();
+		// The token straddles the limit: cut first, its front half would be left in the text.
+		const long = `${'x'.repeat(190)}${TOKEN}${'y'.repeat(5000)}`;
+		const fake = fakeFetch([{ status: 400, body: errorBody(long, long, long, '400') }]);
+		const error = (await testClient(fake.fetch, { token: TOKEN, logger })
+			.getAlbum('1')
+			.catch((caught: unknown) => caught)) as AppleMusicError;
+		const cut = `${'x'.repeat(190)}[redacted]`;
+		expect(error).toMatchObject({
+			code: cut,
+			title: cut,
+			detail: cut,
+			message: `apple-music: HTTP 400 (${cut}) ${cut} on /albums/1`,
+		});
+		expect(logger.warn).toHaveBeenCalledWith('apple-music: request failed', {
+			status: 400,
+			code: cut,
+			path: '/albums/1',
+		});
+	});
+
 	it('still removes a token the client has replaced since', async () => {
 		let sent = 0;
 		const fetch: FetchLike = async (_url, init) => {
