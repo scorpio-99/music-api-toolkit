@@ -238,8 +238,8 @@ The Wikipedia edition helpers (`wikipediaEditionSubdomain`, `wikipediaEditionLan
 
 - `ConfigError`: From the factory, see [Configuration](#configuration).
 - `TypeError`: An argument that is not an item id, property id, language code, safe external-id
-  value or (for `searchEntities`) a string; `qids` not an array; `languages` not a non-empty array
-  (or, for `getSitelinks`, `'all'`); an unknown per-read `staleOnError`.
+  value or (for `searchEntities`) a well-formed string (no lone surrogate); `qids` not an array;
+  `languages` not a non-empty array (or, for `getSitelinks`, `'all'`); an unknown per-read `staleOnError`.
 - `RangeError`: A `limit` that is not a positive integer (`getGenres`), or not an integer from 1 to
   50 (`searchEntities`).
 - `ParseError`: An ok answer that is not the document the read promises. See below.

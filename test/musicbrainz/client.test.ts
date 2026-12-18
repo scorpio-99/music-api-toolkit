@@ -219,6 +219,8 @@ describe('findArtistIdsByUrls', () => {
 		);
 		expect(await rejectionOf(client.findArtistIdsByUrls(many))).toBeInstanceOf(RangeError);
 		expect(await rejectionOf(client.findArtistIdsByUrls([''] as string[]))).toBeInstanceOf(TypeError);
+		// Half of a surrogate pair has no UTF-8 form.
+		expect(await rejectionOf(client.findArtistIdsByUrls([`${URL_US}\ud83d`]))).toBeInstanceOf(TypeError);
 		expect(await client.findArtistIdsByUrls([])).toEqual([]);
 		expect(sent).toHaveLength(0);
 	});

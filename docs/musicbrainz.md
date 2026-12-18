@@ -182,17 +182,17 @@ segment.
 
 ## Errors
 
-| Error            | When                                                                                                                                                              |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ConfigError`    | From the factory, see [Configuration](#configuration).                                                                                                            |
-| `TypeError`      | Before anything is queued: `urls` not an array of non-empty strings, `mbid` not a UUID, options not an object, an unknown `priority`, a `ticket` that is not one. |
-| `RangeError`     | More than 100 URLs in one lookup; a per-call `timeoutMs` or `maxQueueMs` out of range.                                                                            |
-| `RateLimitError` | HTTP 503 or 429; and, without a request, any call while a pause longer than `throttle.maxWaitMs` is in force.                                                     |
-| `StalledError`   | The stall breaker is open; nothing was sent. `retryAfterMs`: what is left of the cool-down.                                                                       |
-| `TimeoutError`   | No complete answer within `timeoutMs` (`queued: false`), or not sent within `maxQueueMs` (`queued: true`).                                                        |
-| `HttpError`      | Any other non-ok status except 404.                                                                                                                               |
-| `NetworkError`   | A failed connection.                                                                                                                                              |
-| `ParseError`     | An ok answer whose body is not JSON, or not the document asked for: a URL lookup without a URL entry, an artist answer without an artist id.                      |
+| Error            | When                                                                                                                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ConfigError`    | From the factory, see [Configuration](#configuration).                                                                                                                         |
+| `TypeError`      | Before anything is queued: `urls` not an array of non-empty, well-formed strings, `mbid` not a UUID, options not an object, an unknown `priority`, a `ticket` that is not one. |
+| `RangeError`     | More than 100 URLs in one lookup; a per-call `timeoutMs` or `maxQueueMs` out of range.                                                                                         |
+| `RateLimitError` | HTTP 503 or 429; and, without a request, any call while a pause longer than `throttle.maxWaitMs` is in force.                                                                  |
+| `StalledError`   | The stall breaker is open; nothing was sent. `retryAfterMs`: what is left of the cool-down.                                                                                    |
+| `TimeoutError`   | No complete answer within `timeoutMs` (`queued: false`), or not sent within `maxQueueMs` (`queued: true`).                                                                     |
+| `HttpError`      | Any other non-ok status except 404.                                                                                                                                            |
+| `NetworkError`   | A failed connection.                                                                                                                                                           |
+| `ParseError`     | An ok answer whose body is not JSON, or not the document asked for: a URL lookup without a URL entry, an artist answer without an artist id.                                   |
 
 Use the guards (`isRateLimitError`, `isStalledError`, …) rather than `instanceof`, which holds
 within one copy of the package only. Every message this module raises itself starts with

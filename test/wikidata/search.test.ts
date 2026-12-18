@@ -350,6 +350,10 @@ describe('searchEntities', () => {
 		expect(
 			await rejectionOf(harness.wikidata.searchEntities(42 as never, { language: 'en' })),
 		).toBeInstanceOf(TypeError);
+		// Half of an emoji, as a text cut to a length ends: it has no UTF-8 form.
+		expect(
+			await rejectionOf(harness.wikidata.searchEntities('Example \ud83d', { language: 'en' })),
+		).toBeInstanceOf(TypeError);
 		expect(harness.requests).toHaveLength(0);
 	});
 
