@@ -427,7 +427,8 @@ console.log(result.source);
 
 The conflict rule (`ticketmasterGenresConflict`) is narrow on purpose. It rejects only when
 
-- both sides carry genre labels (missing data is unknown, not a mismatch),
+- both sides carry genre labels (missing data is unknown, not a mismatch; a catch-all genre such as
+  "Other" is a label like any other, so it conflicts with a discriminative genre),
 - the **artist** side holds at least one discriminative genre as whole words (by default:
   hip-hop, rap, jazz, classical, opera, K-pop, J-pop, Latin, reggaeton, reggae, country, metal,
   electronic, dance, EDM, house or techno; `rap` is found in "Hip-Hop/Rap", not in "Music
@@ -610,9 +611,19 @@ The rules (`collapseUpsells` in the configuration; the pure function is
   seats, premium, platinum, package, comfort seats, lounge, suite, upgrade, hospitality, meet &
   greet, fast track, shuttle, parking, …) **and** bills it: the marker stands in a billing segment
   of its own ("Nova Lark | VIP Packages", "Box Seats - Nova Lark"), or the name is nothing but
-  marker words (`isTicketmasterUpsellName`). A marker inside a title is not enough: "Velmar:
-  Orchestral Suites" is a concert. A listing whose lineup holds a package next to an act, and a
-  pure add-on, are upsells too.
+  marker words (`isTicketmasterUpsellName`). A marker in a title without such a break is not enough:
+  "Velmar: Orchestral Suites" is a concert. A listing whose lineup holds a package next to an act,
+  and a pure add-on, are upsells too.
+- **What it gets wrong.** The rule reads names, so it cannot tell a package from a concert that is
+  worded like one. A marker word anywhere behind a dash between spaces, a `|` or in brackets counts,
+  also in a title: "Velmar - Orchestral Suites" and "Nova Lark - The Platinum Tour" are taken for
+  upsells, and so is a show of an act whose own name holds a marker word ("Tidal Suite") when a
+  support act is in its lineup or its title has such a break. Alone, such a concert is flagged
+  `isPackageListing`; next to another show of the same act on that day in that city it is missing
+  from the list and stands in that show's `packages`. So do not hide events by `isPackageListing`,
+  and show `packages` where a missing concert would matter. `collapseUpsells: false` switches the
+  collapse off, for the client or for one list read; an `upsellPattern` without the word in question
+  keeps the rest of it.
 - **Which standard.** Same show means the same venue day (`localDate`, else the UTC day of the
   instant) and city, and the same act: the two share a lineup entry, or, when the upsell's lineup
   holds nothing but packages or is empty, its name names the standard's first act as whole words

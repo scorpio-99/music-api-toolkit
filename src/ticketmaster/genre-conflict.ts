@@ -182,7 +182,9 @@ export function genresConflict(
 /**
  * The same-name guard: true only when both sides carry labels, the ARTIST side holds at least
  * one discriminative genre, and the two share no token. Missing data never conflicts (unknown
- * is not a mismatch), and an umbrella genre never does (provider noise, not another artist).
+ * is not a mismatch), and an umbrella genre of the artist never does (provider noise, not another
+ * artist). A catch-all genre on the Ticketmaster side ("Other") is a label like any other and
+ * conflicts.
  *
  * `rules` default to `TICKETMASTER_DEFAULT_GENRE_RULES`, which are English genre names: with
  * artist genres in another language the answer is always `false` unless the rules name them

@@ -43,9 +43,10 @@ function globalOf(pattern: RegExp): RegExp {
 /**
  * Whether an event name bills an upsell: the marker stands in a billing segment of its own
  * ("Nova Lark | VIP Packages", "Box Seats - Nova Lark", "Backstage Tour (Ticket not
- * included)"), or the name is nothing but marker words ("VIP Packages"). A marker inside a
- * title is not enough: "Velmar: Orchestral Suites" and "Premium Sake Night with DJ Suite" are
- * concerts, and a concert taken for an upsell is folded away or flagged.
+ * included)"), or the name is nothing but marker words ("VIP Packages"). A marker in a title
+ * without such a break is not enough: "Velmar: Orchestral Suites" and "Premium Sake Night with DJ
+ * Suite" are concerts. A title behind a break cannot be told from a package: "Velmar - Orchestral
+ * Suites" counts as an upsell, and the collapse folds it away or flags it.
  */
 export function isTicketmasterUpsellName(
 	name: string,
@@ -257,9 +258,12 @@ function withGained(
  * Folds upsell listings onto the standard event of the same show (same venue day, same city,
  * same artist) as `packages`. A listing is an upsell when its name carries the marker and
  * either BILLS it (`isTicketmasterUpsellName`: in a segment of its own, or nothing but marker
- * words), or an entry of its lineup is a package, or it is a pure add-on; a marker word inside
- * a title alone ("Orchestral Suites") makes no upsell. Of several standards of the show the one at
- * the same venue, then at the same start time, then with the title the listing names wins.
+ * words), or its lineup holds a package next to an act, or it is a pure add-on; a marker word in
+ * a title without a break ("Velmar: Orchestral Suites") makes no upsell. Names are all it reads: a
+ * concert worded like a package ("Nova Lark - The Platinum Tour"), or one of an act whose own name
+ * holds a marker word next to a support act, is taken for one; an own `upsellPattern` is the
+ * remedy, or no collapse. Of several standards of the show the one at the same venue, then at the
+ * same start time, then with the title the listing names wins.
  *
  * - An upsell without a standard sibling SURVIVES, flagged `isPackageListing`: usually the
  *   standard sale sold out and was delisted, and this is the only listing left of a real show.

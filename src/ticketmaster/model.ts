@@ -406,7 +406,8 @@ export interface TicketmasterEvent {
 	/** Upsell listings folded onto this (standard) event. Only a list answer can build these:
 	 *  the single-event endpoint knows nothing about sibling listings. */
 	readonly packages?: readonly TicketmasterEventPackage[];
-	/** This event IS an upsell listing with no standard sibling in its list. */
+	/** This event reads as an upsell listing and has no standard sibling in its list. A concert
+	 *  worded like a package is flagged too (see `isTicketmasterUpsellName`). */
 	readonly isPackageListing?: boolean;
 }
 
