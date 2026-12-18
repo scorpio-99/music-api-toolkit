@@ -154,6 +154,24 @@ describe('Retry-After and the ONE pause of the client', () => {
 		}
 	});
 
+	it('starts the pause small again, and the run of throttle answers anew, after any other answer', async () => {
+		const statuses = [429, 429, 200, 429, 429, 200];
+		const sentAt: number[] = [];
+		const { client } = testClient(
+			() => {
+				const status = statuses[sentAt.length];
+				sentAt.push(Date.now());
+				return status === 429 ? throttled('SpikeArrestViolation') : respond(200, eventsBody([]));
+			},
+			// Three in a row would refuse: the four of this test are no run.
+			{ retry: { throttleBaseDelayMs: 2000, throttleAttempts: 3 } },
+		);
+		expect(await outcome(client.searchEvents({ countryCode: 'DE' }))).toBe('ok');
+		expect(await outcome(client.searchEvents({ countryCode: 'FR' }))).toBe('ok');
+		const gap = (index: number): number => (sentAt[index] ?? 0) - (sentAt[index - 1] ?? 0);
+		expect([gap(1), gap(2), gap(4), gap(5)]).toEqual([2000, 4000, 2000, 4000]);
+	});
+
 	it('after throttleAttempts throttle answers in a row, refuses every read for the pause in force; the next read probes', async () => {
 		let answer: () => ReturnType<typeof respond> = () => throttled('SpikeArrestViolation');
 		const events: TicketmasterRateLimitEvent[] = [];

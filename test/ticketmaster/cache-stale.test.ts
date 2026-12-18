@@ -166,6 +166,30 @@ describe('a stored copy answering a failure', () => {
 		).rejects.toMatchObject({ status: 500 });
 	});
 
+	it('is reported with the kind of the read: candidates and keyword events of an artist', async () => {
+		const onStale = vi.fn();
+		let down = false;
+		const { client } = testClient(
+			({ path }) => {
+				if (down) return respond(500, {});
+				// No candidate is the artist, so the events come from the keyword search.
+				return path === '/attractions.json'
+					? respond(200, attractionsBody([rawAttraction({ name: 'Someone Else' })]))
+					: respond(200, eventsBody([rawEvent()]));
+			},
+			{ retry: { attempts: 1 }, ttl: { attractionsMs: 1 * HOUR, eventsMs: 1 * HOUR }, onStale },
+		);
+		await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		down = true;
+		vi.setSystemTime(NOW + 2 * HOUR);
+		const stale = await settle(client.getEventsForArtist({ name: 'Nova Lark' }));
+		expect(stale.events.map((entry) => entry.id)).toEqual(['E1']);
+		expect(onStale.mock.calls.map(([event]) => (event as { kind: string }).kind)).toEqual([
+			'attraction-candidates',
+			'artist-keyword-events',
+		]);
+	});
+
 	it('does not answer from a copy older than maxStaleMs', async () => {
 		const { client } = testClient(
 			firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),

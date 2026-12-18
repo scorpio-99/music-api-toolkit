@@ -7,6 +7,7 @@ import {
 	isTicketmasterTributeAct,
 } from '../../src/ticketmaster/index';
 import type {
+	TicketmasterArtistEventsOptions,
 	TicketmasterArtistRef,
 	TicketmasterAttraction,
 	TicketmasterAttractionMatch,
@@ -1082,6 +1083,26 @@ describe('genreRules', () => {
 				JSON.stringify(genreRules),
 			).toThrow(ConfigError);
 		}
+	});
+});
+
+describe('the keyword fallback: list options', () => {
+	const listed = [
+		rawEvent({ id: 'SHOW' }),
+		rawEvent({ id: 'VIP', name: 'Nova Lark - Tidewater Tour | VIP Packages' }),
+		rawEvent({ id: 'UNDATED', dates: { start: { dateTBA: true } } }),
+	];
+
+	it('folds upsells and keeps undated events unless the read says otherwise', async () => {
+		const { client } = testClient(router([], listed));
+		const idsWith = async (options: TicketmasterArtistEventsOptions): Promise<string[]> => {
+			const result = await settle(client.getEventsForArtist({ name: 'Nova Lark' }, options));
+			expect(result.source).toBe('keyword');
+			return result.events.map((entry) => entry.id);
+		};
+		expect(await idsWith({})).toEqual(['SHOW', 'UNDATED']);
+		expect(await idsWith({ includeUndated: false })).toEqual(['SHOW']);
+		expect(await idsWith({ collapseUpsells: false })).toEqual(['SHOW', 'VIP', 'UNDATED']);
 	});
 });
 

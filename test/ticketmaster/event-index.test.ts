@@ -74,6 +74,30 @@ describe('the session event index: age', () => {
 	});
 });
 
+describe('the session event index: size', () => {
+	it('holds 2,000 events and drops the oldest beyond them', async () => {
+		const { client, calls } = testClient(({ path, params }) => {
+			if (path !== '/events.json') return respond(200, rawEvent({ id: 'SINGLE' }));
+			const prefix = params.get('countryCode') ?? '';
+			const events = Array.from({ length: 200 }, (_, index) =>
+				rawEvent({ id: `${prefix}-${String(index)}` }),
+			);
+			return respond(200, eventsBody(events));
+		});
+		const countries = ['DE', 'FR', 'NL', 'BE', 'AT', 'CH', 'PL', 'DK', 'SE', 'NO'];
+		for (const countryCode of countries) await settle(client.searchEvents({ countryCode, size: 200 }));
+		await settle(client.getEvent('NO-199'));
+		expect(calls).toHaveLength(10);
+
+		// One page more pushes the first page out, and only that.
+		await settle(client.searchEvents({ countryCode: 'FI', size: 200 }));
+		await settle(client.getEvent('FR-0'));
+		expect(calls).toHaveLength(11);
+		await settle(client.getEvent('DE-199'));
+		expect(calls.at(-1)?.path).toBe('/events/DE-199.json');
+	});
+});
+
 describe('the session event index: failures', () => {
 	it('answers a failed read past the TTL while the entry is inside maxStaleMs', async () => {
 		const { client } = testClient(

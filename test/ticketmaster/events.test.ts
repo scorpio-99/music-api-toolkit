@@ -417,6 +417,23 @@ describe('searchEvents', () => {
 	});
 });
 
+describe('the order of a searchEvents page', () => {
+	it('is the order of the API, undated events included', async () => {
+		const { client } = testClient(() =>
+			respond(
+				200,
+				eventsBody([
+					rawEvent({ id: 'UNDATED', dates: { start: { dateTBA: true } } }),
+					rawEvent({ id: 'LATE', dates: { start: { localDate: '2027-06-01' } } }),
+					rawEvent({ id: 'EARLY', dates: { start: { localDate: '2027-03-01' } } }),
+				]),
+			),
+		);
+		const found = await settle(client.searchEvents({ countryCode: 'DE' }));
+		expect(found.items.map((entry) => entry.id)).toEqual(['UNDATED', 'LATE', 'EARLY']);
+	});
+});
+
 describe('countEventsByVenue', () => {
 	it('counts collapsed events per venue and reports zero for venues without events', async () => {
 		const { client, calls } = testClient(() =>
