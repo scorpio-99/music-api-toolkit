@@ -85,8 +85,14 @@ function identityMatch(
 	return attraction === undefined ? null : { attraction, matchedBy: 'musicbrainz' };
 }
 
+/** Whether `candidate` provably is another artist: it carries MusicBrainz ids, none of them
+ *  `mbid`. */
+function isOtherArtist(candidate: TicketmasterAttraction, mbid: string | null): boolean {
+	return mbid !== null && candidate.mbids.length > 0 && !candidate.mbids.includes(mbid);
+}
+
 /** The candidates a name tier may pick from, before the genre rule: no tribute act, and no
- *  candidate that provably is another artist (it carries MusicBrainz ids, none the artist's). */
+ *  candidate that provably is another artist. */
 function nameCandidates(
 	candidates: readonly TicketmasterAttraction[],
 	artist: TicketmasterArtistRef,
@@ -96,7 +102,7 @@ function nameCandidates(
 	const eligible: { candidate: TicketmasterAttraction; tier: NameTier }[] = [];
 	for (const candidate of candidates) {
 		if (isTicketmasterTributeAct(candidate.name, artist.name, tributePattern)) continue;
-		if (mbid !== null && candidate.mbids.length > 0 && !candidate.mbids.includes(mbid)) continue;
+		if (isOtherArtist(candidate, mbid)) continue;
 		const tier = tierOf(candidate, artist.name);
 		if (tier !== null) eligible.push({ candidate, tier });
 	}
@@ -281,21 +287,32 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		return Array.isArray(genres) ? (genres as readonly string[]) : [];
 	}
 
-	/** The resolve, with the genres it had to ask for (`undefined` when it needed none), so a
-	 *  caller that goes on to the keyword fallback does not ask the genre source twice. */
+	/** The resolve, with what the keyword fallback needs of it: the genres it had to ask for
+	 *  (`undefined` when it needed none), so the genre source is not asked twice, and the ids of
+	 *  the candidates that provably are another artist. */
 	async function resolve(
 		artist: TicketmasterArtistRef,
 		options: TicketmasterReadOptions | undefined,
-	): Promise<{ match: TicketmasterAttractionMatch | null; genres?: readonly string[] }> {
+	): Promise<{
+		match: TicketmasterAttractionMatch | null;
+		genres?: readonly string[];
+		otherIds: ReadonlySet<string>;
+	}> {
 		const name = artist.name.trim();
-		if (name === '') return { match: null };
+		if (name === '') return { match: null, otherIds: new Set() };
 		const candidates = await loadCandidates(name, options);
 
 		const named = { ...artist, name };
+		const mbid = mbidOf(named);
+		const otherIds = new Set(
+			candidates.filter((candidate) => isOtherArtist(candidate, mbid)).map(({ id }) => id),
+		);
 		// Identity needs no genres, so they are not fetched for it.
 		const identity = identityMatch(candidates, named);
-		if (identity !== null) return { match: identity };
-		if (nameCandidates(candidates, named, config.tributePattern).length === 0) return { match: null };
+		if (identity !== null) return { match: identity, otherIds };
+		if (nameCandidates(candidates, named, config.tributePattern).length === 0) {
+			return { match: null, otherIds };
+		}
 
 		// A rejection here REJECTS the resolve: a name-only pick made without the guard is
 		// exactly the wrong answer a caller would keep. An empty answer degrades to name-only.
@@ -308,6 +325,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 				config.tributePattern,
 			),
 			genres,
+			otherIds,
 		};
 	}
 
@@ -411,7 +429,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		// re-reading it would cost one more request per artist. The resolve is therefore a plain
 		// read here, stored copy and stale answer included; `resolveAttraction` is the method
 		// that takes `refresh` for the candidates.
-		const { match, genres: askedGenres } = await resolve(artist, requestOptionsOf(options));
+		const { match, genres: askedGenres, otherIds } = await resolve(artist, requestOptionsOf(options));
 		if (match !== null) {
 			const list = await events.getEventsByAttraction(match.attraction.id, options);
 			return { match, source: 'attraction', events: list.events, truncated: list.truncated };
@@ -421,7 +439,7 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		if (options?.keywordFallback === false || name === '') {
 			return { match: null, source: 'none', events: [], truncated: false };
 		}
-		return keywordFallback(artist, name, askedGenres, limit, options);
+		return keywordFallback(artist, name, askedGenres, otherIds, limit, options);
 	}
 
 	/** The guarded keyword search of `getEventsForArtist` when no attraction resolves: the
@@ -431,11 +449,18 @@ export function createTicketmasterArtistApi(context: TicketmasterContext, events
 		artist: TicketmasterArtistRef,
 		name: string,
 		askedGenres: readonly string[] | undefined,
+		otherIds: ReadonlySet<string>,
 		limit: number | undefined,
 		options: TicketmasterArtistEventsOptions | undefined,
 	): Promise<TicketmasterArtistEvents> {
 		const loaded = await loadKeywordEvents(name, options);
-		let found = loaded.value.events;
+		// An attraction the resolve told apart by its MusicBrainz id is another artist here too.
+		let found = loaded.value.events.filter((event) =>
+			event.attractions.some(
+				({ id, name: billed }) =>
+					isSameTicketmasterArtistName(billed, name) && (id === undefined || !otherIds.has(id)),
+			),
+		);
 		if (found.length > 0) {
 			// Best effort here: a failing genre source degrades to "no genres" instead of
 			// failing a path that is already the fallback.

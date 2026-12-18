@@ -488,6 +488,9 @@ you pass `upcomingOnly: false`. It keeps only what is safe:
 
 - events with the artist's name in their **lineup** (the keyword search also matches titles,
   venues and descriptions);
+- not an event of an attraction that provably is another artist: when you pass an `mbid`, an event
+  is dropped when every lineup entry of that name is an attraction the resolve excluded for
+  carrying other MusicBrainz ids only;
 - not a namesake's event: an event whose every lineup entry of that name conflicts with the
   artist's genres is dropped (`isTicketmasterNamesakeEvent`);
 - inside your scope: the keyword search is worldwide, so `near` and `countryCode` are applied to

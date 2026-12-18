@@ -647,6 +647,22 @@ describe('getEventsForArtist', () => {
 		).toHaveLength(3);
 	});
 
+	it('drops the events of an attraction the resolve excluded by its MusicBrainz id', async () => {
+		const namesake = candidate('NAMESAKE', 'Nova Lark', {
+			externalLinks: { musicbrainz: [{ id: OTHER_MBID }] },
+		});
+		const unknown = rawAttraction({ id: 'UNKNOWN', name: 'Nova Lark' });
+		const events = [
+			rawEvent({ id: 'THEIRS', attractions: [namesake] }),
+			rawEvent({ id: 'OTHER_ID', attractions: [unknown] }),
+			rawEvent({ id: 'BOTH', attractions: [namesake, unknown] }),
+		];
+		const { client } = testClient(router([namesake], events));
+		const result = await settle(client.getEventsForArtist({ name: 'Nova Lark', mbid: MBID }));
+		expect(result).toMatchObject({ match: null, source: 'keyword' });
+		expect(result.events.map((entry) => entry.id)).toEqual(['OTHER_ID', 'BOTH']);
+	});
+
 	it('degrades to "no genres" in the fallback when the genre source fails', async () => {
 		const events = [
 			rawEvent({
