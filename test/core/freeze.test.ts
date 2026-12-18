@@ -66,4 +66,21 @@ describe('deepFreeze', () => {
 		// A second call on the same root is the same value, frozen.
 		expect(deepFreeze(record)).toBe(record);
 	});
+
+	it('freezes a value nested 100,000 levels deep down to its innermost object', () => {
+		const innermost: Record<string, unknown> = {};
+		let value: Record<string, unknown> = innermost;
+		for (let level = 0; level < 100_000; level++) value = { child: value };
+		deepFreeze(value);
+		expect(Object.isFrozen(value)).toBe(true);
+		expect(Object.isFrozen(innermost)).toBe(true);
+	});
+
+	it('ends on a value that holds itself, frozen', () => {
+		const inner: Record<string, unknown> = { n: 1 };
+		const value = { inner, list: [inner] };
+		inner.outer = value;
+		expect(deepFreeze(value)).toBe(value);
+		for (const part of [value, value.inner, value.list]) expect(Object.isFrozen(part)).toBe(true);
+	});
 });

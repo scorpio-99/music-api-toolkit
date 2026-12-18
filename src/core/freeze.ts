@@ -8,13 +8,20 @@ function isPlainContainer(value: object): boolean {
 	return prototype === Object.prototype || prototype === null;
 }
 
-function freezeTree(value: unknown): void {
-	if (typeof value !== 'object' || value === null || frozenRoots.has(value)) return;
-	if (!isPlainContainer(value)) return;
-	// Children first: an object another caller can already see is never frozen while a
-	// child of it is still open.
-	for (const key of Object.keys(value)) freezeTree((value as Record<string, unknown>)[key]);
-	Object.freeze(value);
+function freezeTree(root: object): void {
+	// A list of open values, not recursion: an answer nested some ten thousand levels deep
+	// overflows the stack. The set ends the walk on a value that holds itself.
+	const found = new Set<object>();
+	const open: unknown[] = [root];
+	while (open.length > 0) {
+		const value = open.pop();
+		if (typeof value !== 'object' || value === null || frozenRoots.has(value)) continue;
+		if (found.has(value) || !isPlainContainer(value)) continue;
+		found.add(value);
+		for (const key of Object.keys(value)) open.push((value as Record<string, unknown>)[key]);
+	}
+	// Only after the whole walk: one that throws (a getter) leaves nothing half frozen.
+	for (const value of found) Object.freeze(value);
 }
 
 /**
