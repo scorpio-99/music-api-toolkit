@@ -165,8 +165,8 @@ describe('apple-music configuration: undefined is the default, null is refused',
 	});
 });
 
-// A search is never kept (`persist: false`: its key carries what the user typed), so no stale
-// copy answers it.
+// A search is not kept past its lifetime (`persist: false`: its key carries what the user typed),
+// so no stale copy answers it here.
 describe('apple-music onStale names the provider and the kind of read', () => {
 	afterEach(() => {
 		vi.useRealTimers();

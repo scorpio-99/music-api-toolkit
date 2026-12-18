@@ -729,7 +729,8 @@ without `refresh`: an old answer handed out in its place cannot be told from a f
 `refresh` leaves the stored answer in place for later reads inside its lifetime. `'reads'` answers
 a failed read without `refresh` from the stored copy, `'reads-and-refresh'` a failed `refresh` too:
 at most `ttl.maxStaleMs` old (24 hours by default), never after a 401 or 403, never from a stored
-miss or an empty list, never for a read that is not cached (`cache: false`, a lifetime of 0,
+miss or an empty list, never for a search or suggestions past their stored lifetime (they are not
+kept for it), never for a read that is not cached (`cache: false`, a lifetime of 0,
 `request` without `cache: { ttlMs }`), and each time reported to `onStale`. The event is core's
 `StaleAnswerEvent`: `provider` is `'apple-music'`, `kind` the resource family of the read
 (`songs`, `albums` with an album's track pages, `artists` with an artist's relationship and view
