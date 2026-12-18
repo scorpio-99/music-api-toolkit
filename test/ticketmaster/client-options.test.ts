@@ -208,13 +208,22 @@ describe('a per-call retry bound', () => {
 	});
 
 	it('is capped by the client: a call cannot ask for more sends than the client allows', async () => {
-		const { client, calls } = testClient(() => throttled('SpikeArrestViolation'), {
-			retry: { throttleAttempts: 2 },
-		});
+		const failing = testClient(() => respond(500, {}), { retry: { attempts: 2 } });
 		await expect(
-			settle(client.getEventsByVenue('V1', { retry: { throttleAttempts: 10, maxDelayMs: 1e9 } })),
+			settle(failing.client.getEventsByVenue('V1', { retry: { attempts: 5 } })),
+		).rejects.toMatchObject({ status: 500 });
+		expect(failing.calls).toHaveLength(2);
+
+		// The 500 between the two ends the run of throttle answers: without it the client refuses
+		// every request after two in a row, whatever the bound of the call is.
+		const mixed = testClient(
+			(_request, index) => (index === 1 ? respond(500, {}) : throttled('SpikeArrestViolation')),
+			{ retry: { attempts: 3, throttleAttempts: 2 } },
+		);
+		await expect(
+			settle(mixed.client.getEventsByVenue('V1', { retry: { throttleAttempts: 10 } })),
 		).rejects.toMatchObject({ status: 429 });
-		expect(calls).toHaveLength(2);
+		expect(mixed.calls).toHaveLength(3);
 	});
 
 	it("is capped by the client's maxDelayMs: a call cannot wait longer than the client allows", async () => {
