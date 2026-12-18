@@ -335,7 +335,7 @@ Wikimedia points high-volume and commercial users to Wikimedia Enterprise.
 | `StalledError`      | The lane's stall breaker is open; nothing was sent. `retryAfterMs`: what is left of the cool-down.                                                                              |
 | `TimeoutError`      | No complete answer within `timeoutMs` (`queued: false`), or not sent within `maxQueueMs` (`queued: true`).                                                                      |
 | `HttpError`         | 403, 408, every other 4xx and 5xx; 404 on `action`.                                                                                                                             |
-| `WikimediaApiError` | Any other Action API `error` body. Carries `host` and the API's `code`, or `'unknown'` when the body names none.                                                                |
+| `WikimediaApiError` | Any other Action API `error` body. Carries `host` and the API's `code`, cut to 200 characters, or `'unknown'` when the body names none.                                         |
 | `NetworkError`      | A failed connection.                                                                                                                                                            |
 | `ParseError`        | An ok answer whose body is not JSON.                                                                                                                                            |
 

@@ -60,12 +60,15 @@ type WikimediaVerdict =
 /** Throttle codes of the Action API, sent under HTTP 200. */
 const THROTTLE_CODES: ReadonlySet<string> = new Set(['ratelimited', 'maxlag']);
 
+/** The code is the server's text and travels into messages and logs. */
+const MAX_ERROR_CODE_LENGTH = 200;
+
 function errorCodeOf(data: unknown): string | undefined {
 	if (typeof data !== 'object' || data === null || !('error' in data)) return undefined;
 	const { error } = data as { error?: unknown };
 	if (error === undefined || error === null) return undefined;
 	const code = (error as { code?: unknown }).code;
-	return typeof code === 'string' && code !== '' ? code : 'unknown';
+	return typeof code === 'string' && code !== '' ? code.slice(0, MAX_ERROR_CODE_LENGTH) : 'unknown';
 }
 
 /**

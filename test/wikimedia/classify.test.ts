@@ -149,6 +149,16 @@ describe('classifyWikimediaResponse', () => {
 		expect(nameless.kind === 'failed' && nameless.error).toMatchObject({ code: 'unknown' });
 	});
 
+	it('cuts the code of an Action error body to 200 characters, in the field and the message', () => {
+		const verdict = classifyWikimediaResponse(
+			ACTION,
+			response(200, { error: { code: 'x'.repeat(100_000) } }),
+		);
+		const error = verdict.kind === 'failed' ? verdict.error : undefined;
+		expect(error).toMatchObject({ code: 'x'.repeat(200) });
+		expect(error?.message).toBe(`wikimedia: www.wikidata.org answered the error "${'x'.repeat(200)}"`);
+	});
+
 	it('does not read an `error` member outside the Action API', () => {
 		expect(classifyWikimediaResponse(REST, response(200, { error: { code: 'x' } })).kind).toBe('value');
 	});
