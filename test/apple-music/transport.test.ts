@@ -155,6 +155,24 @@ describe('apple-music transport: input hygiene', () => {
 		await expect(client.getSongs(['\uD800'])).rejects.toBeInstanceOf(TypeError);
 		expect(fake.calls).toHaveLength(0);
 	});
+
+	it('refuses a query value with a lone surrogate, without quoting it', async () => {
+		const fake = fakeFetch([]);
+		const client = testClient(fake.fetch);
+		const cut = 'private \uD83D';
+		for (const read of [
+			() => client.search(cut),
+			() => client.searchSuggestions(cut),
+			() => client.getCharts({ types: ['songs'], genre: cut }),
+			() => client.request('/albums', { query: { 'filter[x]': cut } }),
+			() => client.request('/albums', { query: { ids: ['1', cut] } }),
+		]) {
+			const error: unknown = await read().catch((caught: unknown) => caught);
+			expect(error).toBeInstanceOf(TypeError);
+			expect((error as TypeError).message).not.toContain('private');
+		}
+		expect(fake.calls).toHaveLength(0);
+	});
 });
 
 describe('apple-music transport: baseUrl', () => {
