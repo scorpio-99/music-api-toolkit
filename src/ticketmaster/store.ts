@@ -92,7 +92,9 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 		now,
 	});
 	/** One flight per key for BOTH layers, registered before any await: joined callers get the
-	 *  outcome of the same request, whatever the injected cache does about de-duplication. */
+	 *  outcome of the same request, whatever the injected cache does about de-duplication. The
+	 *  exception is a plain read beside a refresh: the cache answers it or joins it to the
+	 *  refresh (rule 2 of the `Cache` contract), and one that does not join sends again. */
 	const flights = new Map<string, Flight>();
 
 	function start<T>(key: string, refresh: boolean, load: () => Promise<Outcome<T>>): Promise<Outcome<T>> {

@@ -200,8 +200,9 @@ refresh rejects with the failure and is never answered from a stored copy, the e
 included. A refresh that arrives while a plain read of the same key is in flight shares that
 request, and under `'reads'` not a stored answer that stood in for its failure. A plain read that
 arrives while a refresh of the same key is in flight keeps its own rule: a copy inside its TTL
-answers it at once, without one it shares the refresh's request, and when that fails a copy up to
-`ttl.maxStaleMs` old may answer it.
+may answer it at once (the default cache does; one that joins requests first, like the persistent
+adapter in [core.md](core.md#the-cache-contract), answers with the refresh's result), without one it
+shares the refresh's request, and when that fails a copy up to `ttl.maxStaleMs` old may answer it.
 `getEventsForArtist` narrows what `refresh` covers: it re-reads the events, not the attraction
 candidates (see [Methods](#methods)).
 
@@ -627,10 +628,12 @@ The rules (`collapseUpsells` in the configuration; the pure function is
 - **Which standard.** Same show means the same venue day (`localDate`, else the UTC day of the
   instant) and city, and the same act: the two share a lineup entry, or, when the upsell's lineup
   names no act, its name names the standard's first act as whole words (a lineup entry counts as an
-  act when it carries no marker word and the upsell's name names it too; listings without any lineup compare their titles). Of several standards that fit, the one at the
-  same venue wins, then the one at the same start time, then the one whose title the upsell's name
-  holds. An upsell is never folded onto a different artist playing the same city that day, and an
-  undated event is never grouped.
+  act when it carries no marker word and the upsell's name names it too; listings without any lineup
+  compare their titles). Of several standards that fit, the one at the same venue wins, then the one
+  at the same start time, then the one whose title the upsell's name holds. An upsell is never folded onto a different artist playing the same city that day, except
+  when its lineup names no act and its title holds that artist's name as whole words ("Nova Lark Live
+  | VIP Packages" without a lineup, next to a show of an act called "Live"). An undated event is
+  never grouped.
 - **Orphans.** An upsell **without** a standard sibling survives, flagged `isPackageListing`:
   usually the standard sale sold out and was delisted, and this is the only listing left of a real
   show. Unless it is a pure add-on (`TICKETMASTER_ADDON_PATTERN`: vinyl room, shuttle, parking,
@@ -690,9 +693,9 @@ A request never waits for the pause longer than `retry.maxDelayMs` (or a read's 
 `retry.maxDelayMs`): when more is left it is refused at once, unsent, with `RateLimitError`
 (`status` 429 or 503 of the answer that started the pause, `retryAfterMs` = what is left, message
 `ticketmaster: paused after a throttle answer, request not sent`). An answer whose `Retry-After`
-or cool-down is longer than that is not re-sent. After `retry.throttleAttempts` throttle answers in a row the
-instance sends nothing until the pause in force ends: every request queued or made meanwhile is
-refused the same way, and the first request after the pause probes the API.
+or cool-down is longer than that is not re-sent. After `retry.throttleAttempts` throttle answers in
+a row the instance sends nothing until the pause in force ends: every request queued or made
+meanwhile is refused the same way, and the first request after the pause probes the API.
 
 **The day quota.** After a spent quota the instance refuses calls **without sending** until the
 reset (`quotaBlockedUntil()`): until `Rate-Limit-Reset` when that is plausible by the same test,
@@ -706,8 +709,8 @@ does not lift it. A spent quota is a failure a stored copy may answer on a read 
 | ---------------------- | -------------------------------- | ------------------------------------------------------------------------------------------ |
 | `requestsPerSecond`    | `2`                              | Requests per sliding second. A whole number of at least 1.                                 |
 | `minIntervalMs`        | `ceil(1000 / requestsPerSecond)` | Least gap between the starts of two requests: a full window fired back to back is a burst. |
-| `spikeCooldownMs`      | `1000`                           | The least shared pause after a per-second 429.                                             |
-| `unknownCooldownMs`    | `1500`                           | The least shared pause after a 429 with no classifiable body.                              |
+| `spikeCooldownMs`      | `1000`                           | The least shared pause after a per-second 429, at most 5 minutes.                          |
+| `unknownCooldownMs`    | `1500`                           | The least shared pause after a 429 with no classifiable body, at most 5 minutes.           |
 | `quotaBlockFallbackMs` | `1800000` (30 minutes)           | The quota block when a day-budget 429 carries no plausible reset.                          |
 
 The core limiter adds its safety margin (`DEFAULT_RATE_MARGIN_MS`, 5 ms) to a positive gap and
@@ -949,8 +952,11 @@ The index is a store of Event Content like the cache and obeys the same rules:
 - `getEvent` with `refresh` never reads it first: the request is sent, and its failure is thrown
   (under `staleOnError: 'reads-and-refresh'` the indexed event may answer that failure).
 - When the request of a plain `getEvent` fails, the younger of the cached copy and the indexed
-  event answers (not under `staleOnError: 'never'`): inside `ttl.maxStaleMs`, never after a 401 or 403. So a detail read does not go back to a status that a later list has replaced. `onStale`
-  reports either with kind `'event'`.
+  event answers (not under `staleOnError: 'never'`): inside `ttl.maxStaleMs`, never after a
+  rejected key (401 or 403). So a detail read does not go back to a status that a later list has
+  replaced. `onStale` reports either with kind `'event'`. The cache holds its copy for a few minutes
+  without asking again; an answer from the index is not held, so each further `getEvent` in an
+  outage sends its request first.
 - Only answers from the network feed it, stamped with the time they were fetched. A list served
   from a stored copy says nothing new about its events, and an entry is replaced only by one
   fetched later.

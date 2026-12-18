@@ -56,9 +56,9 @@ export interface TicketmasterRateLimitConfig {
 	 *  (`DEFAULT_RATE_MARGIN_MS`) to a positive gap and to the one-second window. */
 	minIntervalMs?: number | undefined;
 	/** The least pause of every lane after a per-second 429, in ms (the shared pause is the
-	 *  longer of this and the one `retry` sets). Default 1000. */
+	 *  longer of this and the one `retry` sets), at most 5 minutes. Default 1000. */
 	spikeCooldownMs?: number | undefined;
-	/** The same after a 429 with no classifiable body. Default 1500. */
+	/** The same after a 429 with no classifiable body, at most 5 minutes. Default 1500. */
 	unknownCooldownMs?: number | undefined;
 	/** Quota block when a day-budget 429 carries no usable reset, in ms. Default 30 min. */
 	quotaBlockFallbackMs?: number | undefined;

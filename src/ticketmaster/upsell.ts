@@ -276,7 +276,8 @@ function withGained(
  *   sold-out show's lounge or parking listing would otherwise pose as a tour date. A real act
  *   whose name matches that pattern is dropped too when it stands alone;
  *   `dropOrphanAddOns: false` or an own pattern is the remedy.
- * - An upsell is never folded onto a different artist playing the same city that day.
+ * - An upsell is never folded onto a different artist playing the same city that day, except when
+ *   its lineup names no act and its title holds that artist's name as whole words.
  *
  * Returns a new array; changed events are shallow copies, the inputs are not mutated. An
  * unknown option field is a `TypeError`.
