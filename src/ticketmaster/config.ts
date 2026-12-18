@@ -103,18 +103,20 @@ export interface TicketmasterTtlConfig {
 	/** Keyword searches (events, attractions, venues); instance memory only. Default 3 h. */
 	searchMs?: number | undefined;
 	/** Attractions: a single one (`getAttraction`) and the candidates behind
-	 *  `resolveAttraction`. Default 7 d: this library treats an attraction record (an act's
-	 *  name, ids and classification) as not being Event Content, so the 24-hour ceiling is not
-	 *  applied to it. That is this library's reading of the terms, which do not define the
-	 *  phrase; a caller who reads them otherwise sets 24 h or less. */
+	 *  `resolveAttraction`. Default 7 d. The terms describe Event Content as "event name, dates,
+	 *  times, venue name, and additional information such as Tickets, Attendees, Orders" and do
+	 *  not name attractions. This library reads an attraction record (an act's name, ids,
+	 *  classification, links, images and upcoming-event count) as not being Event Content, so the
+	 *  24-hour ceiling is not applied to it; a caller who reads the terms otherwise sets 24 h or
+	 *  less. */
 	attractionsMs?: number | undefined;
 	/** An EMPTY candidate list. Default 24 h: an artist gains an attraction with a tour. */
 	attractionMissMs?: number | undefined;
 	/** An empty keyword-fallback result. Default 6 h. */
 	emptyArtistEventsMs?: number | undefined;
 	/** Venues: lists near a point and single venues. Default 6 h, at most 24 h (`ConfigError`
-	 *  above it): the terms do not say whether a venue record is Event Content, so this
-	 *  library applies the ceiling to it. */
+	 *  above it): the terms name the venue's name as Event Content, so this library applies the
+	 *  ceiling to the whole record. */
 	venuesMs?: number | undefined;
 	/** How old a stored copy may be to answer a FAILED request. Default 24 h, which is also the
 	 *  most (`ConfigError` above it: the copy is Event Content); 0 = never. Never applies after

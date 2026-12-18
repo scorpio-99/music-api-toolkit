@@ -43,7 +43,7 @@ describe('TTL configuration', () => {
 			{ eventMs: over },
 			{ searchMs: over },
 			{ emptyArtistEventsMs: over },
-			// The terms do not say whether a venue record is Event Content: the ceiling applies.
+			// The terms name the venue's name as Event Content: the ceiling covers the whole record.
 			{ venuesMs: over },
 		]) {
 			expect(() => createTicketmasterClient({ apiKey: API_KEY, fetch: vi.fn(), ttl })).toThrow(

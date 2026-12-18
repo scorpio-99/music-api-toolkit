@@ -833,11 +833,13 @@ console.log(fresh.events.length);
   deletion timer. An expired entry stays in a cache you injected until that cache deletes it:
   with a persistent cache, delete expired entries (the reference adapter in
   [core.md](core.md#the-cache-contract) does, and sweeps).
-- **Attractions and venues.** `venuesMs` gets the ceiling: this library applies it to venue
-  records, the conservative reading. `attractionsMs` and `attractionMissMs` have none: the library
-  treats an attraction record (an act's name, ids and classification) as not being Event Content.
-  That is this library's reading, not the provider's statement; if you read the terms otherwise,
-  set those two fields to 24 hours or less.
+- **Attractions and venues.** The terms describe Event Content as "event name, dates, times, venue
+  name, and additional information such as Tickets, Attendees, Orders". They name the venue's name,
+  so the library applies the ceiling to the whole venue record (`venuesMs`). They do not name
+  attractions, and `attractionsMs` and `attractionMissMs` have no ceiling: the library reads an
+  attraction record (an act's name, ids, classification, links, images and upcoming-event count) as
+  not being Event Content. That is this library's reading, not the provider's statement; if you read
+  the terms otherwise, set those two fields to 24 hours or less.
 - `resolveAttraction` caches the **candidate list**, never the verdict, under the folded name
   ("Nova Lark" and "nova lark " share one entry). The matcher runs on every call with whatever
   identity you pass, so two same-name artists share one request and still get different answers.
