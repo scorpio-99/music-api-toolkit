@@ -58,11 +58,18 @@ export function wikidataItemIdOf(value: unknown): string | null {
 	return isWikidataQid(id) ? id : null;
 }
 
-/** `{ time: '+1998-04-04T00:00:00Z' }` → `1998`: the digits between the sign and the first
- *  `-`, negative for a year before the common era. `null` for anything else. */
+/** Wikibase's `precision` of a date known to the year; 8 is a decade, 7 a century, and higher
+ *  numbers are finer. */
+const YEAR_PRECISION = 9;
+
+/** `{ time: '+1998-04-04T00:00:00Z', precision: 11 }` → `1998`: the digits between the sign and
+ *  the first `-`, negative for a year before the common era. `null` for a date known only to the
+ *  decade, the century or coarser, whose digits name some year inside that span, and for
+ *  anything else. A value without a `precision` is read as a known year. */
 export function wikidataYearOf(value: unknown): number | null {
-	const time = (value as { time?: unknown } | null | undefined)?.time;
+	const { time, precision } = (value ?? {}) as { time?: unknown; precision?: unknown };
 	if (typeof time !== 'string') return null;
+	if (typeof precision === 'number' && precision < YEAR_PRECISION) return null;
 	const match = /^([+-]?)(\d{4,})-/.exec(time);
 	if (match === null) return null;
 	const year = Number(match[2]);

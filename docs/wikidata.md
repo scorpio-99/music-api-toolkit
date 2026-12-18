@@ -167,6 +167,10 @@ Helpers for claim values and ids:
 `bestWikidataClaim`: `preferred` is Wikidata's own "current value" mark, so it wins over `normal`
 wherever it stands in the list; within a rank the first value `read` accepts wins.
 
+`wikidataYearOf`: only a date known at least to the year gives a year. One known only to the decade,
+the century or coarser (`precision` below 9) gives `null`: its digits name some year inside that
+span, not a known one.
+
 The Wikipedia edition helpers (`wikipediaEditionSubdomain`, `wikipediaEditionLanguage`) are on
 [wikimedia](wikimedia.md#edition-names).
 
@@ -334,6 +338,6 @@ Everything `music-api-toolkit/wikidata` exports (the root entry re-exports the s
 
 - `bestWikidataClaim`: the value of the best-ranked statement a reader accepts.
 - `wikidataItemIdOf`: reads an item id out of a claim value.
-- `wikidataYearOf`: reads the year out of a point-in-time claim value.
+- `wikidataYearOf`: reads the year out of a point-in-time claim value, `null` for a decade or century.
 - `wikidataStringOf`: reads a non-empty string claim value.
 - `isWikidataQid`: type guard for an item id (`Q1000001`).

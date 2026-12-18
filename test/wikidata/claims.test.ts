@@ -79,6 +79,15 @@ describe('value readers', () => {
 		expect(wikidataYearOf(null)).toBeNull();
 	});
 
+	it('reads a year only from a date known at least to the year', () => {
+		const time = '+1990-00-00T00:00:00Z';
+		for (const precision of [0, 6, 7, 8]) expect(wikidataYearOf({ time, precision })).toBeNull();
+		for (const precision of [9, 10, 11]) expect(wikidataYearOf({ time, precision })).toBe(1990);
+		const decade = claim({ time, precision: 8 }, 'preferred');
+		const day = claim({ time: '+1994-03-01T00:00:00Z', precision: 11 });
+		expect(bestWikidataClaim([decade, day], wikidataYearOf)).toBe(1994);
+	});
+
 	it('reads item ids and rejects everything else', () => {
 		expect(wikidataItemIdOf({ id: 'Q9000001', 'entity-type': 'item' })).toBe('Q9000001');
 		for (const value of [
