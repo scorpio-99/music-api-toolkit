@@ -137,8 +137,9 @@ if (found === null) {
 
 The bridge and the Wikipedia client read the English edition by default (`languages: ['en']`).
 Pass `languages: ['en', 'de']` to both for more editions: the biography comes from the first
-edition with an article, and the pageview total sums all of them. Showing the text needs an
-attribution line: [Showing Wikipedia text](#showing-wikipedia-text).
+edition with a long enough text (`preferredLength`), else from the one with the longest, and the
+pageview total sums all of them. Showing the text needs an attribution line:
+[Showing Wikipedia text](#showing-wikipedia-text).
 
 ## The whole chain, with keys
 
