@@ -198,7 +198,10 @@ a read answered from the cache, or one that joins a request already in flight, i
 `refresh` goes to the network in every mode. With the default `staleOnError: 'reads'` a failed
 refresh rejects with the failure and is never answered from a stored copy, the event index
 included. A refresh that arrives while a plain read of the same key is in flight shares that
-request, and under `'reads'` not a stored answer that stood in for its failure.
+request, and under `'reads'` not a stored answer that stood in for its failure. A plain read that
+arrives while a refresh of the same key is in flight keeps its own rule: a copy inside its TTL
+answers it at once, without one it shares the refresh's request, and when that fails a copy up to
+`ttl.maxStaleMs` old may answer it.
 `getEventsForArtist` narrows what `refresh` covers: it re-reads the events, not the attraction
 candidates (see [Methods](#methods)).
 

@@ -19,7 +19,8 @@ export interface StoreReadOptions<T> {
 export interface StoreResult<T> {
 	value: T;
 	/** The value was fetched by the request this call made or joined, not read from a stored
-	 *  copy. */
+	 *  copy. `false` for a plain read beside a refresh of its key, whichever answered it: the
+	 *  refresh reports what its request brought. */
 	fromNetwork: boolean;
 }
 
@@ -169,7 +170,12 @@ export function createTicketmasterStore(cache: Cache, options: TicketmasterStore
 			);
 			return { value, fromNetwork };
 		}
-		// A plain read shares whatever is in flight, a refresh's failure included.
+		// A plain read beside a refresh asks the cache under its own rule: a copy that may answer
+		// it does, and without one the cache joins it to the refresh's request.
+		if (!refresh && running.refresh) {
+			const { value, fromNetwork } = await load(key, ttlMs, fetcher, false, read);
+			return { value, fromNetwork };
+		}
 		const joined = (await running.promise) as Outcome<T>;
 		if (!refresh || running.refresh || joined.fromNetwork) {
 			return { value: joined.value, fromNetwork: joined.fromNetwork };

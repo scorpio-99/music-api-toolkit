@@ -340,6 +340,44 @@ describe('a failed refresh', () => {
 		expect(surfaced).toMatchObject({ status: 'rejected', reason: { status: 500 } });
 	});
 
+	it.each([
+		['inside its TTL', 1 * HOUR, 0],
+		['past its TTL', 5 * HOUR, 1],
+	])(
+		'does not reach a plain read made beside it: the stored copy %s answers',
+		async (_age, ageMs, staleAnswers) => {
+			const onStale = vi.fn();
+			const { client, calls } = testClient(
+				firstThen(respond(200, eventsBody([rawEvent()])), () => respond(500, {})),
+				{ retry: { attempts: 1 }, onStale },
+			);
+			await settle(client.getEventsByVenue('V1'));
+			vi.setSystemTime(NOW + ageMs);
+			const [refreshed, plain] = await settle(
+				Promise.allSettled([
+					client.getEventsByVenue('V1', { refresh: true }),
+					client.getEventsByVenue('V1'),
+				]),
+			);
+			expect(refreshed).toMatchObject({ status: 'rejected', reason: { status: 500 } });
+			expect(plain).toMatchObject({ status: 'fulfilled', value: { events: [{ id: 'E1' }] } });
+			expect(onStale).toHaveBeenCalledTimes(staleAnswers);
+			expect(calls).toHaveLength(2);
+		},
+	);
+
+	it('rejects a plain read made beside it when no copy is stored: one request for both', async () => {
+		const { client, calls } = testClient(() => respond(500, {}), { retry: { attempts: 1 } });
+		const results = await settle(
+			Promise.allSettled([
+				client.getEventsByVenue('V1', { refresh: true }),
+				client.getEventsByVenue('V1'),
+			]),
+		);
+		expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+		expect(calls).toHaveLength(1);
+	});
+
 	it('goes to the network although a plain read of the same key is being answered from the cache', async () => {
 		let name = 'First';
 		const { client, calls } = testClient(() => respond(200, eventsBody([rawEvent({ name })])));
