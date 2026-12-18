@@ -31,7 +31,10 @@ function bucketsOf(
 	key: string,
 ): { chart?: unknown; name?: unknown; data?: unknown; next?: unknown }[] {
 	const bucket = (envelope as { results?: Record<string, unknown> } | null)?.results?.[key];
-	return Array.isArray(bucket) ? (bucket as { data?: unknown }[]) : [];
+	if (!Array.isArray(bucket)) return [];
+	return (bucket as ({ data?: unknown } | null)[]).filter(
+		(entry) => typeof entry === 'object' && entry !== null,
+	);
 }
 
 function chartsOf<T extends { readonly type: string }>(

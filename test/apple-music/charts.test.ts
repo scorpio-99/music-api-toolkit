@@ -27,6 +27,19 @@ describe('apple-music charts: arguments and buckets', () => {
 		const result = await testClient(fake.fetch).getCharts({ types: ['songs'] });
 		expect(result.songs.map((entry) => entry.chart)).toEqual(['most-played']);
 	});
+
+	it('skips an entry of a chart list that is no object', async () => {
+		const fake = fakeFetch([
+			{ body: { results: { songs: [null, chart([song({ id: '1' })]), 7], albums: [null] } } },
+		]);
+		const client = testClient(fake.fetch);
+		for (let read = 0; read < 2; read++) {
+			const result = await client.getCharts({ types: ['songs', 'albums'] });
+			expect(result.songs.map((entry) => entry.chart)).toEqual(['most-played']);
+			expect(result.albums).toEqual([]);
+		}
+		expect(fake.calls).toHaveLength(1);
+	});
 });
 
 describe('apple-music charts', () => {
