@@ -90,6 +90,29 @@ describe('semaphore', () => {
 		await expect(semaphore.run(async () => 'after')).resolves.toBe('after');
 	});
 
+	it('20,000 queued tasks that throw synchronously all run, and each caller gets its own error', async () => {
+		for (const slots of [1, 6]) {
+			const semaphore = createSemaphore(slots);
+			const blockers = Array.from({ length: slots }, () => deferred());
+			const blocked = blockers.map((gate) => semaphore.run(() => gate.promise));
+			let ran = 0;
+			let ownErrors = 0;
+			const waiters = Array.from({ length: 20_000 }, (_, index) => {
+				const failure = new Error(String(index));
+				const result = semaphore.run((): Promise<void> => {
+					ran++;
+					throw failure;
+				});
+				return result.catch((error: unknown) => {
+					if (error === failure) ownErrors++;
+				});
+			});
+			for (const gate of blockers) gate.resolve();
+			await Promise.all([...blocked, ...waiters]);
+			expect({ ran, ownErrors }).toEqual({ ran: 20_000, ownErrors: 20_000 });
+		}
+	});
+
 	it('a newcomer does not overtake a waiter when a slot frees', async () => {
 		const semaphore = createSemaphore(1);
 		const log: string[] = [];

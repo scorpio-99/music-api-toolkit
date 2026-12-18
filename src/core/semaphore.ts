@@ -117,7 +117,10 @@ export function createSemaphore(concurrency: number, options?: SemaphoreOptions)
 
 	async function execute<T>(task: () => Promise<T>, ticketed: boolean): Promise<T> {
 		try {
-			return await task();
+			// A task that throws before it returns a promise has to reject: thrown on this stack, it
+			// would release the slot here and start the next waiter one level deeper, and some
+			// thousand such waiters overflow the stack.
+			return await (async () => task())();
 		} finally {
 			release(ticketed);
 		}
