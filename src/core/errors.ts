@@ -273,7 +273,7 @@ export class RateLimitError extends HttpError {
 export interface ParseErrorOptions extends MusicApiErrorOptions {
 	/** Stored redacted, whatever is passed. */
 	url: string;
-	/** As `NetworkErrorOptions.secrets`: taken out of the cause. Never stored. */
+	/** As `NetworkErrorOptions.secrets`: taken out of the message and the cause. Never stored. */
 	secrets?: readonly string[] | undefined;
 }
 
@@ -284,13 +284,14 @@ export interface ParseErrorOptions extends MusicApiErrorOptions {
  *  cached), not a miss.
  *
  *  `cause` is a summary of what is passed (name, message, code, as for `NetworkError`), never
- *  that object, with the query values of `url` and the `secrets` taken out. `requestJson`
- *  additionally removes the piece of the body a JSON parser quotes in its message. */
+ *  that object, with the query values of `url` and the `secrets` taken out; `message` goes
+ *  through `redactText` as well, as for `NetworkError`. `requestJson` additionally removes the
+ *  piece of the body a JSON parser quotes in its message. */
 export class ParseError extends MusicApiError {
 	readonly url: string;
 
 	constructor(message: string, options: ParseErrorOptions) {
-		super(message, {
+		super(redactText(message, undefined, options.secrets), {
 			provider: options.provider,
 			cause: summarizeCause(options.cause, { url: options.url, secrets: options.secrets }, 0),
 		});

@@ -253,6 +253,15 @@ describe('secrets in errors', () => {
 		expectClean(error, [TOKEN, 'QUERYKEY99']);
 		expect(new ParseError('m', { url: URL }).cause).toBeUndefined();
 	});
+
+	it('ParseError takes a named secret out of its message and keeps the rest of it', () => {
+		const error = new ParseError(`demo: the answer to ${TOKEN} has no data`, {
+			url: URL,
+			secrets: [TOKEN],
+		});
+		expect(error.message).toBe('demo: the answer to [redacted] has no data');
+		expectClean(error, [TOKEN]);
+	});
 });
 
 describe('requestJson and the secrets of a request', () => {
