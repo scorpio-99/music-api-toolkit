@@ -117,7 +117,8 @@ export interface IdentityArtistLinks {
 	 *  `null` when `matchedBy` is `name`. A `none` result may carry one too: MusicBrainz knows
 	 *  the artist of this Apple id, Wikidata has no item for it. */
 	readonly mbid: string | null;
-	/** Year of P571 (a group's inception), else of P2031 (a person's work period start). */
+	/** Year of P571 (a group's inception), else of P2031 (a person's work period start); a date
+	 *  known only to the decade or century is passed over for the next usable one. */
 	readonly activeSince: number | null;
 	/** P495 (country of origin), else P27 (citizenship): the item and its label in `languages`. */
 	readonly origin: { readonly qid: string; readonly label: string | null } | null;

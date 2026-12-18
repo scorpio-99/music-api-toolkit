@@ -279,7 +279,7 @@ repeat of a failed sitelinks read, and nothing the clients below do on their own
 | `prefetchEntityArticleTitles`                      | 1 per 50 ids; none when every id has a fresh entry.                             |
 | `disambiguateSameName`                             | 1 Apple id search per entry that shares its name with another and has an id.    |
 
-- **The detail reads of one item:** the sitelinks, P434, P571 (then P2031 when P571 is empty),
+- **The detail reads of one item:** the sitelinks, P434, P571 (then P2031 when P571 gives no year),
   P495 (then P27 when P495 is empty), and the origin label when a country was found.
 - **`'when-unbridged-or-no-mbid'`** sends one MusicBrainz request more for a bridged artist whose
   item has no P434.
@@ -429,15 +429,15 @@ stand in for MusicBrainz on a refresh, and the name-match verdict itself is aske
 
 ### `links`
 
-| Field          | Meaning                                                                                                                      |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `qid`          | The Wikidata item id (`Q` and digits), or `null`. Persist it as `knownQid` unless `matchedBy` is `'name'`.                   |
-| `mbid`         | The MusicBrainz artist id: the item's P434 first, the MusicBrainz lookup second. Always `null` when `matchedBy` is `'name'`. |
-| `activeSince`  | Year of P571 (a group's inception), else of P2031 (a person's work period start), or `null`.                                 |
-| `origin`       | `{ qid, label }` of P495 (country of origin), else P27 (citizenship), or `null`.                                             |
-| `titles`       | Wikipedia article titles keyed by edition subdomain.                                                                         |
-| `homeLanguage` | The key in `titles` that is the artist's home-country edition, or `null`.                                                    |
-| `matchedBy`    | How the item was reached (`IdentityMatchedBy`); `null` exactly when `qid` is `null`.                                         |
+| Field          | Meaning                                                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `qid`          | The Wikidata item id (`Q` and digits), or `null`. Persist it as `knownQid` unless `matchedBy` is `'name'`.                                              |
+| `mbid`         | The MusicBrainz artist id: the item's P434 first, the MusicBrainz lookup second. Always `null` when `matchedBy` is `'name'`.                            |
+| `activeSince`  | Year of P571 (a group's inception), else of P2031 (a person's work period start), or `null`; a date known only to the decade or century is passed over. |
+| `origin`       | `{ qid, label }` of P495 (country of origin), else P27 (citizenship), or `null`.                                                                        |
+| `titles`       | Wikipedia article titles keyed by edition subdomain.                                                                                                    |
+| `homeLanguage` | The key in `titles` that is the artist's home-country edition, or `null`.                                                                               |
+| `matchedBy`    | How the item was reached (`IdentityMatchedBy`); `null` exactly when `qid` is `null`.                                                                    |
 
 - **`origin.label`** is the label in the first of `languages` that has one, else the
   multilingual label; `null` when there is none or the label read failed (the result is then
