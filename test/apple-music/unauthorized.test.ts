@@ -562,6 +562,56 @@ describe('apple-music token: the rejected token and the two renewal races', () =
 		expect(getToken).toHaveBeenCalledTimes(2);
 	});
 
+	it.each(['recheck', 'expiring'] as const)(
+		'keeps the renewed token over a late answer of an older %s ask',
+		async (reason) => {
+			const inSeconds = (seconds: number): number => Math.floor(Date.now() / 1000) + seconds;
+			const day = 86_400;
+			// Inside the default refresh margin for an `expiring` ask, far from it for a `recheck`.
+			const old = unsignedToken({ exp: inSeconds(reason === 'expiring' ? 60 : 30 * day) }, 'old');
+			const renewed = unsignedToken({ exp: inSeconds(30 * day) }, 'new');
+			const late = deferred<string>();
+			const getToken = vi.fn((request: AppleMusicTokenRequest): string | Promise<string> => {
+				if (request.reason === 'initial') return old;
+				return request.reason === 'unauthorized' ? renewed : late.promise;
+			});
+			const held = heldFetch();
+			const client = testClient(held.fetch, {
+				getToken,
+				...(reason === 'recheck' ? { tokenFreshness: 'supplier' } : {}),
+			});
+			const first = client.getAlbum('1');
+			await idle();
+			const second = client.getAlbum('2');
+			await idle();
+			held.calls[0]?.respond(apiResponse({ status: 401 }));
+			await idle();
+			late.resolve(old);
+			await idle();
+			const third = client.getAlbum('3');
+			await idle();
+			for (const call of held.calls.slice(1)) {
+				const rejected = call.init?.headers?.Authorization === `Bearer ${old}`;
+				call.respond(
+					rejected ? apiResponse({ status: 401 }) : fakeResponse({ body: page([album()]) }),
+				);
+			}
+			await idle();
+			for (const call of held.calls.slice(1)) call.respond(fakeResponse({ body: page([album()]) }));
+			await Promise.all([first, second, third]);
+			const sentFor = (id: string) =>
+				held.calls
+					.filter((call) => call.url.endsWith(`/albums/${id}`))
+					.map((call) => call.init?.headers?.Authorization);
+			expect(sentFor('3')).toEqual([`Bearer ${renewed}`]);
+			expect(getToken.mock.calls.map(([request]) => request.reason)).toEqual([
+				'initial',
+				reason,
+				'unauthorized',
+			]);
+		},
+	);
+
 	it('does not send a queued request with a token whose renewal is under way, and holds no slot while it waits', async () => {
 		const held = heldFetch();
 		const gate = deferred<string>();

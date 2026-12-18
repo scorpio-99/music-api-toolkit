@@ -115,8 +115,12 @@ export function createTokenState(config: TokenStateConfig): TokenState {
 	}
 
 	function askOnce(reason: 'initial' | 'expiring' | 'recheck'): Promise<string> {
+		const before = heldToken;
 		asking ??= ask({ reason })
 			.then((token) => {
+				// A 401 dropped or replaced the held token while this ask was out: its answer may
+				// be the rejected token, and held it would be sent again.
+				if (heldToken !== before) return heldToken ?? token;
 				hold(token);
 				return token;
 			})

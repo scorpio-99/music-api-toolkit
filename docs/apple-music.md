@@ -179,6 +179,8 @@ once per 401 (`'unauthorized'`, with `rejectedToken`). It is never called per re
   `TimeoutError` at the deadline, with `ConfigError` for an answer that is not a non-empty string.
   The next request asks again. A failed `'expiring'` ask is logged at `warn` and the held token is
   used; if that one has run out, Apple's 401 starts a renewal.
+- An `'expiring'` or `'recheck'` answer that arrives after a 401 has replaced the held token does not
+  take the place of the renewed one.
 - For `'unauthorized'` your endpoint must sign a **new** token: handing back the rejected one
   changes nothing, and the client then throws the 401. So does a supplier that fails at that point.
 - A supplier that throws or rejects never becomes an unhandled rejection.
