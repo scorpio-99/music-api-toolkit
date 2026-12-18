@@ -192,7 +192,7 @@ segment.
 | `TimeoutError`   | No complete answer within `timeoutMs` (`queued: false`), or not sent within `maxQueueMs` (`queued: true`).                                                        |
 | `HttpError`      | Any other non-ok status except 404.                                                                                                                               |
 | `NetworkError`   | A failed connection.                                                                                                                                              |
-| `ParseError`     | An ok answer whose body is not JSON.                                                                                                                              |
+| `ParseError`     | An ok answer whose body is not JSON, or not the document asked for: a URL lookup without a URL entry, an artist answer without an artist id.                      |
 
 Use the guards (`isRateLimitError`, `isStalledError`, …) rather than `instanceof`, which holds
 within one copy of the package only. Every message this module raises itself starts with
@@ -213,6 +213,8 @@ within one copy of the package only. Every message this module raises itself sta
   its default storefront list (one URL per configured storefront plus the iTunes form).
 - That the URL lookup answers `{ urls: […] }` for several resources and the bare URL entry for
   one; the client reads both.
+- Whether an artist without URL relations is answered with an empty `relations` list or without
+  one; the client reads both as `[]`.
 
 ## Terms
 

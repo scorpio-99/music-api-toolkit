@@ -96,7 +96,8 @@ export interface MusicBrainzClient {
 	 * order of `urls`. `[]` = the service stores none of them (HTTP 404 included). At most 100
 	 * URLs per call (`RangeError` above). Only well-formed UUIDs are returned, lower-cased.
 	 * Rejects with `RateLimitError` for a 503 or 429, and — without a request — while a pause
-	 * longer than `throttle.maxWaitMs` is in force. One attempt: nothing is retried, so there
+	 * longer than `throttle.maxWaitMs` is in force; with `ParseError` for an ok answer that is
+	 * not the document asked for. One attempt: nothing is retried, so there
 	 * is no `retry` option; a caller that wants a second attempt makes a second call.
 	 */
 	findArtistIdsByUrls(

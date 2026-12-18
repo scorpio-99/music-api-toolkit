@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { ParseError } from '../../src/core/index';
 import { isMusicBrainzId, wikidataIdFromMusicBrainzRelations } from '../../src/musicbrainz/index';
 import { parseArtistUrlRelations, parseUrlLookup } from '../../src/musicbrainz/parse';
 import { MBID_A, MBID_B, MBID_C, mbArtist, mbUrlLookup } from './helpers';
 
 const URL_US = 'https://music.apple.com/us/artist/1000000001';
 const URL_IE = 'https://music.apple.com/ie/artist/1000000001';
+
+/** Valid JSON that is not the answer of a lookup. */
+const NOT_A_DOCUMENT = [{}, null, [[]], 'x', 7, { error: 'synthetic' }];
 
 describe('isMusicBrainzId', () => {
 	it('accepts UUIDs in either case and nothing else', () => {
@@ -70,10 +74,14 @@ describe('parseUrlLookup', () => {
 		expect(parseUrlLookup(answer.body, [URL_US])).toEqual([MBID_B]);
 	});
 
-	it('reads a body without relations as none', () => {
-		expect(parseUrlLookup(null, [URL_US])).toEqual([]);
-		expect(parseUrlLookup({}, [URL_US])).toEqual([]);
+	it('reads URL entries without relations as none', () => {
+		expect(parseUrlLookup({ urls: [] }, [URL_US])).toEqual([]);
+		expect(parseUrlLookup({ resource: URL_US }, [URL_US])).toEqual([]);
 		expect(parseUrlLookup({ urls: [null, { resource: URL_US }] }, [URL_US])).toEqual([]);
+	});
+
+	it.each(NOT_A_DOCUMENT)('throws for the body %j, which holds no URL entry', (body) => {
+		expect(() => parseUrlLookup(body, [URL_US])).toThrow(ParseError);
 	});
 });
 
@@ -89,10 +97,18 @@ describe('parseArtistUrlRelations', () => {
 		]);
 		expect(
 			parseArtistUrlRelations({
+				id: MBID_A,
 				relations: [null, { type: 'wikidata' }, { url: { resource: 'https://example.org/' } }],
 			}),
 		).toEqual([]);
-		expect(parseArtistUrlRelations({})).toEqual([]);
+	});
+
+	it('reads an artist without a relation list as none', () => {
+		expect(parseArtistUrlRelations({ id: MBID_A })).toEqual([]);
+	});
+
+	it.each(NOT_A_DOCUMENT)('throws for the body %j, which holds no artist', (body) => {
+		expect(() => parseArtistUrlRelations(body)).toThrow(ParseError);
 	});
 });
 

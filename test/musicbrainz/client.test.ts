@@ -1,5 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConfigError, DEFAULT_RATE_MARGIN_MS, HttpError, createQueueTicket } from '../../src/core/index';
+import {
+	ConfigError,
+	DEFAULT_RATE_MARGIN_MS,
+	HttpError,
+	ParseError,
+	createQueueTicket,
+} from '../../src/core/index';
 import { createMusicBrainzClient } from '../../src/musicbrainz/index';
 import { heldFetch, rejectionOf, settle } from '../core/helpers';
 import {
@@ -230,6 +236,20 @@ describe('findArtistIdsByUrls', () => {
 	});
 });
 
+describe('an ok answer that is not the document asked for', () => {
+	it('rejects both lookups with a ParseError instead of answering "none"', async () => {
+		const { fetch } = recordingFetch(() => ({ body: { error: 'synthetic' } }));
+		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch });
+		const urlLookup = rejectionOf(client.findArtistIdsByUrls([URL_US]));
+		const artistLookup = rejectionOf(client.getArtistUrlRelations(MBID_A));
+		await vi.advanceTimersByTimeAsync(1_100 + M);
+		for (const error of [await urlLookup, await artistLookup]) {
+			expect(error).toBeInstanceOf(ParseError);
+			expect(error).toMatchObject({ provider: 'musicbrainz' });
+		}
+	});
+});
+
 describe('getArtistUrlRelations', () => {
 	it('reads the URL relations of the artist', async () => {
 		const { fetch, sent } = recordingFetch(() =>
@@ -359,7 +379,9 @@ describe('per-call options', () => {
 
 describe('queueing', () => {
 	it('shares one request between identical lookups in flight, and asks again once it settled', async () => {
-		const { fetch, sent } = recordingFetch(() => mbArtist());
+		const { fetch, sent } = recordingFetch((url) =>
+			url.includes('/url?') ? mbUrlLookup({ resource: URL_US, artistIds: [MBID_A] }) : mbArtist(),
+		);
 		const client = createMusicBrainzClient({ userAgent: TEST_USER_AGENT, fetch });
 		const reads = [
 			client.getArtistUrlRelations(MBID_A),
