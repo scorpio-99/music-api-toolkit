@@ -426,6 +426,23 @@ function nameRouteOf(
 	};
 }
 
+/** The MusicBrainz artist a failed resolve had already found for this Apple id: its result is
+ *  empty, but the lookup behind it stored the answer. `null`: none found, or nothing is stored
+ *  (`cache: false`, `ttl.linksMs: 0`); the name guard then does not know the artist. */
+async function storedMusicBrainzArtist(
+	context: IdentityContext,
+	appleArtistId: string,
+): Promise<string | null> {
+	try {
+		const stored = await context.cache.peek<string | null>(
+			musicBrainzArtistKey(context.storefrontTag, appleArtistId),
+		);
+		return stored !== null && stored.ageMs < context.linksTtlMs ? stored.value : null;
+	} catch {
+		return null;
+	}
+}
+
 /** The identifier routes in the order the mode allows, then — opt-in, and only when the
  *  P2850 search ANSWERED "none" — the guarded name match. */
 async function resolveByRoutes(
@@ -483,11 +500,16 @@ async function resolveByRoutes(
 	}
 
 	if (result.links.qid === null && byName.wanted) {
-		// A `none` names the MusicBrainz artist of this Apple id when MusicBrainz knew it.
 		let match: IdentityArtistLinksResult | null = null;
 		if (byName.asked) match = await byName.verdict(null);
 		else if ((await search.outcome(false)) === 'none') {
-			match = await byName.verdict(result.status === 'none' ? result.links.mbid : null);
+			// A `none` names the MusicBrainz artist of this Apple id when MusicBrainz knew it; a
+			// `failed` does not, although the artist may have been found before a later step failed.
+			const mbid =
+				result.status === 'failed' && mode !== 'off'
+					? await storedMusicBrainzArtist(context, appleArtistId)
+					: result.links.mbid;
+			match = await byName.verdict(mbid);
 		}
 		// A match, or a guard that did not answer. "No acceptable item" leaves what the
 		// identifier routes said.

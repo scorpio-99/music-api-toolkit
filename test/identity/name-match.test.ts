@@ -4,6 +4,7 @@ import {
 	APPLE_ID,
 	BY_NAME,
 	DB_ERROR,
+	DOWN,
 	HOUR_MS,
 	MBID_A,
 	MBID_B,
@@ -16,13 +17,16 @@ import {
 	claimValues,
 	claims,
 	createWorld,
+	driven,
 	errorBody,
 	matchable,
+	musicBrainzDown,
 	rankedClaim,
 	searchCandidates,
 	searchHit,
 	searchNone,
 	sitelinks,
+	wikidataRelation,
 	type NameCandidate,
 	type Routes,
 	type World,
@@ -423,6 +427,31 @@ describe('the name guard and the MusicBrainz artist of this Apple id', () => {
 			status: 'found',
 			links: { qid: Q1, matchedBy: 'name', mbid: null },
 		});
+	});
+
+	it.each(
+		(['when-unbridged', 'when-unbridged-or-no-mbid'] as const).flatMap((mode) =>
+			(['the P434 search', "the artist's relations", "the item's sitelinks"] as const).map(
+				(failing) => [failing, mode] as const,
+			),
+		),
+	)('refuses it too when %s failed behind the lookup that named the artist (%s)', async (failing, mode) => {
+		const options = { ...BY_NAME, musicBrainzMode: mode };
+		const world = unbridgedOnMusicBrainz();
+		if (failing === 'the P434 search') world.routes[`search:P434=${MBID_B}`] = DOWN;
+		else if (failing === "the artist's relations") {
+			world.musicbrainz.onRelations = () => {
+				throw musicBrainzDown();
+			};
+		} else {
+			world.musicbrainz.onRelations = () => [wikidataRelation(Q2)];
+			world.routes[`sitelinks:${Q2}`] = DOWN;
+		}
+		const down = await driven(() => world.bridge.resolveArtistLinks(APPLE_ID, options));
+		expect(down).toMatchObject({ status: 'failed', links: { qid: null, matchedBy: null } });
+		// The guard was asked, and no wrong match is left to answer after the outage.
+		expect(world.count('names:')).toBe(1);
+		expect(await storedLinks(world, 'identity:name:')).toEqual([null]);
 	});
 
 	it('takes a P434 that is no UUID for no MusicBrainz id at all', async () => {

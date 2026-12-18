@@ -608,7 +608,9 @@ The guards, all of which must hold:
    act from the unread rest).
 5. **The same act as MusicBrainz says.** When the MusicBrainz route found the artist of this
    Apple id, the candidate's P434 must include that MBID: an item with only other MBIDs is
-   another act.
+   another act. That holds too when a later step of the route failed, because the bridge stored
+   the artist it had found. With `cache: false` or `ttl.linksMs: 0` nothing is stored, and after
+   such a failure the match is made without this guard.
 6. **Not another Apple artist.** If the item lists Apple ids (P2850) and yours is not among them,
    it is another artist's item and is rejected.
 
