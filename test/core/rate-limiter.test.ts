@@ -394,4 +394,11 @@ describe('rate limiter figures that are no duration', () => {
 			expect(() => createRateLimiter(options)).toThrow(ConfigError);
 		}
 	});
+
+	it('refuses null instead of taking the default, which stands for a value left out only', () => {
+		for (const field of ['windowMs', 'minIntervalMs', 'marginMs']) {
+			expect(() => createRateLimiter({ maxPerWindow: 5, [field]: null })).toThrow(ConfigError);
+			expect(() => createRateLimiter({ maxPerWindow: 5, [field]: undefined })).not.toThrow();
+		}
+	});
 });

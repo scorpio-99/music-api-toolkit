@@ -79,8 +79,9 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 	}
 	assertKnownFields(configFailure(), '', options, OPTION_FIELDS);
 	const { maxPerWindow } = options;
-	const windowMs = options.windowMs ?? 1000;
-	const minIntervalMs = options.minIntervalMs ?? 0;
+	// `null` is not "left out": only a missing value takes the default.
+	const windowMs = options.windowMs === undefined ? 1000 : options.windowMs;
+	const minIntervalMs = options.minIntervalMs === undefined ? 0 : options.minIntervalMs;
 	if (maxPerWindow !== undefined && (!Number.isInteger(maxPerWindow) || maxPerWindow < 1)) {
 		throw new ConfigError(`\`maxPerWindow\` must be a positive integer, got ${String(maxPerWindow)}.`);
 	}
@@ -92,7 +93,7 @@ export function createRateLimiter(options: RateLimiterOptions): RateLimiter {
 			`\`minIntervalMs\` must be a non-negative number, got ${String(minIntervalMs)}.`,
 		);
 	}
-	const marginMs = options.marginMs ?? DEFAULT_RATE_MARGIN_MS;
+	const marginMs = options.marginMs === undefined ? DEFAULT_RATE_MARGIN_MS : options.marginMs;
 	if (!(marginMs >= 0) || !Number.isFinite(marginMs)) {
 		throw new ConfigError(`\`marginMs\` must be a non-negative number, got ${String(marginMs)}.`);
 	}
