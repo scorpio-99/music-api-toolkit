@@ -97,7 +97,8 @@ process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
 
 // 1. Pack. `npm_execpath` is npm's own entry script when this runs as an npm script.
 const npm = process.env.npm_execpath;
-const packArgs = ['pack', '--ignore-scripts', '--json', '--pack-destination', scratch];
+// `npm publish --dry-run` hands its flag down to this process; the tarball is needed even then.
+const packArgs = ['pack', '--ignore-scripts', '--json', '--dry-run=false', '--pack-destination', scratch];
 const packed = JSON.parse(
 	npm !== undefined && npm.endsWith('.js')
 		? run('npm pack', process.execPath, [npm, ...packArgs], { cwd: root })
