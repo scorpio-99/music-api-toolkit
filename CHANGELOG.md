@@ -11,8 +11,9 @@ section.
 
 ## [Unreleased]
 
-Version 0.1.0, the first release. Nothing was published before it, so this entry lists what the
-package contains.
+## [0.1.0] - 2026-12-19
+
+The first release. Nothing was published before it, so this entry lists what the package contains.
 
 ### Added
 
@@ -70,4 +71,5 @@ package contains.
 - Documentation for every module in `docs/`, each page ending with a list of the module's exports,
   and runnable scripts in `examples/`.
 
-[Unreleased]: https://github.com/scorpio-99/music-api-toolkit/commits/main
+[Unreleased]: https://github.com/scorpio-99/music-api-toolkit/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/scorpio-99/music-api-toolkit/releases/tag/v0.1.0
