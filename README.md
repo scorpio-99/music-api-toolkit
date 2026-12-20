@@ -1,7 +1,7 @@
+# music-api-toolkit
+
 [![npm](https://img.shields.io/npm/v/music-api-toolkit?logo=npm&color=ce421b)](https://www.npmjs.com/package/music-api-toolkit)
 [![downloads](https://img.shields.io/npm/dt/music-api-toolkit?logo=npm&color=ce421b)](https://www.npmjs.com/package/music-api-toolkit)
-
-# music-api-toolkit
 
 Apple Music catalog, artist identity and concerts in one fetch-based TypeScript toolkit.
 
